@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/dispute_models.dart';
 import '../../data/repositories/dispute_repository.dart';
 import '../auth/login_screen.dart';
+import '../my_reports/my_reports_screen.dart';
 import '../shared/ai_quota_banner.dart';
 import '../shared/user_app_bar.dart';
 import '../shared/user_bottom_nav.dart';
@@ -108,6 +109,12 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
 
   void _handleSidebarNavigation(UserSidebarDestination destination) {
     if (destination == UserSidebarDestination.dispute) {
+      return;
+    }
+    if (destination == UserSidebarDestination.myReports) {
+      Navigator.of(context).pushReplacement<void, void>(
+        MaterialPageRoute(builder: (_) => const MyReportsScreen()),
+      );
       return;
     }
     if (destination == UserSidebarDestination.scamCheck) {

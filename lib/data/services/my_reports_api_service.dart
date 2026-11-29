@@ -1,0 +1,269 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../../core/config/api_config.dart';
+import '../models/api_exception.dart';
+import '../models/my_report_models.dart';
+
+class MyReportsApiService {
+  MyReportsApiService({
+    http.Client? client,
+    String? baseUrl,
+    this.timeout = const Duration(seconds: 20),
+  }) : _client = client ?? http.Client(),
+       _baseUrl = baseUrl;
+
+  final http.Client _client;
+  final String? _baseUrl;
+  final Duration timeout;
+
+  Future<MyReportSummaryMetrics> getSummaryMetrics({
+    required String accessToken,
+  }) async {
+    final data = await _getData('/user/reports/metrics', accessToken);
+    if (data is Map<String, dynamic>) {
+      return MyReportSummaryMetrics.fromJson(data);
+    }
+    return MyReportSummaryMetrics.empty;
+  }
+
+  Future<MyReportStatusCounts> getStatusCounts({
+    required String accessToken,
+  }) async {
+    final data = await _getData('/user/reports/status-counts', accessToken);
+    if (data is Map<String, dynamic>) {
+      return MyReportStatusCounts.fromJson(data);
+    }
+    return MyReportStatusCounts.empty;
+  }
+
+  Future<List<MyReportCategory>> getCategories({
+    required String accessToken,
+  }) async {
+    final data = await _getData('/user/reports/categories', accessToken);
+    if (data is! List) return const [];
+    return data
+        .whereType<Map<String, dynamic>>()
+        .map(MyReportCategory.fromJson)
+        .toList();
+  }
+
+  Future<List<MyReportRegion>> getRegions() async {
+    final uri = ApiConfig.resolve(
+      '/dashboard/filters',
+      baseUrlOverride: _baseUrl,
+    );
+    final response = await _send(
+      () => _client.get(uri, headers: const {'Accept': 'application/json'}),
+    );
+    final body = _parseResponse(response, fallback: 'Không thể tải khu vực.');
+    final regions = body['data']?['regions'];
+    if (regions is! List) return const [];
+    return regions
+        .whereType<Map<String, dynamic>>()
+        .map(MyReportRegion.fromJson)
+        .toList();
+  }
+
+  Future<MyReportsPage> getTrackingReports({
+    required String accessToken,
+    String? search,
+    MyReportStatus status = MyReportStatus.all,
+    int? categoryId,
+    int? days,
+    int page = 0,
+    int size = 10,
+  }) async {
+    final query = <String, String>{
+      'page': '$page',
+      'size': '$size',
+      'sort': 'createdAt,desc',
+    };
+    final trimmedSearch = search?.trim();
+    if (trimmedSearch != null && trimmedSearch.isNotEmpty) {
+      query['search'] = trimmedSearch;
+    }
+    if (status != MyReportStatus.all && status.apiValue != null) {
+      query['status'] = status.apiValue!;
+    }
+    if (categoryId != null && categoryId > 0) {
+      query['categoryId'] = '$categoryId';
+    }
+    if (days != null && days > 0) {
+      query['days'] = '$days';
+    }
+
+    final uri = ApiConfig.resolve(
+      '/user/reports/tracking',
+      baseUrlOverride: _baseUrl,
+    ).replace(queryParameters: query);
+
+    final response = await _send(
+      () => _client.get(uri, headers: _authHeaders(accessToken)),
+    );
+    final body = _parseResponse(
+      response,
+      fallback: 'Không thể tải danh sách báo cáo tiến trình.',
+    );
+    final data = body['data'];
+    if (data is Map<String, dynamic>) {
+      return MyReportsPage.fromJson(data);
+    }
+    return const MyReportsPage(
+      items: [],
+      currentPage: 0,
+      totalItems: 0,
+      totalPages: 1,
+      hasNext: false,
+      hasPrevious: false,
+    );
+  }
+
+  Future<MyReportDetail> getReportDetail({
+    required String accessToken,
+    required int id,
+  }) async {
+    final data = await _getData('/user/reports/$id', accessToken);
+    if (data is! Map<String, dynamic>) {
+      throw const ApiException('Không thể tải chi tiết báo cáo.');
+    }
+    return MyReportDetail.fromJson(data);
+  }
+
+  Future<MyReportDetail> updateOwnReport({
+    required String accessToken,
+    required int id,
+    required String description,
+    int? categoryId,
+    String? regionCode,
+  }) async {
+    final uri = ApiConfig.resolve(
+      '/user/reports/$id',
+      baseUrlOverride: _baseUrl,
+    );
+    final payload = jsonEncode({
+      'description': description.trim(),
+      'categoryId': categoryId,
+      'regionCode': (regionCode != null && regionCode.trim().isNotEmpty)
+          ? regionCode.trim()
+          : null,
+    });
+    final response = await _send(
+      () => _client.put(
+        uri,
+        headers: {
+          ..._authHeaders(accessToken),
+          'Content-Type': 'application/json',
+        },
+        body: payload,
+      ),
+    );
+    final body = _parseResponse(
+      response,
+      fallback: 'Không thể cập nhật báo cáo.',
+    );
+    final data = body['data'];
+    if (data is! Map<String, dynamic>) {
+      throw const ApiException('Máy chủ không trả về dữ liệu báo cáo mới.');
+    }
+    return MyReportDetail.fromJson(data);
+  }
+
+  Future<void> withdrawOwnReport({
+    required String accessToken,
+    required int id,
+  }) async {
+    final uri = ApiConfig.resolve(
+      '/user/reports/$id',
+      baseUrlOverride: _baseUrl,
+    );
+    final response = await _send(
+      () => _client.delete(uri, headers: _authHeaders(accessToken)),
+    );
+    _parseResponse(response, fallback: 'Không thể thu hồi báo cáo.');
+  }
+
+  Map<String, String> _authHeaders(String accessToken) => {
+    'Accept': 'application/json',
+    'Authorization': 'Bearer $accessToken',
+  };
+
+  Future<dynamic> _getData(String path, String accessToken) async {
+    final uri = ApiConfig.resolve(path, baseUrlOverride: _baseUrl);
+    final response = await _send(
+      () => _client.get(uri, headers: _authHeaders(accessToken)),
+    );
+    final body = _parseResponse(
+      response,
+      fallback: 'Không thể tải dữ liệu báo cáo.',
+    );
+    return body['data'];
+  }
+
+  Future<http.Response> _send(Future<http.Response> Function() request) async {
+    try {
+      return await request().timeout(timeout);
+    } on TimeoutException {
+      throw const ApiException(
+        'Máy chủ phản hồi quá lâu. Vui lòng kiểm tra kết nối và thử lại.',
+      );
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw const ApiException(
+        'Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+      );
+    }
+  }
+
+  Map<String, dynamic> _parseResponse(
+    http.Response response, {
+    required String fallback,
+  }) {
+    if (response.statusCode == 401) {
+      throw const ApiException(
+        'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        statusCode: 401,
+      );
+    }
+    if (response.statusCode == 409) {
+      throw const ApiException(
+        'Báo cáo đã bắt đầu được kiểm duyệt hoặc đã thu hồi. Trạng thái đã được cập nhật.',
+        statusCode: 409,
+      );
+    }
+    if (response.statusCode == 404) {
+      throw const ApiException(
+        'Không tìm thấy báo cáo hoặc bạn không có quyền truy cập.',
+        statusCode: 404,
+      );
+    }
+
+    Map<String, dynamic>? body;
+    try {
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is Map<String, dynamic>) {
+        body = decoded;
+      }
+    } catch (_) {
+      body = null;
+    }
+
+    final ok =
+        response.statusCode >= 200 &&
+        response.statusCode < 300 &&
+        body != null &&
+        ((body['isSuccess'] ?? body['success']) != false);
+
+    if (!ok) {
+      final message = body?['message']?.toString().trim();
+      throw ApiException(
+        (message != null && message.isNotEmpty) ? message : fallback,
+        statusCode: response.statusCode,
+      );
+    }
+    return body;
+  }
+}
