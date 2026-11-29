@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../app/auth_state.dart';
 import '../../data/models/auth_user.dart';
 import '../auth/login_screen.dart';
+import '../auth/protected_session_guard.dart';
 import '../education/education_screen.dart';
 import '../my_reports/my_reports_screen.dart';
 import '../resources/resource_screen.dart';
@@ -162,11 +163,16 @@ class GuestMenu extends StatelessWidget {
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        onTap: () {
+                        onTap: () async {
                           if (destination == _GuestDestination.myReports) {
+                            final pageContext = Scaffold.of(context).context;
                             final navigator = Navigator.of(context);
                             navigator.pop();
                             if (isMyReportsOpen) return;
+                            final token = await verifyProtectedSession(
+                              pageContext,
+                            );
+                            if (!pageContext.mounted || token == null) return;
                             final route = MaterialPageRoute<void>(
                               builder: (_) => MyReportsScreen(
                                 onSignOut: onSignOut,

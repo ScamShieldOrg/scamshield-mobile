@@ -24,6 +24,9 @@ class AuthState extends ChangeNotifier {
   bool get isAuthenticated => _session != null;
   bool get isBusy => _isInitializing || _isSigningOut;
 
+  Future<void> verifySession(String accessToken) =>
+      _authRepository.verifySession(accessToken);
+
   Future<void> initialize() async {
     if (_status != AuthStatus.initial || _isInitializing) {
       return;

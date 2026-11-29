@@ -318,6 +318,13 @@ class MyReportEvidence {
         upper == 'IMAGE/PNG';
   }
 
+  Map<String, dynamic> toUpdateJson() => {
+    'fileUrl': fileUrl ?? '',
+    'evidenceType': evidenceType == 'JPEG' ? 'JPG' : evidenceType,
+    if (fileName != null && fileName!.isNotEmpty) 'fileName': fileName,
+    if (fileHash != null && fileHash!.isNotEmpty) 'fileHash': fileHash,
+  };
+
   factory MyReportEvidence.fromJson(Map<String, dynamic> json) {
     return MyReportEvidence(
       id: json['id'] is num ? (json['id'] as num).toInt() : null,

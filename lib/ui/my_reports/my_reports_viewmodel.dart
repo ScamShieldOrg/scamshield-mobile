@@ -86,6 +86,9 @@ class MyReportsViewModel extends ChangeNotifier {
     }
   }
 
+  String? _expiredToken;
+  String? get expiredToken => _expiredToken;
+
   Future<void> _loadReports({
     required String accessToken,
     required int page,
@@ -94,6 +97,7 @@ class MyReportsViewModel extends ChangeNotifier {
     _isLoadingMore = false;
     _isLoadingList = true;
     _errorMessage = null;
+    _expiredToken = null;
     _safeNotify();
 
     try {
@@ -114,6 +118,7 @@ class MyReportsViewModel extends ChangeNotifier {
     } on ApiException catch (error) {
       if (_disposed || generation != _listGeneration) return;
       _errorMessage = error.message;
+      if (error.statusCode == 401) _expiredToken = accessToken;
       _items = const [];
     } catch (_) {
       if (_disposed || generation != _listGeneration) return;
@@ -195,6 +200,12 @@ class MyReportsViewModel extends ChangeNotifier {
       _currentPage = result.currentPage;
       _totalItems = result.totalItems;
       _hasNext = result.hasNext;
+    } on ApiException catch (error) {
+      if (!_disposed &&
+          generation == _listGeneration &&
+          error.statusCode == 401) {
+        _expiredToken = accessToken;
+      }
     } catch (_) {
       // Preserve existing loaded items if loading next page fails.
     } finally {

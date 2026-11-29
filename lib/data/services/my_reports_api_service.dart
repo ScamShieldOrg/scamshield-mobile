@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -138,18 +139,23 @@ class MyReportsApiService {
     required String description,
     int? categoryId,
     String? regionCode,
+    List<MyReportEvidence>? evidences,
   }) async {
     final uri = ApiConfig.resolve(
       '/user/reports/$id',
       baseUrlOverride: _baseUrl,
     );
-    final payload = jsonEncode({
+    final payloadMap = <String, dynamic>{
       'description': description.trim(),
       'categoryId': categoryId,
       'regionCode': (regionCode != null && regionCode.trim().isNotEmpty)
           ? regionCode.trim()
           : null,
-    });
+    };
+    if (evidences != null) {
+      payloadMap['evidences'] = evidences.map((e) => e.toUpdateJson()).toList();
+    }
+    final payload = jsonEncode(payloadMap);
     final response = await _send(
       () => _client.put(
         uri,
@@ -169,6 +175,78 @@ class MyReportsApiService {
       throw const ApiException('Máy chủ không trả về dữ liệu báo cáo mới.');
     }
     return MyReportDetail.fromJson(data);
+  }
+
+  Future<Uint8List> downloadEvidenceBytes(String fileUrl) async {
+    final uri = Uri.tryParse(fileUrl);
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw const ApiException('Đường dẫn tệp minh chứng không hợp lệ.');
+    }
+    final response = await _send(() => _client.get(uri));
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        response.bodyBytes.isEmpty) {
+      throw const ApiException('Không thể tải ảnh minh chứng để chỉnh sửa.');
+    }
+    return response.bodyBytes;
+  }
+
+  Future<MyReportEvidence> uploadEvidenceBytes({
+    required String accessToken,
+    required String fileName,
+    required Uint8List bytes,
+  }) async {
+    final extension = fileName.split('.').last.toLowerCase();
+    final contentType = switch (extension) {
+      'pdf' => 'application/pdf',
+      'png' => 'image/png',
+      _ => 'image/jpeg',
+    };
+    final presignUri = ApiConfig.resolve(
+      '/reports/presigned-url',
+      baseUrlOverride: _baseUrl,
+    );
+    final presignResponse = await _send(
+      () => _client.post(
+        presignUri,
+        headers: {
+          ..._authHeaders(accessToken),
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'fileName': fileName, 'contentType': contentType}),
+      ),
+    );
+    final presignBody = _parseResponse(
+      presignResponse,
+      fallback: 'Không thể khởi tạo tải lên minh chứng.',
+    );
+    final data = presignBody['data'];
+    final uploadUrl = data is Map ? data['uploadUrl']?.toString() : null;
+    final fileUrl = data is Map ? data['fileUrl']?.toString() : null;
+    if (uploadUrl == null ||
+        uploadUrl.isEmpty ||
+        fileUrl == null ||
+        fileUrl.isEmpty) {
+      throw const ApiException('Không thể khởi tạo tải lên minh chứng.');
+    }
+
+    final putUri = Uri.parse(uploadUrl);
+    final putResponse = await _send(
+      () => _client.put(
+        putUri,
+        headers: {'Content-Type': contentType},
+        body: bytes,
+      ),
+    );
+    if (putResponse.statusCode < 200 || putResponse.statusCode >= 300) {
+      throw const ApiException('Tải tệp minh chứng lên máy chủ thất bại.');
+    }
+
+    return MyReportEvidence(
+      evidenceType: extension == 'jpeg' ? 'JPG' : extension.toUpperCase(),
+      fileUrl: fileUrl,
+      fileName: fileName,
+    );
   }
 
   Future<void> withdrawOwnReport({

@@ -10,6 +10,8 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/api_exception.dart';
 import '../../data/repositories/dispute_repository.dart';
 import '../auth/login_screen.dart';
+import '../auth/protected_session_guard.dart';
+import '../auth/session_expired_dialog.dart';
 import '../shared/ai_quota_banner.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
@@ -89,7 +91,9 @@ class _SubmitDisputeScreenState extends State<SubmitDisputeScreen> {
     }
   }
 
-  void _openDisputeTracking() {
+  Future<void> _openDisputeTracking() async {
+    final token = await verifyProtectedSession(context);
+    if (!mounted || token == null) return;
     Navigator.of(context).pushReplacement<void, void>(
       PageRouteBuilder<void>(
         pageBuilder: (_, _, _) => const DisputeTrackingScreen(),
@@ -300,7 +304,15 @@ class _SubmitDisputeScreenState extends State<SubmitDisputeScreen> {
         _isSubmitting = false;
         _submitError = error.message;
       });
-      _showNotice(error.message);
+      if (error.statusCode == 401) {
+        await showSessionExpiredDialog(
+          context,
+          expiredToken: accessToken,
+          leaveOnCancel: true,
+        );
+      } else {
+        _showNotice(error.message);
+      }
     } catch (_) {
       if (!mounted) {
         return;

@@ -6,7 +6,9 @@ import '../../data/models/api_exception.dart';
 import '../../data/models/my_report_models.dart';
 import '../../data/repositories/my_reports_repository.dart';
 import '../auth/login_screen.dart';
+import '../auth/session_expired_dialog.dart';
 import '../report/report_screen.dart';
+import '../auth/protected_session_guard.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
@@ -16,6 +18,7 @@ import 'my_reports_filter_bar.dart';
 import 'my_reports_formatting.dart';
 import 'my_reports_metrics_grid.dart';
 import 'my_reports_viewmodel.dart';
+import 'withdraw_report_dialog.dart';
 
 class MyReportsScreen extends StatefulWidget {
   const MyReportsScreen({super.key, this.onSignOut, this.onLightModeChanged});
@@ -30,13 +33,14 @@ class MyReportsScreen extends StatefulWidget {
 class _MyReportsScreenState extends State<MyReportsScreen> {
   late final MyReportsViewModel _viewModel;
   String? _loadedToken;
+  bool _showingSessionExpired = false;
 
   @override
   void initState() {
     super.initState();
     final repository =
         context.read<MyReportsRepository?>() ?? MyReportsRepository();
-    _viewModel = MyReportsViewModel(repository);
+    _viewModel = MyReportsViewModel(repository)..addListener(_onReportUpdate);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncAndLoad();
@@ -47,6 +51,25 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   void dispose() {
     _viewModel.dispose();
     super.dispose();
+  }
+
+  void _onReportUpdate() {
+    final token = _viewModel.expiredToken;
+    if (token != null) _handleSessionExpired(token);
+  }
+
+  Future<void> _handleSessionExpired(String token) async {
+    if (!mounted || _showingSessionExpired) return;
+    _showingSessionExpired = true;
+    try {
+      await showSessionExpiredDialog(
+        context,
+        expiredToken: token,
+        leaveOnCancel: true,
+      );
+    } finally {
+      _showingSessionExpired = false;
+    }
   }
 
   void _syncAndLoad() {
@@ -64,18 +87,23 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<void> _openCreateReport(String token) async {
+  Future<void> _openCreateReport() async {
+    final verifiedToken = await verifyProtectedSession(context);
+    if (!mounted || verifiedToken == null) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (_) => ReportScreen(
-          accessToken: token,
+          accessToken: verifiedToken,
           onSignOut: widget.onSignOut,
           onLightModeChanged: widget.onLightModeChanged,
         ),
       ),
     );
     if (mounted) {
-      await _viewModel.loadAll(accessToken: token);
+      final currentToken = context.read<AuthState?>()?.session?.accessToken;
+      if (currentToken != null) {
+        await _viewModel.loadAll(accessToken: currentToken);
+      }
     }
   }
 
@@ -92,6 +120,8 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
       return;
     }
 
+    final verifiedToken = await verifyProtectedSession(context);
+    if (!mounted || verifiedToken != token) return;
     final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => MyReportDetailScreen(
@@ -107,38 +137,13 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
   }
 
   Future<void> _confirmWithdraw(MyReportItem item, String token) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        final colors = Theme.of(dialogContext).colorScheme;
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: const Text(
-            'Thu hồi báo cáo?',
-            style: TextStyle(fontWeight: FontWeight.w800),
-          ),
-          content: Text(
-            'Bạn muốn thu hồi báo cáo về ${formatReportTargetDisplay(item.targetValue, item.targetType)}? '
-            'Báo cáo sẽ ngừng chờ kiểm duyệt và không thể chỉnh sửa hoặc khôi phục lại trạng thái chờ.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Giữ báo cáo'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.error,
-                foregroundColor: colors.onError,
-              ),
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Xác nhận thu hồi'),
-            ),
-          ],
-        );
-      },
+    final confirmed = await showWithdrawReportDialog(
+      context,
+      reportCode: formatReportLabel(item.rawId, code: item.id),
+      targetDisplay: formatReportTargetDisplay(
+        item.targetValue,
+        item.targetType,
+      ),
     );
 
     if (confirmed != true || !mounted) return;
@@ -151,7 +156,12 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
       await _viewModel.withdrawReport(accessToken: token, id: reportId);
       if (mounted) _showSnack('Đã thu hồi báo cáo.');
     } on ApiException catch (error) {
-      if (mounted) _showSnack(error.message);
+      if (!mounted) return;
+      if (error.statusCode == 401) {
+        await _handleSessionExpired(token);
+        return;
+      }
+      _showSnack(error.message);
       if (error.statusCode == 409 && mounted) {
         await _viewModel.loadAll(accessToken: token);
       }
@@ -289,7 +299,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
                   children: [
                     FilledButton.icon(
                       key: const ValueKey('my_reports_create_button'),
-                      onPressed: () => _openCreateReport(token),
+                      onPressed: () => _openCreateReport(),
                       icon: const Icon(Icons.add_rounded, size: 19),
                       label: const Text(
                         'Gửi báo cáo mới',
@@ -544,7 +554,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
             )
           else
             FilledButton.icon(
-              onPressed: () => _openCreateReport(token),
+              onPressed: () => _openCreateReport(),
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('Gửi báo cáo mới'),
             ),

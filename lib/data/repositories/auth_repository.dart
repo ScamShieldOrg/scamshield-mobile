@@ -18,6 +18,10 @@ class AuthRepository {
   int _sessionEpoch = 0;
   Future<void> _storageQueue = Future<void>.value();
 
+  Future<void> verifySession(String accessToken) async {
+    await _apiService.getCurrentProfile(accessToken: accessToken);
+  }
+
   Future<AuthSession> login({
     required String identifier,
     required String password,
@@ -150,10 +154,7 @@ class AuthRepository {
           fallbackIdentifier: fallbackIdentifier,
         );
       }
-      return AuthUser(
-        username: fallbackIdentifier,
-        role: 'REGISTERED_USER',
-      );
+      return AuthUser(username: fallbackIdentifier, role: 'REGISTERED_USER');
     }
   }
 

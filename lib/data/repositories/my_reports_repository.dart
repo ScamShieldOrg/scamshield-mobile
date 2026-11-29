@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../models/my_report_models.dart';
 import '../services/my_reports_api_service.dart';
 
@@ -62,6 +64,7 @@ class MyReportsRepository {
     required String description,
     int? categoryId,
     String? regionCode,
+    List<MyReportEvidence>? evidences,
   }) {
     return _apiService.updateOwnReport(
       accessToken: accessToken,
@@ -69,6 +72,23 @@ class MyReportsRepository {
       description: description,
       categoryId: categoryId,
       regionCode: regionCode,
+      evidences: evidences,
+    );
+  }
+
+  Future<Uint8List> downloadEvidenceBytes(String fileUrl) {
+    return _apiService.downloadEvidenceBytes(fileUrl);
+  }
+
+  Future<MyReportEvidence> uploadEvidenceBytes({
+    required String accessToken,
+    required String fileName,
+    required Uint8List bytes,
+  }) {
+    return _apiService.uploadEvidenceBytes(
+      accessToken: accessToken,
+      fileName: fileName,
+      bytes: bytes,
     );
   }
 

@@ -6,8 +6,12 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/api_exception.dart';
 import '../../data/models/my_report_models.dart';
 import '../../data/repositories/my_reports_repository.dart';
+import 'edit_my_report_screen.dart';
+import '../auth/session_expired_dialog.dart';
+import '../report/report_evidence_tile.dart';
 import 'my_report_card.dart';
 import 'my_reports_formatting.dart';
+import 'withdraw_report_dialog.dart';
 
 class MyReportDetailScreen extends StatefulWidget {
   const MyReportDetailScreen({
@@ -79,12 +83,25 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
         _loading = false;
         _error = error.message;
       });
+      if (error.statusCode == 401) await _handleSessionExpired();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
         _error = 'Không thể tải báo cáo.';
       });
+    }
+  }
+
+  Future<void> _handleSessionExpired() async {
+    final route = ModalRoute.of(context);
+    final loggedIn = await showSessionExpiredDialog(
+      context,
+      expiredToken: widget.accessToken,
+      leaveOnCancel: true,
+    );
+    if (mounted && loggedIn && route?.isCurrent == true) {
+      Navigator.of(context).pop();
     }
   }
 
@@ -110,38 +127,13 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
   }
 
   Future<void> _confirmWithdraw(MyReportDetail detail) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        final colors = Theme.of(dialogContext).colorScheme;
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: const Text(
-            'Thu hồi báo cáo?',
-            style: TextStyle(fontWeight: FontWeight.w800),
-          ),
-          content: const Text(
-            'Báo cáo sẽ ngừng chờ kiểm duyệt. Bạn vẫn có thể xem lại lịch sử, '
-            'nhưng không thể chỉnh sửa hoặc khôi phục báo cáo đã thu hồi.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Giữ báo cáo'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.error,
-                foregroundColor: colors.onError,
-              ),
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Xác nhận thu hồi'),
-            ),
-          ],
-        );
-      },
+    final confirmed = await showWithdrawReportDialog(
+      context,
+      reportCode: formatReportLabel(detail.rawId, code: detail.id),
+      targetDisplay: formatReportTargetDisplay(
+        detail.targetValue,
+        detail.targetType,
+      ),
     );
 
     if (confirmed != true || !mounted) return;
@@ -170,23 +162,16 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
   }
 
   Future<void> _openEditSheet(MyReportDetail detail) async {
-    final updated = await showModalBottomSheet<MyReportDetail>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => _EditReportSheet(
-        detail: detail,
-        categories: _categories,
-        regions: _regions,
-        onSave: (description, categoryId, regionCode) {
-          return _repository.updateReport(
-            accessToken: widget.accessToken,
-            id: widget.reportId,
-            description: description,
-            categoryId: categoryId,
-            regionCode: regionCode,
-          );
-        },
+    final updated = await Navigator.of(context).push<MyReportDetail>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => EditMyReportScreen(
+          detail: detail,
+          accessToken: widget.accessToken,
+          repository: _repository,
+          categories: _categories,
+          regions: _regions,
+        ),
       ),
     );
     if (!mounted || updated == null) return;
@@ -200,53 +185,10 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
   void _previewEvidenceImage(MyReportEvidence evidence) {
     final url = evidence.fileUrl;
     if (url == null || url.isEmpty) return;
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => Dialog(
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      evidence.fileName ?? 'Tệp minh chứng',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Đóng',
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.65,
-              ),
-              child: InteractiveViewer(
-                child: Image.network(
-                  url,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Text('Không tải được hình ảnh minh chứng.'),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    showReportEvidencePreviewDialog(
+      context,
+      name: evidence.fileName ?? 'Tệp minh chứng',
+      image: NetworkImage(url),
     );
   }
 
@@ -1014,239 +956,6 @@ class _ModerationStepTile extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _EditReportSheet extends StatefulWidget {
-  const _EditReportSheet({
-    required this.detail,
-    required this.categories,
-    required this.regions,
-    required this.onSave,
-  });
-
-  final MyReportDetail detail;
-  final List<MyReportCategory> categories;
-  final List<MyReportRegion> regions;
-  final Future<MyReportDetail> Function(
-    String description,
-    int? categoryId,
-    String? regionCode,
-  )
-  onSave;
-
-  @override
-  State<_EditReportSheet> createState() => _EditReportSheetState();
-}
-
-class _EditReportSheetState extends State<_EditReportSheet> {
-  late final TextEditingController _descriptionController;
-  int? _categoryId;
-  String? _regionCode;
-  bool _saving = false;
-  String? _validationError;
-
-  @override
-  void initState() {
-    super.initState();
-    _descriptionController = TextEditingController(
-      text: widget.detail.description ?? '',
-    );
-    _categoryId = widget.detail.categoryId;
-    _regionCode = widget.detail.regionCode;
-  }
-
-  @override
-  void dispose() {
-    _descriptionController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final text = _descriptionController.text.trim();
-    if (text.isEmpty) {
-      setState(() => _validationError = 'Vui lòng nhập mô tả.');
-      return;
-    }
-    if (text.length > 2000) {
-      setState(() => _validationError = 'Mô tả hành vi tối đa 2.000 ký tự.');
-      return;
-    }
-    setState(() {
-      _validationError = null;
-      _saving = true;
-    });
-    try {
-      final updated = await widget.onSave(text, _categoryId, _regionCode);
-      if (mounted) Navigator.of(context).pop(updated);
-    } on ApiException catch (error) {
-      if (mounted) {
-        setState(() {
-          _saving = false;
-          _validationError = error.message;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _saving = false;
-          _validationError = 'Không thể cập nhật báo cáo.';
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    final colors = Theme.of(context).colorScheme;
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(18, 0, 18, 18 + bottomInset),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text(
-                'Chỉnh sửa báo cáo',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Bạn có thể sửa thông tin trước khi kiểm duyệt viên bắt đầu xử lý. Đối tượng bị báo cáo được giữ nguyên.',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: colors.onSurfaceVariant,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _descriptionController,
-                enabled: !_saving,
-                maxLines: 4,
-                maxLength: 2000,
-                decoration: InputDecoration(
-                  labelText: 'Mô tả hành vi *',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-              if (widget.categories.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                DropdownButtonFormField<int?>(
-                  initialValue:
-                      widget.categories.any((c) => c.id == _categoryId)
-                      ? _categoryId
-                      : null,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: 'Danh mục thủ đoạn',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  items: [
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('Giữ danh mục hiện tại'),
-                    ),
-                    for (final category in widget.categories)
-                      DropdownMenuItem<int?>(
-                        value: category.id,
-                        child: Text(
-                          category.name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _saving
-                      ? null
-                      : (val) => setState(() => _categoryId = val),
-                ),
-              ],
-              if (widget.regions.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String?>(
-                  initialValue: widget.regions.any((r) => r.code == _regionCode)
-                      ? _regionCode
-                      : null,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: 'Tỉnh/thành xảy ra sự việc',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  items: [
-                    const DropdownMenuItem<String?>(
-                      value: null,
-                      child: Text('Chưa cung cấp'),
-                    ),
-                    for (final region in widget.regions)
-                      DropdownMenuItem<String?>(
-                        value: region.code,
-                        child: Text(
-                          region.name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                  ],
-                  onChanged: _saving
-                      ? null
-                      : (val) => setState(() => _regionCode = val),
-                ),
-              ],
-              if (_validationError != null) ...[
-                const SizedBox(height: 12),
-                Text(
-                  _validationError!,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: colors.error,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: _saving
-                          ? null
-                          : () => Navigator.of(context).pop(),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(46),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: const Text('Hủy'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _saving ? null : _submit,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(46),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: Text(_saving ? 'Đang lưu...' : 'Lưu thay đổi'),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

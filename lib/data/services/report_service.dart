@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../../core/config/api_config.dart';
+import '../models/api_exception.dart';
 
 typedef ReportOption = ({String code, String name});
 typedef ReportEvidence = ({String name, Uint8List bytes});
@@ -12,8 +13,9 @@ typedef ReportEvidence = ({String name, Uint8List bytes});
 class ReportService {
   Map<String, dynamic> _body(http.Response response) {
     if (response.statusCode == 401) {
-      throw const FormatException(
-        'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.',
+      throw const ApiException(
+        'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        statusCode: 401,
       );
     }
     final data = jsonDecode(utf8.decode(response.bodyBytes));

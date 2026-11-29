@@ -16,38 +16,6 @@ class ReportEvidenceTile extends StatelessWidget {
   final VoidCallback? onEdit;
   final VoidCallback? onRemove;
 
-  void _openPreview(BuildContext context) {
-    FocusManager.instance.primaryFocus?.unfocus();
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(
-            title: Text(file.name, overflow: TextOverflow.ellipsis),
-          ),
-          body: SafeArea(
-            child: InteractiveViewer(
-              maxScale: 4,
-              child: Center(
-                child: Image(
-                  image: ResizeImage(
-                    MemoryImage(file.bytes),
-                    width: 2048,
-                    height: 2048,
-                    policy: ResizeImagePolicy.fit,
-                  ),
-                  fit: BoxFit.contain,
-                  semanticLabel: file.name,
-                  errorBuilder: (_, _, _) =>
-                      const Text('Không mở được ảnh minh chứng.'),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -59,7 +27,13 @@ class ReportEvidenceTile extends StatelessWidget {
       color: colors.surfaceContainerLow,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: isPdf ? null : () => _openPreview(context),
+        onTap: isPdf
+            ? null
+            : () => openReportEvidencePreview(
+                context,
+                name: file.name,
+                image: MemoryImage(file.bytes),
+              ),
         child: _buildContent(theme, colors, isPdf, fileType),
       ),
     );
@@ -149,4 +123,100 @@ class ReportEvidenceTile extends StatelessWidget {
       ),
     );
   }
+}
+
+void openReportEvidencePreview(
+  BuildContext context, {
+  required String name,
+  required ImageProvider image,
+}) {
+  FocusManager.instance.primaryFocus?.unfocus();
+  Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(name, overflow: TextOverflow.ellipsis)),
+        body: SafeArea(
+          child: InteractiveViewer(
+            maxScale: 4,
+            child: Center(
+              child: Image(
+                image: ResizeImage(
+                  image,
+                  width: 2048,
+                  height: 2048,
+                  policy: ResizeImagePolicy.fit,
+                ),
+                fit: BoxFit.contain,
+                semanticLabel: name,
+                errorBuilder: (_, _, _) =>
+                    const Text('Không mở được ảnh minh chứng.'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+void showReportEvidencePreviewDialog(
+  BuildContext context, {
+  required String name,
+  required ImageProvider image,
+}) {
+  FocusManager.instance.primaryFocus?.unfocus();
+  showDialog<void>(
+    context: context,
+    builder: (dialogContext) => Dialog(
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Đóng',
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.65,
+            ),
+            child: InteractiveViewer(
+              child: Image(
+                image: ResizeImage(
+                  image,
+                  width: 2048,
+                  height: 2048,
+                  policy: ResizeImagePolicy.fit,
+                ),
+                semanticLabel: name,
+                fit: BoxFit.contain,
+                errorBuilder: (_, _, _) => const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text('Không tải được hình ảnh minh chứng.'),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }

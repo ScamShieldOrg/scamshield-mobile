@@ -464,6 +464,30 @@ void main() {
         find.byType(TextField),
         'Nội dung mô tả đã được cập nhật chi tiết hơn.',
       );
+      await tester.tap(find.text('Hủy'));
+      await tester.pumpAndSettle();
+      expect(find.text('Bỏ thay đổi?'), findsOneWidget);
+      await tester.tap(find.text('Tiếp tục chỉnh sửa'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Nội dung mô tả đã được cập nhật chi tiết hơn.',
+      );
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Bỏ thay đổi?'), findsOneWidget);
+      await tester.tap(find.text('Bỏ thay đổi'));
+      await tester.pumpAndSettle();
+      expect(find.text('Chỉnh sửa báo cáo'), findsNothing);
+      expect(find.text('Báo cáo #RPT-8488'), findsOneWidget);
+
+      await tester.tap(find.text('Chỉnh sửa'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextField),
+        'Nội dung mô tả đã được cập nhật chi tiết hơn.',
+      );
       await tester.tap(find.text('Lưu thay đổi'));
       await tester.pumpAndSettle();
 
