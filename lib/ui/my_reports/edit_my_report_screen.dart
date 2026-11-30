@@ -231,34 +231,32 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
       type: FileType.custom,
       allowedExtensions: const ['png', 'jpg', 'jpeg', 'pdf'],
       allowMultiple: true,
-      withData: true,
+      withData: false,
+      withReadStream: true,
     );
     if (!mounted || _saving || result == null || result.files.isEmpty) return;
 
-    String? rejectReason;
-    for (final file in result.files) {
-      if (_evidences.length >= _maxEvidences) {
-        rejectReason = 'Tối đa $_maxEvidences bằng chứng.';
-        break;
-      }
-      final bytes = file.bytes;
-      if (bytes == null || bytes.isEmpty || bytes.length > _maxFileBytes) {
-        rejectReason = 'Chọn tệp PNG, JPG hoặc PDF không quá 5 MB.';
-        continue;
-      }
-      final isImage = !file.name.toLowerCase().endsWith('.pdf');
+    final outcome = await readAcceptedEvidenceFiles(
+      result.files,
+      existingCount: _evidences.length,
+    );
+    if (!mounted || _saving) return;
+
+    for (final accepted in outcome.accepted) {
+      if (_evidences.length >= _maxEvidences) break;
+      final isImage = !accepted.fileName.toLowerCase().endsWith('.pdf');
       _evidences.add(
         _EditableEvidence(
-          fileName: file.name,
-          originalBytes: bytes,
-          editedBytes: bytes,
+          fileName: accepted.fileName,
+          originalBytes: accepted.bytes,
+          editedBytes: accepted.bytes,
           isImage: isImage,
         ),
       );
     }
 
     setState(() {
-      _errorMessage = rejectReason;
+      _errorMessage = outcome.rejectReason;
     });
   }
 
@@ -1024,7 +1022,9 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
           ReportNotice.privacy(
             color: tipFg,
             background: tipBg,
-            onLearnMore: () => showReportPrivacyNotice(context),
+            onLearnMore: _saving
+                ? null
+                : () => showReportPrivacyNotice(context),
           ),
           const SizedBox(height: 12),
           if (_evidences.isEmpty)
@@ -1268,4 +1268,64 @@ class _FramedPickerField extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Validates picked evidence metadata before reading contents into memory.
+Future<
+  ({List<({String fileName, Uint8List bytes})> accepted, String? rejectReason})
+>
+readAcceptedEvidenceFiles(
+  List<PlatformFile> files, {
+  required int existingCount,
+  int maxEvidences = 5,
+  int maxFileBytes = 5 * 1024 * 1024,
+}) async {
+  final accepted = <({String fileName, Uint8List bytes})>[];
+  String? rejectReason;
+  var totalCount = existingCount;
+
+  for (final file in files) {
+    if (totalCount >= maxEvidences) {
+      rejectReason = 'Tối đa $maxEvidences bằng chứng.';
+      break;
+    }
+    if (file.size <= 0 || file.size > maxFileBytes) {
+      rejectReason = 'Chọn tệp PNG, JPG hoặc PDF không quá 5 MB.';
+      continue;
+    }
+
+    final bytes = await _readPlatformFileBytes(
+      file,
+      maxFileBytes: maxFileBytes,
+    );
+    if (bytes == null || bytes.isEmpty || bytes.length > maxFileBytes) {
+      rejectReason = 'Chọn tệp PNG, JPG hoặc PDF không quá 5 MB.';
+      continue;
+    }
+
+    accepted.add((fileName: file.name, bytes: bytes));
+    totalCount++;
+  }
+
+  return (accepted: accepted, rejectReason: rejectReason);
+}
+
+Future<Uint8List?> _readPlatformFileBytes(
+  PlatformFile file, {
+  required int maxFileBytes,
+}) async {
+  final cached = file.bytes;
+  if (cached != null) return cached;
+
+  final stream = file.readStream;
+  if (stream == null) return null;
+
+  final builder = BytesBuilder(copy: false);
+  var total = 0;
+  await for (final chunk in stream) {
+    total += chunk.length;
+    if (total > maxFileBytes) return null;
+    builder.add(chunk);
+  }
+  return builder.takeBytes();
 }

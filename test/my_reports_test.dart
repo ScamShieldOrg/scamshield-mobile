@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -812,6 +814,62 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byType(LoginScreen), findsOneWidget);
+      },
+    );
+
+    test(
+      'readAcceptedEvidenceFiles validates count and size before reading streams',
+      () async {
+        var oversizedStreamRead = false;
+        var excessStreamRead = false;
+
+        final files = [
+          PlatformFile(
+            name: 'too-big.png',
+            size: 5 * 1024 * 1024 + 1,
+            readStream: Stream.multi((controller) {
+              oversizedStreamRead = true;
+              controller.add([1, 2, 3]);
+              controller.close();
+            }),
+          ),
+          PlatformFile(
+            name: 'valid.png',
+            size: 4,
+            readStream: Stream.value(Uint8List.fromList([1, 2, 3, 4])),
+          ),
+          PlatformFile(
+            name: 'excess.jpg',
+            size: 3,
+            readStream: Stream.multi((controller) {
+              excessStreamRead = true;
+              controller.add([7, 8, 9]);
+              controller.close();
+            }),
+          ),
+        ];
+
+        final oversizedOnly = await readAcceptedEvidenceFiles([
+          files.first,
+        ], existingCount: 0);
+        expect(oversizedOnly.accepted, isEmpty);
+        expect(
+          oversizedOnly.rejectReason,
+          'Chọn tệp PNG, JPG hoặc PDF không quá 5 MB.',
+        );
+        expect(oversizedStreamRead, isFalse);
+
+        final outcome = await readAcceptedEvidenceFiles(
+          files,
+          existingCount: 4,
+        );
+
+        expect(outcome.accepted, hasLength(1));
+        expect(outcome.accepted.single.fileName, 'valid.png');
+        expect(outcome.accepted.single.bytes, Uint8List.fromList([1, 2, 3, 4]));
+        expect(outcome.rejectReason, 'Tối đa 5 bằng chứng.');
+        expect(oversizedStreamRead, isFalse);
+        expect(excessStreamRead, isFalse);
       },
     );
   });
