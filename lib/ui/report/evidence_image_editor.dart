@@ -9,7 +9,12 @@ import '../../core/theme/app_theme.dart';
 import 'evidence_image_redaction.dart';
 import 'evidence_ocr.dart';
 
-typedef EvidenceImageEdit = ({Uint8List bytes, List<Rect> masks});
+typedef EvidenceImageEdit = ({
+  Uint8List bytes,
+  Uint8List sourceBytes,
+  List<Rect> masks,
+  bool usesOriginal,
+});
 
 class EvidenceImageEditor extends StatefulWidget {
   const EvidenceImageEditor({
@@ -17,11 +22,15 @@ class EvidenceImageEditor extends StatefulWidget {
     required this.name,
     required this.bytes,
     this.initialMasks = const [],
+    this.loadOriginal,
+    this.startsWithOriginal = false,
   });
 
   final String name;
   final Uint8List bytes;
   final List<Rect> initialMasks;
+  final Future<Uint8List> Function()? loadOriginal;
+  final bool startsWithOriginal;
 
   @override
   State<EvidenceImageEditor> createState() => _EvidenceImageEditorState();
@@ -31,7 +40,11 @@ class _EvidenceImageEditorState extends State<EvidenceImageEditor> {
   final _transform = TransformationController();
   final _previewKey = GlobalKey();
   late final _masks = List<Rect>.of(widget.initialMasks);
-  bool get _hasChanges => !listEquals(_masks, widget.initialMasks);
+  late Uint8List _sourceBytes = widget.bytes;
+  late bool _usesOriginal = widget.startsWithOriginal;
+  bool get _hasChanges =>
+      _usesOriginal != widget.startsWithOriginal ||
+      !listEquals(_masks, widget.initialMasks);
   final _suggestions = <EvidenceSuggestion>[];
   int _suggestionNumber = 1;
   ui.Image? _image;
@@ -85,12 +98,15 @@ class _EvidenceImageEditorState extends State<EvidenceImageEditor> {
     });
     try {
       final bytes = _masks.isEmpty
-          ? widget.bytes
+          ? _sourceBytes
           : await exportRedactedEvidence(image, _masks);
       if (mounted) {
-        Navigator.of(
-          context,
-        ).pop((bytes: bytes, masks: List<Rect>.unmodifiable(_masks)));
+        Navigator.of(context).pop((
+          bytes: bytes,
+          sourceBytes: _sourceBytes,
+          masks: List<Rect>.unmodifiable(_masks),
+          usesOriginal: _usesOriginal,
+        ));
       }
     } catch (error) {
       if (!mounted) return;
@@ -142,6 +158,49 @@ class _EvidenceImageEditorState extends State<EvidenceImageEditor> {
       if (apply) _masks.add(suggestion.mask);
       _clearSelection();
     });
+  }
+
+  Future<void> _restoreOriginal() async {
+    if (_saving || _scanning) return;
+    if (widget.loadOriginal == null || _usesOriginal) {
+      setState(() {
+        _masks.clear();
+        _suggestions.clear();
+        _clearSelection();
+      });
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final bytes = await widget.loadOriginal!();
+      final image = await decodeEvidenceImage(bytes);
+      if (!mounted) {
+        image.dispose();
+        return;
+      }
+      final previous = _image;
+      setState(() {
+        _image = image;
+        _sourceBytes = bytes;
+        _usesOriginal = true;
+        _saving = false;
+        _masks.clear();
+        _suggestions.clear();
+        _scanNotice = null;
+        _clearSelection();
+        _transform.value = Matrix4.identity();
+      });
+      previous?.dispose();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = 'Không thể khôi phục ảnh gốc. Vui lòng thử lại.';
+      });
+    }
   }
 
   Future<void> _discard() async {
@@ -522,13 +581,15 @@ class _EvidenceImageEditorState extends State<EvidenceImageEditor> {
                   spacing: 8,
                   children: [
                     FilledButton.tonalIcon(
-                      onPressed: _saving || _masks.isEmpty
+                      onPressed:
+                          _saving ||
+                              _scanning ||
+                              image == null ||
+                              (_masks.isEmpty &&
+                                  (widget.loadOriginal == null ||
+                                      _usesOriginal))
                           ? null
-                          : () => setState(() {
-                              _masks.clear();
-                              _suggestions.clear();
-                              _clearSelection();
-                            }),
+                          : _restoreOriginal,
                       icon: const Icon(Icons.restore_rounded),
                       label: const Text('Khôi phục'),
                       style: FilledButton.styleFrom(

@@ -2,7 +2,10 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../../app/auth_state.dart';
+import '../auth/session_expired_dialog.dart';
 import '../report/report_notice.dart';
 import '../report/report_evidence_tile.dart';
 import '../report/report_privacy_dialog.dart';
@@ -12,6 +15,7 @@ import '../../data/models/api_exception.dart';
 import '../../data/models/my_report_models.dart';
 import '../../data/repositories/my_reports_repository.dart';
 import '../report/evidence_image_editor.dart';
+import 'my_report_evidence_file.dart';
 
 class EditMyReportScreen extends StatefulWidget {
   const EditMyReportScreen({
@@ -41,6 +45,7 @@ class _EditableEvidence {
     this.editedBytes,
     this.masks = const [],
     this.isImage = false,
+    this.usesOriginal = false,
   });
 
   final MyReportEvidence? remote;
@@ -49,6 +54,9 @@ class _EditableEvidence {
   final Uint8List? editedBytes;
   final List<Rect> masks;
   final bool isImage;
+  final bool usesOriginal;
+
+  bool get restoresOriginal => usesOriginal && masks.isEmpty;
 
   bool get isLocal => editedBytes != null;
   bool get isRedacted => masks.isNotEmpty;
@@ -64,11 +72,41 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
   late final List<_EditableEvidence> _evidences;
   int? _categoryId;
   String? _regionCode;
-  bool _evidenceChanged = false;
+  bool get _evidenceChanged =>
+      _evidences.length != widget.detail.evidences.length ||
+      _evidences.asMap().entries.any(
+        (entry) =>
+            entry.value.isLocal ||
+            !identical(entry.value.remote, widget.detail.evidences[entry.key]),
+      );
   bool _saving = false;
   bool _confirmingExit = false;
+  bool _showingSessionExpired = false;
   int? _loadingIndex;
   String? _errorMessage;
+
+  String get _currentAccessToken {
+    final active = context.read<AuthState?>()?.session?.accessToken;
+    if (active != null && active.isNotEmpty) return active;
+    return widget.accessToken;
+  }
+
+  Future<bool> _handleSessionExpired(String expiredToken) async {
+    if (!mounted || _showingSessionExpired) return false;
+    _showingSessionExpired = true;
+    try {
+      final loggedIn = await showSessionExpiredDialog(
+        context,
+        expiredToken: expiredToken,
+      );
+      if (mounted && loggedIn) {
+        setState(() => _errorMessage = null);
+      }
+      return loggedIn;
+    } finally {
+      _showingSessionExpired = false;
+    }
+  }
 
   bool get _hasUnsavedChanges =>
       _descriptionController.text != (widget.detail.description ?? '') ||
@@ -197,7 +235,6 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
     );
     if (!mounted || _saving || result == null || result.files.isEmpty) return;
 
-    var added = false;
     String? rejectReason;
     for (final file in result.files) {
       if (_evidences.length >= _maxEvidences) {
@@ -218,13 +255,58 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
           isImage: isImage,
         ),
       );
-      added = true;
     }
 
     setState(() {
-      if (added) _evidenceChanged = true;
       _errorMessage = rejectReason;
     });
+  }
+
+  Future<({Uint8List bytes, String readUrl})> _loadRemoteEvidence(
+    MyReportEvidence evidence,
+  ) => widget.repository.loadEvidence(
+    accessToken: _currentAccessToken,
+    reportId: widget.detail.rawId,
+    evidence: evidence,
+  );
+
+  Future<void> _previewEvidence(_EditableEvidence item) async {
+    if (_saving || _loadingIndex != null) return;
+    final token = _currentAccessToken;
+    setState(() => _loadingIndex = _evidences.indexOf(item));
+    try {
+      final localBytes = item.editedBytes;
+      final remote = localBytes == null
+          ? await _loadRemoteEvidence(item.remote!)
+          : null;
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!item.isImage) {
+        if (remote != null) {
+          await openMyReportEvidenceFile(remote.readUrl);
+        } else {
+          await FilePicker.saveFile(
+            fileName: item.displayName,
+            bytes: localBytes,
+          );
+        }
+        return;
+      }
+      showReportEvidencePreviewDialog(
+        context,
+        name: item.displayName,
+        image: MemoryImage(localBytes ?? remote!.bytes),
+      );
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      setState(() => _errorMessage = error.message);
+      if (error.statusCode == 401) await _handleSessionExpired(token);
+    } on Exception {
+      if (mounted) {
+        setState(() => _errorMessage = 'Không thể mở tệp minh chứng.');
+      }
+    } finally {
+      if (mounted) setState(() => _loadingIndex = null);
+    }
   }
 
   Future<void> _redactEvidence(int index) async {
@@ -235,26 +317,20 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
 
     var originalBytes = item.originalBytes;
     if (originalBytes == null) {
-      final url = item.remote?.fileUrl;
-      if (url == null || url.isEmpty) {
-        setState(
-          () => _errorMessage =
-              'Tệp minh chứng này không có đường dẫn để tải và chỉnh sửa.',
-        );
-        return;
-      }
+      final token = _currentAccessToken;
       setState(() {
         _loadingIndex = index;
         _errorMessage = null;
       });
       try {
-        originalBytes = await widget.repository.downloadEvidenceBytes(url);
+        originalBytes = (await _loadRemoteEvidence(item.remote!)).bytes;
       } on ApiException catch (error) {
         if (!mounted) return;
         setState(() {
           _loadingIndex = null;
           _errorMessage = error.message;
         });
+        if (error.statusCode == 401) await _handleSessionExpired(token);
         return;
       } catch (_) {
         if (!mounted) return;
@@ -274,31 +350,48 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
           name: item.displayName,
           bytes: originalBytes!,
           initialMasks: item.masks,
+          startsWithOriginal: item.usesOriginal,
+          loadOriginal:
+              widget.detail.isEditable &&
+                  item.remote?.canRestoreOriginal == true &&
+                  item.remote?.fileUrl != null &&
+                  item.remote?.id != null
+              ? () async => (await widget.repository.loadEvidence(
+                  accessToken: _currentAccessToken,
+                  reportId: widget.detail.rawId,
+                  evidence: item.remote!,
+                  original: true,
+                )).bytes
+              : null,
         ),
       ),
     );
     if (!mounted || edit == null) return;
-    if (edit.bytes.length > _maxFileBytes) {
+    if (!(edit.usesOriginal && edit.masks.isEmpty) &&
+        edit.bytes.length > _maxFileBytes) {
       setState(() => _errorMessage = 'Ảnh sau khi che vượt quá 5 MB.');
       return;
     }
 
-    final updatedName = edit.masks.isEmpty
-        ? item.displayName
-        : item.displayName.contains('.')
-        ? item.displayName.replaceFirst(RegExp(r'\.[^.]+$'), '.png')
-        : '${item.displayName}.png';
+    // The draft name may still end in .png after removing its masks.
+    final isJpeg =
+        edit.bytes.length >= 2 &&
+        edit.bytes[0] == 0xff &&
+        edit.bytes[1] == 0xd8;
+    final extension = isJpeg ? 'jpg' : 'png';
+    final stem = item.displayName.replaceFirst(RegExp(r'\.[^.]+$'), '');
+    final updatedName = '$stem.$extension';
 
     setState(() {
       _evidences[index] = _EditableEvidence(
         remote: item.remote,
         fileName: updatedName,
-        originalBytes: originalBytes,
+        originalBytes: edit.sourceBytes,
         editedBytes: edit.bytes,
+        usesOriginal: edit.usesOriginal,
         masks: edit.masks,
         isImage: true,
       );
-      _evidenceChanged = true;
       _errorMessage = null;
     });
   }
@@ -307,12 +400,12 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
     if (_saving || _loadingIndex != null) return;
     setState(() {
       _evidences.removeAt(index);
-      _evidenceChanged = true;
       _errorMessage = null;
     });
   }
 
   Future<void> _submit() async {
+    if (_saving || _loadingIndex != null) return;
     final description = _descriptionController.text.trim();
     if (description.isEmpty) {
       setState(() => _errorMessage = 'Vui lòng nhập mô tả.');
@@ -323,7 +416,9 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
       return;
     }
     if (_evidences.any(
-      (item) => (item.editedBytes?.length ?? 0) > _maxFileBytes,
+      (item) =>
+          !item.restoresOriginal &&
+          (item.editedBytes?.length ?? 0) > _maxFileBytes,
     )) {
       setState(() => _errorMessage = 'Mỗi tệp minh chứng tối đa 5 MB.');
       return;
@@ -333,6 +428,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
       return;
     }
 
+    final token = _currentAccessToken;
     setState(() {
       _saving = true;
       _errorMessage = null;
@@ -343,27 +439,44 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
       if (_evidenceChanged) {
         replacementEvidences = [];
         for (final item in _evidences) {
-          if (item.isLocal) {
+          if (item.restoresOriginal) {
+            replacementEvidences.add(
+              MyReportEvidence.restoreOriginal(
+                item.remote!.id!,
+                item.remote!.fileUrl!,
+              ),
+            );
+          } else if (item.isLocal) {
             final uploaded = await widget.repository.uploadEvidenceBytes(
-              accessToken: widget.accessToken,
+              evidenceId: item.remote?.id,
+              accessToken: token,
               fileName: item.displayName,
               bytes: item.editedBytes!,
             );
             replacementEvidences.add(uploaded);
-          } else if (item.remote != null &&
-              item.remote!.fileUrl != null &&
-              item.remote!.fileUrl!.isNotEmpty) {
-            replacementEvidences.add(item.remote!);
+          } else {
+            final remote = item.remote;
+            if (remote == null || (remote.fileUrl?.isEmpty ?? true)) {
+              throw ApiException(
+                '${item.displayName} không có liên kết lưu hợp lệ. '
+                'Vui lòng chọn lại tệp này.',
+              );
+            }
+            replacementEvidences.add(remote);
           }
         }
       }
 
       final updated = await widget.repository.updateReport(
-        accessToken: widget.accessToken,
+        accessToken: token,
         id: widget.detail.rawId,
         description: description,
-        categoryId: _categoryId,
-        regionCode: _regionCode,
+        categoryId: _categoryId == widget.detail.categoryId
+            ? null
+            : _categoryId,
+        regionCode: _regionCode == widget.detail.regionCode
+            ? null
+            : _regionCode,
         evidences: replacementEvidences,
       );
       if (mounted) Navigator.of(context).pop(updated);
@@ -373,6 +486,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
         _saving = false;
         _errorMessage = error.message;
       });
+      if (error.statusCode == 401) await _handleSessionExpired(token);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -604,64 +718,228 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
           ),
           if (widget.categories.isNotEmpty) ...[
             const SizedBox(height: 12),
-            DropdownButtonFormField<int?>(
-              initialValue: widget.categories.any((c) => c.id == _categoryId)
-                  ? _categoryId
-                  : null,
-              isExpanded: true,
-              decoration: InputDecoration(
-                labelText: 'Danh mục thủ đoạn',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              items: [
-                const DropdownMenuItem<int?>(
-                  value: null,
-                  child: Text('Giữ danh mục hiện tại'),
-                ),
-                for (final category in widget.categories)
-                  DropdownMenuItem<int?>(
-                    value: category.id,
-                    child: Text(category.name, overflow: TextOverflow.ellipsis),
-                  ),
-              ],
-              onChanged: _saving
-                  ? null
-                  : (val) => setState(() => _categoryId = val),
+            _FramedPickerField(
+              label: 'Danh mục thủ đoạn',
+              valueText: _categoryLabel(_categoryId),
+              enabled: !_saving,
+              onTap: _pickCategory,
             ),
           ],
           if (widget.regions.isNotEmpty) ...[
             const SizedBox(height: 14),
-            DropdownButtonFormField<String?>(
-              initialValue: widget.regions.any((r) => r.code == _regionCode)
-                  ? _regionCode
-                  : null,
-              isExpanded: true,
-              decoration: InputDecoration(
-                labelText: 'Tỉnh/thành xảy ra sự việc',
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('Chưa cung cấp'),
-                ),
-                for (final region in widget.regions)
-                  DropdownMenuItem<String?>(
-                    value: region.code,
-                    child: Text(region.name, overflow: TextOverflow.ellipsis),
-                  ),
-              ],
-              onChanged: _saving
-                  ? null
-                  : (val) => setState(() => _regionCode = val),
+            _FramedPickerField(
+              label: 'Tỉnh/thành xảy ra sự việc',
+              valueText: _regionLabel(_regionCode),
+              enabled: !_saving,
+              onTap: _pickRegion,
             ),
           ],
         ],
       ),
+    );
+  }
+
+  String _categoryLabel(int? categoryId) {
+    if (categoryId == null) return 'Chưa phân loại';
+    for (final category in widget.categories) {
+      if (category.id == categoryId) return category.name;
+    }
+    if (categoryId == widget.detail.categoryId) {
+      return widget.detail.category;
+    }
+    return 'Chưa phân loại';
+  }
+
+  String _regionLabel(String? regionCode) {
+    if (regionCode == null || regionCode.isEmpty) return 'Chưa cung cấp';
+    for (final region in widget.regions) {
+      if (region.code == regionCode) return region.name;
+    }
+    return regionCode;
+  }
+
+  Future<void> _pickCategory() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final options = <(int?, String)>[
+      if (widget.detail.categoryId == null) (null, 'Chưa phân loại'),
+      if (widget.detail.categoryId != null &&
+          !widget.categories.any((c) => c.id == widget.detail.categoryId))
+        (widget.detail.categoryId, '${widget.detail.category} (hiện tại)'),
+      for (final category in widget.categories) (category.id, category.name),
+    ];
+    final picked = await _showFramedPickerSheet<int?>(
+      title: 'Chọn danh mục thủ đoạn',
+      options: options,
+      selectedValue: _categoryId,
+      initialValue: widget.detail.categoryId,
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _categoryId = picked.value);
+  }
+
+  Future<void> _pickRegion() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final options = <(String?, String)>[
+      (null, 'Chưa cung cấp'),
+      for (final region in widget.regions) (region.code, region.name),
+    ];
+    final picked = await _showFramedPickerSheet<String?>(
+      title: 'Chọn tỉnh/thành xảy ra sự việc',
+      options: options,
+      selectedValue: _regionCode,
+      initialValue: widget.detail.regionCode,
+    );
+    if (picked == null || !mounted) return;
+    setState(() => _regionCode = picked.value);
+  }
+
+  Future<({T value})?> _showFramedPickerSheet<T>({
+    required String title,
+    required List<(T, String)> options,
+    required T selectedValue,
+    required T initialValue,
+  }) {
+    return showModalBottomSheet<({T value})>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final colors = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.68,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+                  child: Text(
+                    title,
+                    style: Theme.of(sheetContext).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w800),
+                  ),
+                ),
+                const Divider(height: 1),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                    itemCount: options.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, index) {
+                      final (value, label) = options[index];
+                      final isSelected = value == selectedValue;
+                      final isInitial = value == initialValue;
+                      final isDark =
+                          Theme.of(sheetContext).brightness == Brightness.dark;
+                      final blueAccent = isDark
+                          ? AppTheme.shieldBlue
+                          : AppTheme.blue;
+                      final blueTint = isDark
+                          ? const Color(0xFF0C2D48)
+                          : const Color(0xFFF0F9FF);
+
+                      if (isInitial) {
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () =>
+                                Navigator.of(sheetContext).pop((value: value)),
+                            child: InputDecorator(
+                              decoration: InputDecoration(
+                                labelText: 'Đã chọn',
+                                labelStyle: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: blueAccent,
+                                ),
+                                floatingLabelBehavior:
+                                    FloatingLabelBehavior.always,
+                                filled: true,
+                                fillColor: isSelected
+                                    ? blueTint
+                                    : colors.surface,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 13,
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide(
+                                    color: blueAccent,
+                                    width: isSelected ? 1.8 : 1.3,
+                                  ),
+                                ),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide(color: blueAccent),
+                                ),
+                              ),
+                              child: Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: isSelected
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: isSelected
+                                      ? blueAccent
+                                      : colors.onSurface,
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+
+                      return Material(
+                        color: isSelected ? blueTint : colors.surface,
+                        borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () =>
+                              Navigator.of(sheetContext).pop((value: value)),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 13,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: isSelected
+                                    ? blueAccent
+                                    : colors.outlineVariant,
+                                width: isSelected ? 1.8 : 1,
+                              ),
+                            ),
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: isSelected
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: isSelected
+                                    ? blueAccent
+                                    : colors.onSurface,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -788,16 +1066,14 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
     Color tipFg,
   ) {
     final isLoading = _loadingIndex == index;
-    final remoteUrl = item.remote?.fileUrl;
-    final bytes = item.editedBytes;
-    final ImageProvider? preview = !item.isImage
-        ? null
-        : bytes != null
-        ? MemoryImage(bytes)
-        : remoteUrl != null && remoteUrl.isNotEmpty
-        ? NetworkImage(remoteUrl)
-        : null;
+    final remoteUrl = item.remote?.readUrl;
     final borderRadius = BorderRadius.circular(12);
+    final isEdited = item.isRedacted || (item.remote != null && item.isLocal);
+    final tagLabel = isEdited
+        ? 'Đã chỉnh sửa'
+        : !item.isLocal
+        ? 'Hiện có'
+        : null;
 
     return Material(
       color: colors.secondaryContainer.withValues(alpha: 0.35),
@@ -807,13 +1083,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: preview == null
-            ? null
-            : () => showReportEvidencePreviewDialog(
-                context,
-                name: item.displayName,
-                image: preview,
-              ),
+        onTap: () => _previewEvidence(item),
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Column(
@@ -841,6 +1111,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
                           : remoteUrl != null
                           ? Image.network(
                               remoteUrl,
+                              cacheWidth: 138,
                               fit: BoxFit.cover,
                               errorBuilder: (_, _, _) => Icon(
                                 Icons.image_outlined,
@@ -867,37 +1138,35 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: item.isRedacted
-                                    ? tipBg
-                                    : colors.secondaryContainer,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                item.isRedacted
-                                    ? 'Đã che thông tin'
-                                    : item.isLocal
-                                    ? 'Mới thêm'
-                                    : 'Hiện có',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: item.isRedacted
-                                      ? tipFg
-                                      : colors.onSurfaceVariant,
+                        if (tagLabel != null) ...[
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isEdited
+                                      ? tipBg
+                                      : colors.secondaryContainer,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  tagLabel,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: isEdited
+                                        ? tipFg
+                                        : colors.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -926,11 +1195,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
                         )
                       : const Icon(Icons.visibility_off_outlined, size: 16),
                   label: Text(
-                    isLoading
-                        ? 'Đang tải ảnh...'
-                        : item.isRedacted
-                        ? 'Sửa vùng đã che (${item.masks.length})'
-                        : 'Che thông tin nhạy cảm',
+                    isLoading ? 'Đang tải ảnh...' : 'Chỉnh sửa thêm',
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
@@ -946,6 +1211,58 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
                 ),
               ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FramedPickerField extends StatelessWidget {
+  const _FramedPickerField({
+    required this.label,
+    required this.valueText,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String label;
+  final String valueText;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: enabled ? onTap : null,
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: label,
+          enabled: enabled,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 14,
+          ),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: colors.outlineVariant),
+          ),
+          suffixIcon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+        child: Text(
+          valueText,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w600,
+            color: enabled ? colors.onSurface : colors.onSurfaceVariant,
           ),
         ),
       ),

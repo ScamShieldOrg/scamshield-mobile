@@ -8,15 +8,19 @@ import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
 import 'package:scamshield_mobile/app/user_quota_state.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
+import 'package:scamshield_mobile/data/models/api_exception.dart';
 import 'package:scamshield_mobile/data/models/auth_session.dart';
 import 'package:scamshield_mobile/data/models/auth_user.dart';
 import 'package:scamshield_mobile/data/models/my_report_models.dart';
 import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
 import 'package:scamshield_mobile/data/repositories/my_reports_repository.dart';
 import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
+import 'package:scamshield_mobile/data/services/auth_api_service.dart';
 import 'package:scamshield_mobile/data/services/my_reports_api_service.dart';
 import 'package:scamshield_mobile/data/services/session_storage_service.dart';
 import 'package:scamshield_mobile/data/services/user_quota_api_service.dart';
+import 'package:scamshield_mobile/ui/auth/login_screen.dart';
+import 'package:scamshield_mobile/ui/my_reports/edit_my_report_screen.dart';
 import 'package:scamshield_mobile/ui/my_reports/my_report_detail_screen.dart';
 import 'package:scamshield_mobile/ui/my_reports/my_reports_formatting.dart';
 import 'package:scamshield_mobile/ui/my_reports/my_reports_screen.dart';
@@ -28,6 +32,13 @@ Widget _wrapApp({
   required http.Client client,
 }) {
   final authRepository = AuthRepository(
+    apiService: AuthApiService(
+      baseUrl: 'https://api.test/api',
+      client: MockClient((request) async {
+        expect(request.url.path, '/api/auth/me');
+        return http.Response('{"data":{"id":1,"role":"REGISTERED_USER"}}', 200);
+      }),
+    ),
     storageService: InMemorySessionStorageService(),
   );
   final authState = AuthState(authRepository: authRepository);
@@ -73,6 +84,7 @@ Widget _wrapApp({
         create: (_) => ValueNotifier(ThemeMode.light),
       ),
       ChangeNotifierProvider<AuthState>.value(value: authState),
+      Provider<AuthRepository>.value(value: authRepository),
       ChangeNotifierProvider<UserQuotaState>(
         create: (_) => UserQuotaState(quotaRepository: quotaRepository),
       ),
@@ -309,6 +321,237 @@ MockClient _createDefaultMockClient({
 }
 
 void main() {
+  test('report update exposes the backend validation message', () async {
+    const message = 'Mã khu vực phải gồm 2 chữ số';
+    final service = MyReportsApiService(
+      baseUrl: 'https://api.test/api',
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'success': false,
+            'message': 'Validation Error',
+            'data': {'regionCode': message},
+          }),
+          400,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        ),
+      ),
+    );
+    await expectLater(
+      service.updateOwnReport(
+        accessToken: 'token',
+        id: 21,
+        description: 'Test',
+      ),
+      throwsA(
+        isA<ApiException>().having(
+          (error) => error.message,
+          'message',
+          message,
+        ),
+      ),
+    );
+  });
+
+  test(
+    'staged restore serializes only the evidence ID, stored URL and restore flag',
+    () {
+      const evidence = MyReportEvidence.restoreOriginal(
+        9,
+        'https://private.test/stored',
+      );
+      expect(evidence.toUpdateJson(), {
+        'evidenceId': 9,
+        'fileUrl': 'https://private.test/stored',
+        'restoreOriginal': true,
+      });
+    },
+  );
+
+  test(
+    'private evidence reads signed URL and refreshes a rejected link once',
+    () async {
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        paths.add(request.url.path);
+        switch (request.url.path) {
+          case '/expired':
+            expect(request.headers.containsKey('authorization'), isFalse);
+            return http.Response('', 403);
+          case '/api/user/reports/21':
+            expect(request.headers['authorization'], 'Bearer token');
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'data': {
+                  'rawId': 21,
+                  'evidences': [
+                    {
+                      'id': 9,
+                      'readUrl': 'https://private.test/fresh?signature=new',
+                      'evidenceType': 'PNG',
+                    },
+                  ],
+                },
+              }),
+              200,
+            );
+          case '/fresh':
+            expect(request.url.queryParameters['signature'], 'new');
+            return http.Response('image bytes', 200);
+          default:
+            fail('Unexpected request path: ${request.url.path}');
+        }
+      });
+      final repository = MyReportsRepository(
+        apiService: MyReportsApiService(
+          client: client,
+          baseUrl: 'https://api.test/api',
+        ),
+      );
+      const evidence = MyReportEvidence(
+        id: 9,
+        evidenceType: 'PNG',
+        fileUrl: 'https://private.test/public',
+        readUrl: 'https://private.test/expired?signature=old',
+      );
+      final file = await repository.loadEvidence(
+        accessToken: 'token',
+        reportId: 21,
+        evidence: evidence,
+      );
+      expect(utf8.decode(file.bytes), 'image bytes');
+      expect(paths, ['/expired', '/api/user/reports/21', '/fresh']);
+      expect(evidence.toUpdateJson(), {
+        'evidenceId': 9,
+        'restoreOriginal': false,
+        'evidenceType': 'PNG',
+        'fileUrl': 'https://private.test/public',
+      });
+      expect(
+        const MyReportEvidence.restoreOriginal(
+          9,
+          'https://private.test/public',
+        ).toUpdateJson(),
+        {
+          'evidenceId': 9,
+          'restoreOriginal': true,
+          'fileUrl': 'https://private.test/public',
+        },
+      );
+    },
+  );
+
+  test('a second rejected signed URL stops without another refresh', () async {
+    var reads = 0;
+    var refreshes = 0;
+    final repository = MyReportsRepository(
+      apiService: MyReportsApiService(
+        baseUrl: 'https://api.test/api',
+        client: MockClient((request) async {
+          if (request.url.host == 'private.test') {
+            reads++;
+            return http.Response('', 403);
+          }
+          refreshes++;
+          return http.Response(
+            jsonEncode({
+              'data': {
+                'evidences': [
+                  {'id': 9, 'readUrl': 'https://private.test/fresh'},
+                ],
+              },
+            }),
+            200,
+          );
+        }),
+      ),
+    );
+    await expectLater(
+      repository.loadEvidence(
+        accessToken: 'token',
+        reportId: 21,
+        evidence: const MyReportEvidence(
+          id: 9,
+          evidenceType: 'PNG',
+          readUrl: 'https://private.test/expired',
+        ),
+      ),
+      throwsException,
+    );
+    expect(reads, 2);
+    expect(refreshes, 1);
+  });
+
+  test('missing signed URL never downloads via fileUrl', () async {
+    final repository = MyReportsRepository(
+      apiService: MyReportsApiService(
+        client: MockClient((_) async => fail('No request should be made')),
+      ),
+    );
+    await expectLater(
+      repository.loadEvidence(
+        accessToken: 'token',
+        reportId: 21,
+        evidence: const MyReportEvidence(
+          evidenceType: 'PNG',
+          fileUrl: 'https://private.test/public',
+        ),
+      ),
+      throwsException,
+    );
+  });
+
+  test(
+    'restore uses PUT and reads updated evidence; failure is propagated',
+    () async {
+      var failRestore = false;
+      final service = MyReportsApiService(
+        baseUrl: 'https://api.test/api',
+        client: MockClient((request) async {
+          expect(request.method, 'PUT');
+          expect(request.url.path, '/api/user/reports/21/evidence/9/original');
+          expect(request.body, isEmpty);
+          if (failRestore) return http.Response('{"success":false}', 409);
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'rawId': 21,
+                'evidences': [
+                  {
+                    'id': 9,
+                    'fileUrl': 'https://private.test/original',
+                    'readUrl': 'https://private.test/signed',
+                    'canRestoreOriginal': false,
+                    'evidenceType': 'PNG',
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }),
+      );
+      final result = await service.restoreOriginalEvidence(
+        accessToken: 'token',
+        id: 21,
+        evidenceId: 9,
+      );
+      expect(result.evidences.single.readUrl, 'https://private.test/signed');
+      expect(result.evidences.single.canRestoreOriginal, isFalse);
+      failRestore = true;
+      await expectLater(
+        service.restoreOriginalEvidence(
+          accessToken: 'token',
+          id: 21,
+          evidenceId: 9,
+        ),
+        throwsException,
+      );
+    },
+  );
+
   const registeredUser = AuthUser(
     id: 1,
     username: 'nguyenvana',
@@ -377,9 +620,9 @@ void main() {
       expect(find.text('Đã thu hồi'), findsOneWidget);
       expect(find.text('Bị từ chối'), findsOneWidget);
 
-      expect(find.text('#RPT-8492'), findsOneWidget);
+      expect(find.text('Báo cáo 8492'), findsOneWidget);
       expect(find.text('0898 421 234'), findsOneWidget);
-      expect(find.text('#RPT-8488'), findsOneWidget);
+      expect(find.text('Báo cáo 8488'), findsOneWidget);
     });
 
     testWidgets('filters reports when tapping status pill', (tester) async {
@@ -410,8 +653,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(lastTrackingUri?.queryParameters['status'], 'APPROVED');
-      expect(find.text('#RPT-8492'), findsOneWidget);
-      expect(find.text('#RPT-8488'), findsNothing);
+      expect(find.text('Báo cáo 8492'), findsOneWidget);
+      expect(find.text('Báo cáo 8488'), findsNothing);
     });
 
     testWidgets('opens MyReportsScreen from GuestMenu', (tester) async {
@@ -452,7 +695,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Báo cáo #RPT-8488'), findsOneWidget);
+      expect(find.text('Báo cáo 8488'), findsWidgets);
       expect(find.text('Mô tả ngắn gọn hành vi'), findsOneWidget);
       expect(find.text('Tệp minh chứng'), findsOneWidget);
       expect(find.text('Lịch sử kiểm duyệt'), findsOneWidget);
@@ -480,7 +723,7 @@ void main() {
       await tester.tap(find.text('Bỏ thay đổi'));
       await tester.pumpAndSettle();
       expect(find.text('Chỉnh sửa báo cáo'), findsNothing);
-      expect(find.text('Báo cáo #RPT-8488'), findsOneWidget);
+      expect(find.text('Báo cáo 8488'), findsWidgets);
 
       await tester.tap(find.text('Chỉnh sửa'));
       await tester.pumpAndSettle();
@@ -504,5 +747,72 @@ void main() {
       expect(find.text('Đã thu hồi'), findsOneWidget);
       expect(find.text('Chỉnh sửa'), findsNothing);
     });
+
+    testWidgets(
+      'shows login popup on 401 when saving edits and navigates to LoginScreen',
+      (tester) async {
+        final client = MockClient((request) async {
+          if (request.method == 'PUT' &&
+              request.url.path.endsWith('/user/reports/8488')) {
+            return http.Response(
+              jsonEncode({'isSuccess': false, 'message': 'Unauthorized'}),
+              401,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response('{}', 404);
+        });
+        final repository = MyReportsRepository(
+          apiService: MyReportsApiService(
+            baseUrl: 'http://localhost:8080/api',
+            client: client,
+          ),
+        );
+        const detail = MyReportDetail(
+          id: '#RPT-8488',
+          rawId: 8488,
+          targetType: MyReportTargetType.bank,
+          targetValue: '190362198888',
+          category: 'Tuyển CTV lừa nạp tiền',
+          categoryId: 2,
+          description: 'Mô tả ban đầu.',
+          regionCode: '01',
+          status: MyReportStatus.pending,
+          createdAt: null,
+          updatedAt: null,
+          evidences: [],
+          moderationHistory: [],
+        );
+
+        await tester.pumpWidget(
+          _wrapApp(
+            user: registeredUser,
+            client: client,
+            home: EditMyReportScreen(
+              detail: detail,
+              accessToken: 'test-token',
+              repository: repository,
+              categories: const [],
+              regions: const [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Lưu thay đổi'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Phiên đăng nhập đã hết hạn'), findsOneWidget);
+        expect(
+          find.text('Vui lòng đăng nhập lại để tiếp tục.'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Đăng nhập'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(LoginScreen), findsOneWidget);
+      },
+    );
   });
 }

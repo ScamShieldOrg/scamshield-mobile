@@ -297,14 +297,20 @@ class MyReportEvidence {
     this.id,
     required this.evidenceType,
     this.fileUrl,
+    this.readUrl,
+    this.originalReadUrl,
+    this.canRestoreOriginal = false,
     this.fileName,
     this.fileHash,
     this.ocrText,
-  });
+  }) : _restoreOriginal = false;
 
   final int? id;
   final String evidenceType;
   final String? fileUrl;
+  final String? readUrl;
+  final String? originalReadUrl;
+  final bool canRestoreOriginal;
   final String? fileName;
   final String? fileHash;
   final String? ocrText;
@@ -318,11 +324,32 @@ class MyReportEvidence {
         upper == 'IMAGE/PNG';
   }
 
+  const MyReportEvidence.restoreOriginal(int evidenceId, String this.fileUrl)
+    : id = evidenceId,
+      evidenceType = '',
+      readUrl = null,
+      originalReadUrl = null,
+      canRestoreOriginal = false,
+      fileName = null,
+      fileHash = null,
+      ocrText = null,
+      _restoreOriginal = true;
+
+  final bool _restoreOriginal;
+
   Map<String, dynamic> toUpdateJson() => {
-    'fileUrl': fileUrl ?? '',
-    'evidenceType': evidenceType == 'JPEG' ? 'JPG' : evidenceType,
-    if (fileName != null && fileName!.isNotEmpty) 'fileName': fileName,
-    if (fileHash != null && fileHash!.isNotEmpty) 'fileHash': fileHash,
+    if (_restoreOriginal) ...{
+      'evidenceId': id,
+      'restoreOriginal': true,
+      'fileUrl': fileUrl,
+    } else ...{
+      if (id != null) 'evidenceId': id,
+      'restoreOriginal': false,
+      'fileUrl': fileUrl ?? '',
+      'evidenceType': evidenceType == 'JPEG' ? 'JPG' : evidenceType,
+      if (fileName != null && fileName!.isNotEmpty) 'fileName': fileName,
+      if (fileHash != null && fileHash!.isNotEmpty) 'fileHash': fileHash,
+    },
   };
 
   factory MyReportEvidence.fromJson(Map<String, dynamic> json) {
@@ -331,6 +358,9 @@ class MyReportEvidence {
       evidenceType: (_asNonEmptyString(json['evidenceType']) ?? 'FILE')
           .toUpperCase(),
       fileUrl: _asNonEmptyString(json['fileUrl']),
+      readUrl: _asNonEmptyString(json['readUrl']),
+      originalReadUrl: _asNonEmptyString(json['originalReadUrl']),
+      canRestoreOriginal: json['canRestoreOriginal'] == true,
       fileName: _asNonEmptyString(json['fileName']),
       fileHash: _asNonEmptyString(json['fileHash']),
       ocrText: _asNonEmptyString(json['ocrText']),

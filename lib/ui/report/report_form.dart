@@ -485,6 +485,10 @@ class ReportFormState extends State<ReportForm>
           'isConfirmed': true,
         },
         [for (final file in _files) file.evidence],
+        originalImages: {
+          for (final (index, file) in _files.indexed)
+            if (file.masks.isNotEmpty) index: file.original,
+        },
       );
       if (!mounted) return;
       _identifier.clear();

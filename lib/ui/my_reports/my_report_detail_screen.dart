@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
+import '../../app/auth_state.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/api_exception.dart';
 import '../../data/models/my_report_models.dart';
@@ -10,6 +11,7 @@ import 'edit_my_report_screen.dart';
 import '../auth/session_expired_dialog.dart';
 import '../report/report_evidence_tile.dart';
 import 'my_report_card.dart';
+import 'my_report_evidence_file.dart';
 import 'my_reports_formatting.dart';
 import 'withdraw_report_dialog.dart';
 
@@ -40,6 +42,12 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
   bool _openedInitialEdit = false;
   String? _error;
 
+  String get _currentAccessToken {
+    final active = context.read<AuthState?>()?.session?.accessToken;
+    if (active != null && active.isNotEmpty) return active;
+    return widget.accessToken;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -48,18 +56,16 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
   }
 
   Future<void> _load() async {
+    final token = _currentAccessToken;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
       final results = await Future.wait<Object>([
-        _repository.fetchReportDetail(
-          accessToken: widget.accessToken,
-          id: widget.reportId,
-        ),
+        _repository.fetchReportDetail(accessToken: token, id: widget.reportId),
         _repository
-            .fetchCategories(accessToken: widget.accessToken)
+            .fetchCategories(accessToken: token)
             .catchError((_) => const <MyReportCategory>[]),
         _repository.fetchRegions().catchError((_) => const <MyReportRegion>[]),
       ]);
@@ -83,7 +89,7 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
         _loading = false;
         _error = error.message;
       });
-      if (error.statusCode == 401) await _handleSessionExpired();
+      if (error.statusCode == 401) await _handleSessionExpired(token);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -93,22 +99,49 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
     }
   }
 
-  Future<void> _handleSessionExpired() async {
+  Future<void> _handleSessionExpired(
+    String expiredToken, {
+    bool leaveOnCancel = true,
+  }) async {
     final route = ModalRoute.of(context);
     final loggedIn = await showSessionExpiredDialog(
       context,
-      expiredToken: widget.accessToken,
-      leaveOnCancel: true,
+      expiredToken: expiredToken,
+      leaveOnCancel: leaveOnCancel,
     );
-    if (mounted && loggedIn && route?.isCurrent == true) {
+    if (mounted && loggedIn && leaveOnCancel && route?.isCurrent == true) {
       Navigator.of(context).pop();
     }
   }
 
-  void _showSnack(String message) {
+  void _showSnack(String message, {bool success = false}) {
+    final verified = success
+        ? AppTheme.verifiedColors(Theme.of(context).brightness)
+        : null;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(
+        SnackBar(
+          backgroundColor: verified?.background,
+          content: verified == null
+              ? Text(message)
+              : Row(
+                  children: [
+                    Icon(
+                      Icons.check_circle_outline,
+                      color: verified.foreground,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        message,
+                        style: TextStyle(color: verified.foreground),
+                      ),
+                    ),
+                  ],
+                ),
+        ),
+      );
   }
 
   Future<void> _copyTarget(String targetValue) async {
@@ -137,18 +170,20 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
     );
 
     if (confirmed != true || !mounted) return;
+    final token = _currentAccessToken;
     setState(() => _busy = true);
     try {
-      await _repository.withdrawReport(
-        accessToken: widget.accessToken,
-        id: widget.reportId,
-      );
+      await _repository.withdrawReport(accessToken: token, id: widget.reportId);
       if (!mounted) return;
       _hasMutated = true;
       _showSnack('Đã thu hồi báo cáo.');
       await _load();
     } on ApiException catch (error) {
       if (!mounted) return;
+      if (error.statusCode == 401) {
+        await _handleSessionExpired(token, leaveOnCancel: false);
+        return;
+      }
       _showSnack(error.message);
       if (error.statusCode == 409) {
         _hasMutated = true;
@@ -167,7 +202,7 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
         fullscreenDialog: true,
         builder: (_) => EditMyReportScreen(
           detail: detail,
-          accessToken: widget.accessToken,
+          accessToken: _currentAccessToken,
           repository: _repository,
           categories: _categories,
           regions: _regions,
@@ -179,17 +214,41 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
       _detail = updated;
       _hasMutated = true;
     });
-    _showSnack('Đã cập nhật báo cáo.');
+    _showSnack('Đã cập nhật báo cáo.', success: true);
   }
 
-  void _previewEvidenceImage(MyReportEvidence evidence) {
-    final url = evidence.fileUrl;
-    if (url == null || url.isEmpty) return;
-    showReportEvidencePreviewDialog(
-      context,
-      name: evidence.fileName ?? 'Tệp minh chứng',
-      image: NetworkImage(url),
-    );
+  bool _openingEvidence = false;
+
+  Future<void> _previewEvidence(MyReportEvidence evidence) async {
+    if (_openingEvidence) return;
+    _openingEvidence = true;
+    final token = _currentAccessToken;
+    try {
+      final file = await _repository.loadEvidence(
+        accessToken: token,
+        reportId: widget.reportId,
+        evidence: evidence,
+      );
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (!evidence.isImage) {
+        await openMyReportEvidenceFile(file.readUrl);
+        return;
+      }
+      showReportEvidencePreviewDialog(
+        context,
+        name: evidence.fileName ?? 'Tệp minh chứng',
+        image: MemoryImage(file.bytes),
+      );
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      if (error.statusCode == 401) {
+        await _handleSessionExpired(token, leaveOnCancel: false);
+        return;
+      }
+      _showSnack(error.message);
+    } finally {
+      _openingEvidence = false;
+    }
   }
 
   @override
@@ -521,6 +580,12 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
           ),
           const Divider(height: 20),
           _InfoRow(
+            icon: Icons.history_rounded,
+            label: 'Cập nhật lần cuối',
+            value: formatReportDateTime(detail.updatedAt),
+          ),
+          const Divider(height: 20),
+          _InfoRow(
             icon: Icons.location_on_outlined,
             label: 'Khu vực',
             value: _regionLabel(detail.regionCode),
@@ -554,29 +619,6 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
               color: colors.onSurface,
               height: 1.55,
             ),
-          ),
-          const SizedBox(height: 12),
-          const Divider(height: 1),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Icon(
-                Icons.history_rounded,
-                size: 15,
-                color: colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'Cập nhật lần cuối: ${formatReportDateTime(detail.updatedAt)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
-            ],
           ),
         ],
       ),
@@ -622,11 +664,7 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
               _EvidenceTile(
                 evidence: detail.evidences[i],
                 fallbackName: 'Minh chứng ${i + 1}',
-                onTap:
-                    detail.evidences[i].isImage &&
-                        detail.evidences[i].fileUrl != null
-                    ? () => _previewEvidenceImage(detail.evidences[i])
-                    : null,
+                onTap: () => _previewEvidence(detail.evidences[i]),
               ),
               if (i < detail.evidences.length - 1) const SizedBox(height: 8),
             ],
@@ -793,7 +831,7 @@ class _EvidenceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final url = evidence.fileUrl;
+    final url = evidence.readUrl;
     return Material(
       color: colors.secondaryContainer.withValues(alpha: 0.45),
       borderRadius: BorderRadius.circular(12),
@@ -817,6 +855,7 @@ class _EvidenceTile extends StatelessWidget {
                   child: evidence.isImage && url != null
                       ? Image.network(
                           url,
+                          cacheWidth: 144,
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => Icon(
                             Icons.insert_drive_file_outlined,

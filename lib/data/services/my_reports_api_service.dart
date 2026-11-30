@@ -147,7 +147,7 @@ class MyReportsApiService {
     );
     final payloadMap = <String, dynamic>{
       'description': description.trim(),
-      'categoryId': categoryId,
+      'categoryId': (categoryId != null && categoryId > 0) ? categoryId : null,
       'regionCode': (regionCode != null && regionCode.trim().isNotEmpty)
           ? regionCode.trim()
           : null,
@@ -168,7 +168,8 @@ class MyReportsApiService {
     );
     final body = _parseResponse(
       response,
-      fallback: 'Không thể cập nhật báo cáo.',
+      fallback:
+          'Không thể cập nhật báo cáo. Vui lòng kiểm tra lại thông tin và thử lại.',
     );
     final data = body['data'];
     if (data is! Map<String, dynamic>) {
@@ -177,8 +178,30 @@ class MyReportsApiService {
     return MyReportDetail.fromJson(data);
   }
 
-  Future<Uint8List> downloadEvidenceBytes(String fileUrl) async {
-    final uri = Uri.tryParse(fileUrl);
+  Future<MyReportDetail> restoreOriginalEvidence({
+    required String accessToken,
+    required int id,
+    required int evidenceId,
+  }) async {
+    final uri = ApiConfig.resolve(
+      '/user/reports/$id/evidence/$evidenceId/original',
+      baseUrlOverride: _baseUrl,
+    );
+    final response = await _send(
+      () => _client.put(uri, headers: _authHeaders(accessToken)),
+    );
+    final data = _parseResponse(
+      response,
+      fallback: 'Không thể khôi phục ảnh gốc.',
+    )['data'];
+    if (data is! Map<String, dynamic>) {
+      throw const ApiException('Không nhận được kết quả khôi phục ảnh gốc.');
+    }
+    return MyReportDetail.fromJson(data);
+  }
+
+  Future<Uint8List> downloadEvidenceBytes(String readUrl) async {
+    final uri = Uri.tryParse(readUrl);
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       throw const ApiException('Đường dẫn tệp minh chứng không hợp lệ.');
     }
@@ -186,12 +209,16 @@ class MyReportsApiService {
     if (response.statusCode < 200 ||
         response.statusCode >= 300 ||
         response.bodyBytes.isEmpty) {
-      throw const ApiException('Không thể tải ảnh minh chứng để chỉnh sửa.');
+      throw ApiException(
+        'Không thể tải tệp minh chứng.',
+        statusCode: response.statusCode,
+      );
     }
     return response.bodyBytes;
   }
 
   Future<MyReportEvidence> uploadEvidenceBytes({
+    int? evidenceId,
     required String accessToken,
     required String fileName,
     required Uint8List bytes,
@@ -218,7 +245,7 @@ class MyReportsApiService {
     );
     final presignBody = _parseResponse(
       presignResponse,
-      fallback: 'Không thể khởi tạo tải lên minh chứng.',
+      fallback: 'Không thể tải tệp minh chứng lên máy chủ. Vui lòng thử lại.',
     );
     final data = presignBody['data'];
     final uploadUrl = data is Map ? data['uploadUrl']?.toString() : null;
@@ -237,12 +264,14 @@ class MyReportsApiService {
         headers: {'Content-Type': contentType},
         body: bytes,
       ),
+      requestTimeout: const Duration(minutes: 2),
     );
     if (putResponse.statusCode < 200 || putResponse.statusCode >= 300) {
       throw const ApiException('Tải tệp minh chứng lên máy chủ thất bại.');
     }
 
     return MyReportEvidence(
+      id: evidenceId,
       evidenceType: extension == 'jpeg' ? 'JPG' : extension.toUpperCase(),
       fileUrl: fileUrl,
       fileName: fileName,
@@ -280,9 +309,12 @@ class MyReportsApiService {
     return body['data'];
   }
 
-  Future<http.Response> _send(Future<http.Response> Function() request) async {
+  Future<http.Response> _send(
+    Future<http.Response> Function() request, {
+    Duration? requestTimeout,
+  }) async {
     try {
-      return await request().timeout(timeout);
+      return await request().timeout(requestTimeout ?? timeout);
     } on TimeoutException {
       throw const ApiException(
         'Máy chủ phản hồi quá lâu. Vui lòng kiểm tra kết nối và thử lại.',
@@ -306,6 +338,12 @@ class MyReportsApiService {
         statusCode: 401,
       );
     }
+    if (response.statusCode == 403) {
+      throw const ApiException(
+        'Bạn không có quyền thực hiện thao tác này.',
+        statusCode: 403,
+      );
+    }
     if (response.statusCode == 409) {
       throw const ApiException(
         'Báo cáo đã bắt đầu được kiểm duyệt hoặc đã thu hồi. Trạng thái đã được cập nhật.',
@@ -316,6 +354,18 @@ class MyReportsApiService {
       throw const ApiException(
         'Không tìm thấy báo cáo hoặc bạn không có quyền truy cập.',
         statusCode: 404,
+      );
+    }
+    if (response.statusCode == 413) {
+      throw const ApiException(
+        'Tệp minh chứng vượt quá dung lượng cho phép. Vui lòng chọn tệp nhỏ hơn.',
+        statusCode: 413,
+      );
+    }
+    if (response.statusCode >= 500) {
+      throw ApiException(
+        'Máy chủ đang bận hoặc gặp sự cố. Vui lòng thử lại sau ít phút.',
+        statusCode: response.statusCode,
       );
     }
 
@@ -336,12 +386,36 @@ class MyReportsApiService {
         ((body['isSuccess'] ?? body['success']) != false);
 
     if (!ok) {
-      final message = body?['message']?.toString().trim();
-      throw ApiException(
-        (message != null && message.isNotEmpty) ? message : fallback,
-        statusCode: response.statusCode,
-      );
+      final details = body?['data'];
+      final validationErrors = <String>{
+        if (response.statusCode == 400 && details is Map<String, dynamic>)
+          for (final value in details.values)
+            if (value is String) _sanitizeServerMessage(value, fallback: ''),
+      }..remove('');
+      final friendly = validationErrors.isNotEmpty
+          ? validationErrors.join(' ')
+          : _sanitizeServerMessage(
+              body?['message']?.toString(),
+              fallback: fallback,
+            );
+      throw ApiException(friendly, statusCode: response.statusCode);
     }
     return body;
+  }
+
+  String _sanitizeServerMessage(String? raw, {required String fallback}) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return fallback;
+    final technicalPattern = RegExp(
+      r'\b(json|multipart|content-type|exception|sql|stack|http|socket|null|malformed|request body|request part)\b',
+      caseSensitive: false,
+    );
+    final hasVietnameseDiacritics = RegExp(
+      r'[Đđ\u00c0-\u1ef9]',
+    ).hasMatch(trimmed);
+    if (technicalPattern.hasMatch(trimmed) || !hasVietnameseDiacritics) {
+      return fallback;
+    }
+    return trimmed;
   }
 }

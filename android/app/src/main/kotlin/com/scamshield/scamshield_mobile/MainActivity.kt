@@ -41,6 +41,20 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/evidence_file")
+            .setMethodCallHandler { call, result ->
+                val url = (call.arguments as? String)?.let(Uri::parse)
+                when {
+                    call.method != "open" -> result.notImplemented()
+                    url == null || url.scheme !in listOf("http", "https") -> result.success(false)
+                    else -> try {
+                        startActivity(Intent(Intent.ACTION_VIEW, url))
+                        result.success(true)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        result.success(false)
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/privacy_reference")
             .setMethodCallHandler { call, result ->
                 if (call.method != "open") {
