@@ -7,6 +7,9 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/dispute_models.dart';
 import '../../data/repositories/dispute_repository.dart';
 import '../auth/login_screen.dart';
+import '../auth/protected_session_guard.dart';
+import '../auth/session_expired_dialog.dart';
+import '../my_reports/my_reports_screen.dart';
 import '../shared/ai_quota_banner.dart';
 import '../shared/user_app_bar.dart';
 import '../shared/user_bottom_nav.dart';
@@ -35,13 +38,15 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
 
   late final DisputeTrackingViewModel _viewModel;
   String? _loadedAccessToken;
+  bool _showingSessionExpired = false;
 
   @override
   void initState() {
     super.initState();
     final repository =
         context.read<DisputeRepository?>() ?? DisputeRepository();
-    _viewModel = DisputeTrackingViewModel(disputeRepository: repository);
+    _viewModel = DisputeTrackingViewModel(disputeRepository: repository)
+      ..addListener(_onDisputeUpdate);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
@@ -55,6 +60,21 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   void dispose() {
     _viewModel.dispose();
     super.dispose();
+  }
+
+  Future<void> _onDisputeUpdate() async {
+    final token = _viewModel.expiredToken;
+    if (!mounted || token == null || _showingSessionExpired) return;
+    _showingSessionExpired = true;
+    try {
+      await showSessionExpiredDialog(
+        context,
+        expiredToken: token,
+        leaveOnCancel: true,
+      );
+    } finally {
+      _showingSessionExpired = false;
+    }
   }
 
   void _syncAndLoad() {
@@ -84,7 +104,9 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _openSubmitDispute() {
+  Future<void> _openSubmitDispute() async {
+    final token = await verifyProtectedSession(context);
+    if (!mounted || token == null) return;
     Navigator.of(context).pushReplacement<void, void>(
       PageRouteBuilder<void>(
         pageBuilder: (_, _, _) => const SubmitDisputeScreen(),
@@ -106,8 +128,18 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
     }
   }
 
-  void _handleSidebarNavigation(UserSidebarDestination destination) {
+  Future<void> _handleSidebarNavigation(
+    UserSidebarDestination destination,
+  ) async {
     if (destination == UserSidebarDestination.dispute) {
+      return;
+    }
+    if (destination == UserSidebarDestination.myReports) {
+      final token = await verifyProtectedSession(context);
+      if (!mounted || token == null) return;
+      Navigator.of(context).pushReplacement<void, void>(
+        MaterialPageRoute(builder: (_) => const MyReportsScreen()),
+      );
       return;
     }
     if (destination == UserSidebarDestination.scamCheck) {

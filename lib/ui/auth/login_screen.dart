@@ -58,11 +58,31 @@ class _LoginView extends StatelessWidget {
                     onLoginSuccess: () {
                       final messenger = ScaffoldMessenger.of(context);
                       final navigator = Navigator.of(context);
+                      final verified = AppTheme.verifiedColors(
+                        Theme.of(context).brightness,
+                      );
                       messenger
                         ..hideCurrentSnackBar()
                         ..showSnackBar(
-                          const SnackBar(
-                            content: Text('Đăng nhập thành công.'),
+                          SnackBar(
+                            backgroundColor: verified.background,
+                            content: Row(
+                              children: [
+                                Icon(
+                                  Icons.check_circle_outline,
+                                  color: verified.foreground,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    'Đăng nhập thành công.',
+                                    style: TextStyle(
+                                      color: verified.foreground,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       if (navigator.canPop()) {

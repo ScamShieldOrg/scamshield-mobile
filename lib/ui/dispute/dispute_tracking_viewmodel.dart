@@ -18,6 +18,7 @@ class DisputeTrackingViewModel extends ChangeNotifier {
   bool _isLoading = false;
   bool _isLoadingMore = false;
   String? _errorMessage;
+  String? expiredToken;
   bool _disposed = false;
   int _requestGeneration = 0;
 
@@ -34,6 +35,7 @@ class DisputeTrackingViewModel extends ChangeNotifier {
     _isLoadingMore = false;
     _isLoading = true;
     _errorMessage = null;
+    expiredToken = null;
     _safeNotify();
 
     try {
@@ -59,6 +61,12 @@ class DisputeTrackingViewModel extends ChangeNotifier {
         return;
       }
       _errorMessage = error.message;
+      if (error.statusCode == 401) {
+        expiredToken = accessToken;
+        _items = const [];
+        _summary = null;
+        _hasNext = false;
+      }
     } catch (_) {
       if (_disposed || generation != _requestGeneration) {
         return;
@@ -87,6 +95,7 @@ class DisputeTrackingViewModel extends ChangeNotifier {
     _isLoadingMore = false;
     _isLoading = true;
     _errorMessage = null;
+    expiredToken = null;
     _safeNotify();
 
     try {
@@ -106,6 +115,12 @@ class DisputeTrackingViewModel extends ChangeNotifier {
         return;
       }
       _errorMessage = error.message;
+      if (error.statusCode == 401) {
+        expiredToken = accessToken;
+        _items = const [];
+        _summary = null;
+        _hasNext = false;
+      }
     } catch (_) {
       if (_disposed || generation != _requestGeneration) {
         return;
@@ -139,6 +154,16 @@ class DisputeTrackingViewModel extends ChangeNotifier {
       _items = [..._items, ...page.items];
       _currentPage = page.currentPage;
       _hasNext = page.hasNext;
+    } on ApiException catch (error) {
+      if (!_disposed &&
+          generation == _requestGeneration &&
+          error.statusCode == 401) {
+        expiredToken = accessToken;
+        _errorMessage = error.message;
+        _items = const [];
+        _summary = null;
+        _hasNext = false;
+      }
     } catch (_) {
       // Keep already loaded items if pagination fetch fails.
     } finally {

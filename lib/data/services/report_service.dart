@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../../core/config/api_config.dart';
+import '../models/api_exception.dart';
 
 typedef ReportOption = ({String code, String name});
 typedef ReportEvidence = ({String name, Uint8List bytes});
@@ -12,8 +13,9 @@ typedef ReportEvidence = ({String name, Uint8List bytes});
 class ReportService {
   Map<String, dynamic> _body(http.Response response) {
     if (response.statusCode == 401) {
-      throw const FormatException(
-        'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.',
+      throw const ApiException(
+        'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        statusCode: 401,
       );
     }
     final data = jsonDecode(utf8.decode(response.bodyBytes));
@@ -57,34 +59,28 @@ class ReportService {
   Future<String> submit(
     String token,
     Map<String, Object> payload,
-    List<ReportEvidence> evidence,
-  ) async {
+    List<ReportEvidence> evidence, {
+    Map<int, ReportEvidence> originalImages = const {},
+  }) async {
     final request =
         http.MultipartRequest('POST', ApiConfig.endpoint('/reports'))
           ..headers['Authorization'] = 'Bearer $token'
           ..files.add(
             http.MultipartFile.fromString(
               'request',
-              jsonEncode(payload),
+              jsonEncode({
+                ...payload,
+                if (originalImages.isNotEmpty)
+                  'originalImageIndexes': originalImages.keys.toList(),
+              }),
               contentType: MediaType('application', 'json'),
             ),
           );
-    for (final file in evidence) {
-      final extension = file.name.split('.').last.toLowerCase();
-      final mime = switch (extension) {
-        'pdf' => MediaType('application', 'pdf'),
-        'png' => MediaType('image', 'png'),
-        _ => MediaType('image', 'jpeg'),
-      };
-      request.files.add(
-        http.MultipartFile.fromBytes(
-          'files',
-          file.bytes,
-          filename: file.name,
-          contentType: mime,
-        ),
-      );
-    }
+    request.files.addAll([
+      for (final file in evidence) _attachment('files', file),
+      for (final original in originalImages.values)
+        _attachment('originalImages', original),
+    ]);
     final client = http.Client();
     try {
       final response = await client
@@ -102,5 +98,19 @@ class ReportService {
     } finally {
       client.close();
     }
+  }
+
+  http.MultipartFile _attachment(String field, ReportEvidence file) {
+    final mime = switch (file.name.split('.').last.toLowerCase()) {
+      'pdf' => MediaType('application', 'pdf'),
+      'png' => MediaType('image', 'png'),
+      _ => MediaType('image', 'jpeg'),
+    };
+    return http.MultipartFile.fromBytes(
+      field,
+      file.bytes,
+      filename: file.name,
+      contentType: mime,
+    );
   }
 }

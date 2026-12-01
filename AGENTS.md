@@ -25,6 +25,7 @@ ScamShield Mobile is a Flutter app for Android and iOS. Its Dart package name is
 - Keep input validation and business logic outside widgets so they can be tested independently. Release controllers created by a widget in its `dispose` method.
 - Use `AppTheme` for shared colors and styles. When adapting the web UI, check the web source and preserve ScamShield VN's navy, blue, and light purple-gray palette. Avoid green in the UI.
 - Write labels and messages in Vietnamese with diacritics. When changing a form, check its layout on narrow screens and with the keyboard open.
+- Display user-friendly error messages in clear Vietnamese with diacritics. Never expose raw technical details (such as JSON parsing errors, HTTP status codes, exception names, stack traces, or backend field/part names) to users; map technical or unknown failures to concise, actionable messages.
 - Show risk assessments only when the analysis service provides a result. Input validation confirms only that the data is in a valid format.
 
 ## Verification

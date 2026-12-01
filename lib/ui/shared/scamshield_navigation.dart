@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
 import '../auth/login_screen.dart';
+import '../auth/protected_session_guard.dart';
 import '../dispute/submit_dispute_screen.dart';
 import '../report/report_screen.dart';
 import 'guest_menu.dart';
@@ -75,7 +76,8 @@ class ScamShieldNavigation extends StatelessWidget {
           token = context.read<AuthState?>()?.session?.accessToken;
           if (token == null || token.isEmpty) return;
         }
-        final reportToken = token;
+        final reportToken = await verifyProtectedSession(context);
+        if (!context.mounted || reportToken == null) return;
         final route = MaterialPageRoute<void>(
           builder: (_) => switch (tab) {
             ScamShieldTab.appeal => const SubmitDisputeScreen(),
@@ -91,7 +93,10 @@ class ScamShieldNavigation extends StatelessWidget {
             ),
           },
         );
-        if (selected == ScamShieldTab.check || selected == ScamShieldTab.menu) {
+        if (tab == ScamShieldTab.report) {
+          navigator.push(route);
+        } else if (selected == ScamShieldTab.check ||
+            selected == ScamShieldTab.menu) {
           navigator.popUntil((route) => route.isFirst);
           navigator.push(route);
         } else {

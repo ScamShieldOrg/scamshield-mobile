@@ -4,11 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../data/models/api_exception.dart';
 import '../../data/services/report_service.dart';
+import '../auth/session_expired_dialog.dart';
 import 'evidence_image_editor.dart';
 import 'evidence_image_redaction.dart';
 import 'report_evidence_tile.dart';
 import 'report_target_validation.dart';
+import 'report_notice.dart';
 
 enum _ReportTarget {
   phone(
@@ -108,6 +111,25 @@ class ReportFormState extends State<ReportForm>
     if (oldWidget.accessToken != widget.accessToken) _loadCategories();
   }
 
+  bool _showingSessionExpired = false;
+
+  Future<void> _handleSessionExpired(String token) async {
+    if (!mounted || _showingSessionExpired) return;
+    _showingSessionExpired = true;
+    try {
+      final route = ModalRoute.of(context);
+      final loggedIn = await showSessionExpiredDialog(
+        context,
+        expiredToken: token,
+      );
+      if (mounted && !loggedIn && route?.isCurrent == true) {
+        Navigator.of(context).pop();
+      }
+    } finally {
+      _showingSessionExpired = false;
+    }
+  }
+
   Future<void> _loadCategories() async {
     final token = widget.accessToken;
     final request = ++_categoryRequest;
@@ -128,6 +150,13 @@ class ReportFormState extends State<ReportForm>
           _categoriesError = 'Chưa có danh mục thủ đoạn.';
         }
       });
+    } on ApiException catch (error) {
+      if (!mounted || request != _categoryRequest) return;
+      setState(() {
+        _loadingCategories = false;
+        _categoriesError = error.message;
+      });
+      if (error.statusCode == 401) await _handleSessionExpired(token);
     } on Exception {
       if (!mounted || request != _categoryRequest) return;
       setState(() {
@@ -235,9 +264,17 @@ class ReportFormState extends State<ReportForm>
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
+    final token = widget.accessToken;
     setState(() => _busy = true);
     try {
       await action();
+    } on ApiException catch (error) {
+      if (!mounted) return;
+      if (error.statusCode == 401) {
+        await _handleSessionExpired(token);
+      } else {
+        _message(error.message);
+      }
     } on FormatException catch (error) {
       if (mounted) _message(error.message);
     } on PlatformException catch (error) {
@@ -448,6 +485,10 @@ class ReportFormState extends State<ReportForm>
           'isConfirmed': true,
         },
         [for (final file in _files) file.evidence],
+        originalImages: {
+          for (final (index, file) in _files.indexed)
+            if (file.masks.isNotEmpty) index: file.original,
+        },
       );
       if (!mounted) return;
       _identifier.clear();
@@ -792,7 +833,7 @@ class ReportFormState extends State<ReportForm>
                         : () => setState(() => _files.removeAt(index)),
                   ),
                 const SizedBox(height: 6),
-                _ReportNotice(
+                ReportNotice(
                   icon: Icons.info_outline,
                   color: colors.onSurfaceVariant,
                   content: const TextSpan(
@@ -800,21 +841,16 @@ class ReportFormState extends State<ReportForm>
                   ),
                 ),
                 const SizedBox(height: 8),
-                _ReportNotice(
-                  icon: Icons.lock_outline,
+                ReportNotice.privacy(
                   color: colors.primary,
                   background: panelFill,
                   onLearnMore: widget.onShowPrivacyNotice,
-                  content: const TextSpan(
-                    text:
-                        'Che thông tin cá nhân không liên quan trên ảnh đính kèm. Với PDF, hãy che thông tin trước khi chọn tệp.',
-                  ),
                 ),
                 const SizedBox(height: 12),
                 const Divider(),
                 const _StepTitle(3, 'Xác nhận & Gửi'),
                 const SizedBox(height: 12),
-                _ReportNotice(
+                ReportNotice(
                   icon: Icons.verified_user_outlined,
                   color: colors.primary,
                   background: panelFill,
@@ -824,7 +860,7 @@ class ReportFormState extends State<ReportForm>
                   ),
                 ),
                 const SizedBox(height: 10),
-                _ReportNotice(
+                ReportNotice(
                   icon: Icons.workspace_premium_outlined,
                   color: Color(0xFF995B00),
                   content: TextSpan(
@@ -949,68 +985,6 @@ class _RequiredLabel extends StatelessWidget {
           ],
         ),
       ),
-    );
-  }
-}
-
-class _ReportNotice extends StatelessWidget {
-  const _ReportNotice({
-    required this.icon,
-    required this.color,
-    required this.content,
-    this.background,
-    this.onLearnMore,
-  });
-
-  final IconData icon;
-  final Color color;
-  final TextSpan content;
-  final Color? background;
-  final VoidCallback? onLearnMore;
-
-  @override
-  Widget build(BuildContext context) {
-    final notice = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 18, color: color),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text.rich(
-                content,
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  height: 1.4,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              if (onLearnMore case final learnMore?) ...[
-                const SizedBox(height: 8),
-                FilledButton.tonalIcon(
-                  onPressed: learnMore,
-                  icon: const Icon(Icons.arrow_forward_rounded, size: 16),
-                  label: const Text('Bảo vệ thông tin Zero-PII'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-    final fill = background;
-    if (fill == null) return notice;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: fill,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Padding(padding: const EdgeInsets.all(10), child: notice),
     );
   }
 }

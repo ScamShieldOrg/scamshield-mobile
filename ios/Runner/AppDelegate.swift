@@ -33,6 +33,22 @@ import Vision
       }
     }
     FlutterMethodChannel(
+      name: "scamshield/evidence_file",
+      binaryMessenger: registrar.messenger()
+    ).setMethodCallHandler { call, result in
+      guard call.method == "open" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let value = call.arguments as? String,
+        let url = URL(string: value),
+        let scheme = url.scheme, ["http", "https"].contains(scheme) else {
+        result(false)
+        return
+      }
+      UIApplication.shared.open(url) { opened in result(opened) }
+    }
+    FlutterMethodChannel(
       name: "scamshield/privacy_reference",
       binaryMessenger: registrar.messenger()
     ).setMethodCallHandler { call, result in
