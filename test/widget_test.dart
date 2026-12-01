@@ -4,10 +4,10 @@ import 'package:scamshield_mobile/main.dart' as app;
 
 void main() {
   testWidgets('launches the ScamShield home screen', (tester) async {
-    app.main();
+    await tester.runAsync(app.main);
     await tester.pumpAndSettle();
 
-    expect(find.text('ScamShield VN'), findsOneWidget);
-    expect(find.byIcon(Icons.shield_outlined), findsOneWidget);
+    expect(find.text('ScamShield'), findsOneWidget);
+    expect(find.byIcon(Icons.verified_user_outlined), findsOneWidget);
   });
 }
