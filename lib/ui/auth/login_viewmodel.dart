@@ -1,7 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../app/auth_state.dart';
+import '../../core/config/api_config.dart';
 import '../../data/models/api_exception.dart';
+import '../../data/models/auth_session.dart';
 import '../../data/repositories/auth_repository.dart';
 
 class LoginViewModel extends ChangeNotifier {
@@ -43,10 +46,42 @@ class LoginViewModel extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<bool> submit({
-    required String identifier,
-    required String password,
-  }) async {
+  Future<bool> submit({required String identifier, required String password}) =>
+      _authenticate(
+        () => _authRepository.login(
+          identifier: identifier,
+          password: password,
+          rememberMe: _rememberMe,
+        ),
+      );
+
+  static final _googleSignIn = GoogleSignIn(
+    scopes: ['email'],
+    serverClientId: ApiConfig.googleServerClientId,
+  );
+
+  Future<bool> submitGoogle() => _authenticate(() async {
+    if (ApiConfig.googleServerClientId.trim().isEmpty) {
+      throw const ApiException('Ứng dụng chưa được cấu hình đăng nhập Google.');
+    }
+    final rememberMe = _rememberMe;
+    // Clear the SDK's cached selection so another ScamShield user can choose an account.
+    await _googleSignIn.signOut();
+    final account = await _googleSignIn.signIn();
+    if (account == null || _disposed) return null;
+    final token = (await account.authentication).idToken;
+    if (_disposed) return null;
+    if (token == null || token.isEmpty) {
+      throw const ApiException('Không nhận được mã xác thực từ Google.');
+    }
+    return _authRepository.loginWithGoogle(
+      idToken: token,
+      email: account.email,
+      rememberMe: rememberMe,
+    );
+  });
+
+  Future<bool> _authenticate(Future<AuthSession?> Function() login) async {
     if (_isSubmitting) {
       return false;
     }
@@ -55,11 +90,8 @@ class LoginViewModel extends ChangeNotifier {
     _safeNotify();
 
     try {
-      final session = await _authRepository.login(
-        identifier: identifier,
-        password: password,
-        rememberMe: _rememberMe,
-      );
+      final session = await login();
+      if (_disposed || session == null) return false;
       _authState.setAuthenticatedSession(session);
       return true;
     } on ApiException catch (error) {

@@ -93,10 +93,6 @@ class _LoginView extends StatelessWidget {
                       context,
                       'Tính năng khôi phục mật khẩu trên di động đang được phát triển.',
                     ),
-                    onGoogleSignIn: () => _showInfoMessage(
-                      context,
-                      'Đăng nhập Google trên di động cần cấu hình OAuth (Firebase / Google Sign-In).',
-                    ),
                     onRegister: () => _showInfoMessage(
                       context,
                       'Màn hình đăng ký trên di động đang được phát triển.',

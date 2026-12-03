@@ -29,8 +29,20 @@ class AuthApiService {
   Future<AuthTokenBundle> login({
     required String usernameOrPhoneNumber,
     required String password,
+  }) => _login('/auth/login', {
+    'usernameOrPhoneNumber': usernameOrPhoneNumber.trim(),
+    'password': password,
+  });
+
+  Future<AuthTokenBundle> loginWithGoogle(String idToken) =>
+      _login('/auth/login/google', {'idToken': idToken}, google: true);
+
+  Future<AuthTokenBundle> _login(
+    String path,
+    Map<String, String> payload, {
+    bool google = false,
   }) async {
-    final uri = ApiConfig.resolve('/auth/login', baseUrlOverride: _baseUrl);
+    final uri = ApiConfig.resolve(path, baseUrlOverride: _baseUrl);
     final response = await _send(
       () => _client.post(
         uri,
@@ -38,17 +50,18 @@ class AuthApiService {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
-        body: jsonEncode({
-          'usernameOrPhoneNumber': usernameOrPhoneNumber.trim(),
-          'password': password,
-        }),
+        body: jsonEncode(payload),
       ),
     );
 
     final body = _decodeJsonMap(response.bodyBytes);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiException(
-        _mapLoginErrorMessage(response.statusCode, body),
+        google && response.statusCode == 404
+            ? 'Tài khoản Google này chưa được đăng ký trên ScamShield.'
+            : google && response.statusCode == 401
+            ? 'Không thể xác thực tài khoản Google này.'
+            : _mapLoginErrorMessage(response.statusCode, body),
         statusCode: response.statusCode,
       );
     }

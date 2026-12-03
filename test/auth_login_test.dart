@@ -24,6 +24,45 @@ String _buildFakeJwt(Map<String, dynamic> payload) {
 
 void main() {
   group('AuthApiService & AuthRepository', () {
+    test(
+      'exchanges Google ID token and remembers the ScamShield session',
+      () async {
+        final storage = InMemorySessionStorageService();
+        final repository = AuthRepository(
+          storageService: storage,
+          apiService: AuthApiService(
+            baseUrl: 'https://api.example.test/api',
+            client: MockClient((request) async {
+              if (request.method == 'POST') {
+                expect(request.url.path, '/api/auth/login/google');
+                expect(jsonDecode(request.body), {
+                  'idToken': 'google-test-token',
+                });
+                return http.Response(
+                  '{"success":true,"data":{"accessToken":"app-token"}}',
+                  200,
+                  headers: {
+                    'set-cookie': 'refreshToken=refresh-test; HttpOnly',
+                  },
+                );
+              }
+              expect(request.url.path, '/api/auth/me');
+              expect(request.headers['authorization'], 'Bearer app-token');
+              return http.Response('{"data":{"username":"test-user"}}', 200);
+            }),
+          ),
+        );
+        final session = await repository.loginWithGoogle(
+          idToken: 'google-test-token',
+          email: 'test@example.test',
+          rememberMe: true,
+        );
+        expect(session.user.username, 'test-user');
+        expect(session.refreshToken, 'refresh-test');
+        expect((await storage.readSession())?.accessToken, 'app-token');
+      },
+    );
+
     test('logs in, extracts refresh cookie, and fetches user profile', () async {
       final token = _buildFakeJwt({
         'id': 1,
@@ -215,7 +254,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('login_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Xin chào, Nguyễn Văn A'), findsOneWidget);
+      expect(find.byKey(const ValueKey('login_submit_button')), findsNothing);
+      expect(find.text('Đăng nhập thành công.'), findsOneWidget);
     });
 
     testWidgets('shows inline error banner when login API returns 401', (
