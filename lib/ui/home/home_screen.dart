@@ -1,55 +1,54 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
-import '../../core/theme/app_theme.dart';
+import '../../app/auth_state.dart';
+import '../auth/login_screen.dart';
 import '../shared/guest_menu.dart';
+import '../shared/scamshield_header.dart';
+import '../shared/scamshield_navigation.dart';
 import 'home_intro.dart';
 import 'scam_check_card.dart';
 import 'scam_warnings.dart';
 
 class HomeScreen extends StatelessWidget {
-  const HomeScreen({super.key, this.onSignOut});
+  const HomeScreen({super.key, this.onSignOut, this.onLightModeChanged});
 
   final VoidCallback? onSignOut;
+  final ValueChanged<bool>? onLightModeChanged;
+
+  void _openLogin(BuildContext context) {
+    Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
+  }
+
+  Future<void> _handleSignOut(BuildContext context, AuthState authState) async {
+    await authState.signOut();
+    if (!context.mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Đã đăng xuất.')));
+  }
 
   @override
   Widget build(BuildContext context) {
+    final authState = context.watch<AuthState?>();
+    final user = authState?.user;
+    final VoidCallback? effectiveSignOut =
+        onSignOut ??
+        (authState != null && authState.isAuthenticated
+            ? () => _handleSignOut(context, authState)
+            : null);
+
     return Scaffold(
-      drawer: GuestMenu(onSignOut: onSignOut),
-      appBar: AppBar(
-        titleSpacing: 0,
-        leading: Builder(
-          builder: (context) => IconButton(
-            tooltip: 'Mở menu',
-            icon: const Icon(Icons.menu),
-            onPressed: () => Scaffold.of(context).openDrawer(),
-          ),
-        ),
-        title: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: AppTheme.navy,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Icon(
-                Icons.shield_outlined,
-                color: AppTheme.shieldBlue,
-              ),
-            ),
-            const SizedBox(width: 10),
-            const Flexible(
-              child: Text(
-                'ScamShield VN',
-                style: TextStyle(
-                  fontFamily: 'sans-serif',
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-          ],
-        ),
+      appBar: const ScamShieldHeader(),
+      endDrawer: GuestMenu(
+        user: user,
+        onLogin: () => _openLogin(context),
+        onSignOut: effectiveSignOut,
+        onLightModeChanged: onLightModeChanged,
       ),
       body: SafeArea(
         top: false,
@@ -71,6 +70,11 @@ class HomeScreen extends StatelessWidget {
             ),
           ),
         ),
+      ),
+      bottomNavigationBar: ScamShieldNavigation(
+        selected: ScamShieldTab.check,
+        onSignOut: effectiveSignOut,
+        onLightModeChanged: onLightModeChanged,
       ),
     );
   }
