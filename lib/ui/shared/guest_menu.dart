@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../app/auth_state.dart';
 import '../../data/models/auth_user.dart';
 import '../auth/login_screen.dart';
+import '../auth/register_screen.dart';
 import '../auth/protected_session_guard.dart';
 import '../education/education_screen.dart';
 import '../my_reports/my_reports_screen.dart';
@@ -282,8 +283,13 @@ class GuestMenu extends StatelessWidget {
               OutlinedButton.icon(
                 icon: const Icon(Icons.person_add_alt_outlined, size: 18),
                 label: const Text('Tạo tài khoản miễn phí'),
-                onPressed: () =>
-                    _openAccountInfo(context, 'Tạo tài khoản miễn phí'),
+                onPressed: () {
+                  final navigator = Navigator.of(context);
+                  navigator.pop();
+                  navigator.push<bool>(
+                    MaterialPageRoute(builder: (_) => const RegisterScreen()),
+                  );
+                },
               ),
             ],
           ],

@@ -1,11 +1,10 @@
 import 'package:flutter/foundation.dart';
-import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../app/auth_state.dart';
-import '../../core/config/api_config.dart';
 import '../../data/models/api_exception.dart';
 import '../../data/models/auth_session.dart';
 import '../../data/repositories/auth_repository.dart';
+import '../../data/services/google_account_service.dart';
 
 class LoginViewModel extends ChangeNotifier {
   LoginViewModel({
@@ -55,33 +54,25 @@ class LoginViewModel extends ChangeNotifier {
         ),
       );
 
-  static final _googleSignIn = GoogleSignIn(
-    scopes: ['email'],
-    serverClientId: ApiConfig.googleServerClientId,
+  Future<bool> submitGoogle() => _authenticate(
+    () async {
+      final rememberMe = _rememberMe;
+      final account = await GoogleAccountService.selectAccount();
+      if (account == null || _disposed) return null;
+      return _authRepository.loginWithGoogle(
+        idToken: account.idToken,
+        email: account.email,
+        rememberMe: rememberMe,
+      );
+    },
+    unexpectedError:
+        'Không thể hoàn tất đăng nhập Google trên thiết bị này. Vui lòng thử lại.',
   );
 
-  Future<bool> submitGoogle() => _authenticate(() async {
-    if (ApiConfig.googleServerClientId.trim().isEmpty) {
-      throw const ApiException('Ứng dụng chưa được cấu hình đăng nhập Google.');
-    }
-    final rememberMe = _rememberMe;
-    // Clear the SDK's cached selection so another ScamShield user can choose an account.
-    await _googleSignIn.signOut();
-    final account = await _googleSignIn.signIn();
-    if (account == null || _disposed) return null;
-    final token = (await account.authentication).idToken;
-    if (_disposed) return null;
-    if (token == null || token.isEmpty) {
-      throw const ApiException('Không nhận được mã xác thực từ Google.');
-    }
-    return _authRepository.loginWithGoogle(
-      idToken: token,
-      email: account.email,
-      rememberMe: rememberMe,
-    );
-  });
-
-  Future<bool> _authenticate(Future<AuthSession?> Function() login) async {
+  Future<bool> _authenticate(
+    Future<AuthSession?> Function() login, {
+    String unexpectedError = 'Đã có lỗi xảy ra. Vui lòng thử lại sau.',
+  }) async {
     if (_isSubmitting) {
       return false;
     }
@@ -98,7 +89,7 @@ class LoginViewModel extends ChangeNotifier {
       _errorMessage = error.message;
       return false;
     } catch (_) {
-      _errorMessage = 'Đã có lỗi xảy ra. Vui lòng thử lại sau.';
+      _errorMessage = unexpectedError;
       return false;
     } finally {
       _isSubmitting = false;

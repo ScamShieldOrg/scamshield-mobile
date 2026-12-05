@@ -22,6 +22,39 @@ class AuthRepository {
     await _apiService.getCurrentProfile(accessToken: accessToken);
   }
 
+  Future<AuthSession?> register({
+    required String phone,
+    required String otp,
+    required bool agreeTerms,
+    required bool receiveAlerts,
+    required String fullName,
+    required String email,
+    required String password,
+    String? googleIdToken,
+    String? googleEmail,
+  }) async {
+    final verification = await _apiService.verifyRegistrationPhone(phone, otp);
+    final tokens = await _apiService.registerAccount({
+      'phoneNumber': phone,
+      'verificationToken': verification,
+      'agreeTerms': agreeTerms,
+      'receiveAlerts': receiveAlerts,
+      if (googleIdToken != null)
+        'idToken': googleIdToken
+      else ...{
+        'fullName': fullName,
+        'email': email,
+        'password': password,
+      },
+    }, withGoogle: googleIdToken != null);
+    if (tokens == null) return null;
+    return _completeLogin(
+      tokens,
+      fallbackIdentifier: googleEmail ?? email,
+      rememberMe: true,
+    );
+  }
+
   Future<AuthSession> login({
     required String identifier,
     required String password,
@@ -46,7 +79,7 @@ class AuthRepository {
     required String email,
     required bool rememberMe,
   }) async {
-    final tokens = await _apiService.loginWithGoogle(idToken);
+    final tokens = await _apiService.loginWithGoogle(idToken, email: email);
     return _completeLogin(
       tokens,
       fallbackIdentifier: email,
