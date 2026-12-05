@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
 import '../../data/models/auth_user.dart';
+import '../auth/profile_screen.dart';
 import '../auth/login_screen.dart';
 import '../auth/register_screen.dart';
 import '../auth/protected_session_guard.dart';
@@ -204,8 +205,8 @@ class GuestMenu extends StatelessWidget {
                         Icons.chevron_right_rounded,
                         size: 18,
                       ),
-                      title: const Text('Tài khoản'),
-                      onTap: () => _openAccountInfo(context, 'Tài khoản'),
+                      title: const Text('Hồ sơ'),
+                      onTap: () => _openAccountInfo(context),
                     ),
                 ],
               ),
@@ -361,13 +362,24 @@ class GuestMenu extends StatelessWidget {
     );
   }
 
-  void _openAccountInfo(BuildContext context, String title) {
-    _openSection(context, title, const [
-      (
-        'Chưa kết nối tài khoản',
-        'Ứng dụng di động chưa kết nối dịch vụ tài khoản. Bạn vẫn có thể sử dụng chế độ khách.',
+  Future<void> _openAccountInfo(BuildContext context) async {
+    final pageContext = Scaffold.of(context).context;
+    final navigator = Navigator.of(context);
+    final alreadyOpen = ModalRoute.of(pageContext)?.settings.name == '/account';
+    navigator.pop();
+    if (alreadyOpen) return;
+    final token = await verifyProtectedSession(pageContext);
+    if (!pageContext.mounted || token == null) return;
+
+    navigator.push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: '/account'),
+        builder: (_) => ProfileScreen(
+          onSignOut: onSignOut,
+          onLightModeChanged: onLightModeChanged,
+        ),
       ),
-    ]);
+    );
   }
 
   void _openSection(
