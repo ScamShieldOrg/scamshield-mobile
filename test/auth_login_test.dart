@@ -24,6 +24,112 @@ String _buildFakeJwt(Map<String, dynamic> payload) {
 
 void main() {
   group('AuthApiService & AuthRepository', () {
+    test(
+      'registers with Google after phone verification and saves the session',
+      () async {
+        final storage = InMemorySessionStorageService();
+        final verification = List.filled(43, 'a').join();
+        final repository = AuthRepository(
+          storageService: storage,
+          apiService: AuthApiService(
+            baseUrl: 'https://api.example.test/api',
+            client: MockClient((request) async {
+              switch (request.url.path) {
+                case '/api/auth/verify-contacts':
+                  expect(jsonDecode(request.body), {
+                    'phoneNumber': '0912345678',
+                    'phoneOtp': '123456',
+                  });
+                  return http.Response(
+                    jsonEncode({
+                      'isSuccess': true,
+                      'data': {'verificationToken': verification},
+                    }),
+                    200,
+                  );
+                case '/api/auth/register/google':
+                  expect(jsonDecode(request.body), {
+                    'phoneNumber': '0912345678',
+                    'verificationToken': verification,
+                    'agreeTerms': true,
+                    'receiveAlerts': false,
+                    'idToken': 'google-test-token',
+                  });
+                  return http.Response(
+                    '{"isSuccess":true,"data":{"accessToken":"app-token"}}',
+                    200,
+                    headers: {
+                      'set-cookie': 'refreshToken=refresh-test; HttpOnly',
+                    },
+                  );
+                case '/api/auth/me':
+                  expect(request.headers['authorization'], 'Bearer app-token');
+                  return http.Response(
+                    '{"data":{"username":"test-user"}}',
+                    200,
+                  );
+                default:
+                  fail('Unexpected endpoint: ${request.url.path}');
+              }
+            }),
+          ),
+        );
+        final session = await repository.register(
+          phone: '0912345678',
+          otp: '123456',
+          agreeTerms: true,
+          receiveAlerts: false,
+          fullName: '',
+          email: '',
+          password: '',
+          googleIdToken: 'google-test-token',
+          googleEmail: 'test@example.test',
+        );
+        expect(session?.user.username, 'test-user');
+        expect(session?.refreshToken, 'refresh-test');
+        expect((await storage.readSession())?.accessToken, 'app-token');
+      },
+    );
+
+    test(
+      'exchanges Google ID token and remembers the ScamShield session',
+      () async {
+        final storage = InMemorySessionStorageService();
+        final repository = AuthRepository(
+          storageService: storage,
+          apiService: AuthApiService(
+            baseUrl: 'https://api.example.test/api',
+            client: MockClient((request) async {
+              if (request.method == 'POST') {
+                expect(request.url.path, '/api/auth/login/google');
+                expect(jsonDecode(request.body), {
+                  'idToken': 'google-test-token',
+                });
+                return http.Response(
+                  '{"success":true,"data":{"accessToken":"app-token"}}',
+                  200,
+                  headers: {
+                    'set-cookie': 'refreshToken=refresh-test; HttpOnly',
+                  },
+                );
+              }
+              expect(request.url.path, '/api/auth/me');
+              expect(request.headers['authorization'], 'Bearer app-token');
+              return http.Response('{"data":{"username":"test-user"}}', 200);
+            }),
+          ),
+        );
+        final session = await repository.loginWithGoogle(
+          idToken: 'google-test-token',
+          email: 'test@example.test',
+          rememberMe: true,
+        );
+        expect(session.user.username, 'test-user');
+        expect(session.refreshToken, 'refresh-test');
+        expect((await storage.readSession())?.accessToken, 'app-token');
+      },
+    );
+
     test('logs in, extracts refresh cookie, and fetches user profile', () async {
       final token = _buildFakeJwt({
         'id': 1,
@@ -215,7 +321,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('login_submit_button')));
       await tester.pumpAndSettle();
 
-      expect(find.text('Xin chào, Nguyễn Văn A'), findsOneWidget);
+      expect(find.byKey(const ValueKey('login_submit_button')), findsNothing);
+      expect(find.text('Đăng nhập thành công.'), findsOneWidget);
     });
 
     testWidgets('shows inline error banner when login API returns 401', (

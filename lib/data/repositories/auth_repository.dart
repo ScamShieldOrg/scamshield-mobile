@@ -22,6 +22,39 @@ class AuthRepository {
     await _apiService.getCurrentProfile(accessToken: accessToken);
   }
 
+  Future<AuthSession?> register({
+    required String phone,
+    required String otp,
+    required bool agreeTerms,
+    required bool receiveAlerts,
+    required String fullName,
+    required String email,
+    required String password,
+    String? googleIdToken,
+    String? googleEmail,
+  }) async {
+    final verification = await _apiService.verifyRegistrationPhone(phone, otp);
+    final tokens = await _apiService.registerAccount({
+      'phoneNumber': phone,
+      'verificationToken': verification,
+      'agreeTerms': agreeTerms,
+      'receiveAlerts': receiveAlerts,
+      if (googleIdToken != null)
+        'idToken': googleIdToken
+      else ...{
+        'fullName': fullName,
+        'email': email,
+        'password': password,
+      },
+    }, withGoogle: googleIdToken != null);
+    if (tokens == null) return null;
+    return _completeLogin(
+      tokens,
+      fallbackIdentifier: googleEmail ?? email,
+      rememberMe: true,
+    );
+  }
+
   Future<AuthSession> login({
     required String identifier,
     required String password,
@@ -33,9 +66,36 @@ class AuthRepository {
       password: password,
     );
 
+    return _completeLogin(
+      tokens,
+      fallbackIdentifier: trimmedIdentifier,
+      rememberMe: rememberMe,
+      rememberedIdentifier: trimmedIdentifier,
+    );
+  }
+
+  Future<AuthSession> loginWithGoogle({
+    required String idToken,
+    required String email,
+    required bool rememberMe,
+  }) async {
+    final tokens = await _apiService.loginWithGoogle(idToken, email: email);
+    return _completeLogin(
+      tokens,
+      fallbackIdentifier: email,
+      rememberMe: rememberMe,
+    );
+  }
+
+  Future<AuthSession> _completeLogin(
+    AuthTokenBundle tokens, {
+    required String fallbackIdentifier,
+    required bool rememberMe,
+    String? rememberedIdentifier,
+  }) async {
     final user = await _resolveUserProfile(
       accessToken: tokens.accessToken,
-      fallbackIdentifier: trimmedIdentifier,
+      fallbackIdentifier: fallbackIdentifier,
     );
 
     final session = AuthSession(
@@ -49,7 +109,9 @@ class AuthRepository {
       _sessionEpoch++;
       if (rememberMe) {
         await _storageService.saveSession(session);
-        await _storageService.saveRememberedIdentifier(trimmedIdentifier);
+        if (rememberedIdentifier != null) {
+          await _storageService.saveRememberedIdentifier(rememberedIdentifier);
+        }
       } else {
         await _storageService.clearSession();
         await _storageService.saveRememberedIdentifier(null);
