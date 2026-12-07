@@ -21,8 +21,7 @@ typedef MyReportStatusPalette = ({
   Color dot,
 });
 
-/// Maps report statuses to ScamShield VN palette tokens (navy/blue/amber/red/muted).
-/// Green is intentionally avoided across all UI surfaces.
+/// Maps report statuses to their light and dark palettes.
 MyReportStatusPalette statusPaletteFor(
   MyReportStatus status,
   Brightness brightness,
@@ -42,10 +41,10 @@ MyReportStatusPalette statusPaletteFor(
       dot: isDark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB),
     ),
     MyReportStatus.approved => (
-      foreground: isDark ? AppTheme.shieldBlue : const Color(0xFF0369A1),
-      background: isDark ? const Color(0xFF0C2D48) : const Color(0xFFE0F2FE),
-      border: isDark ? const Color(0xFF164E63) : const Color(0xFFBAE6FD),
-      dot: isDark ? AppTheme.shieldBlue : AppTheme.blue,
+      foreground: isDark ? const Color(0xFF86EFAC) : const Color(0xFF166534),
+      background: isDark ? const Color(0xFF142D21) : const Color(0xFFDCFCE7),
+      border: isDark ? const Color(0xFF166534) : const Color(0xFFBBF7D0),
+      dot: isDark ? const Color(0xFF86EFAC) : const Color(0xFF15803D),
     ),
     MyReportStatus.rejected => (
       foreground: isDark ? const Color(0xFFFCA5A5) : AppTheme.error,
