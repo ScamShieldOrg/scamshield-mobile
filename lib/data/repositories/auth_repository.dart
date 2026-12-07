@@ -181,7 +181,37 @@ class AuthRepository {
     }
   }
 
+  Future<AuthSession?> renewSession(AuthSession session) async {
+    final epoch = _sessionEpoch;
+    final refresh = session.refreshToken;
+    if (refresh == null || refresh.isEmpty) {
+      await _clearSessionIfUnchanged(epoch);
+      return null;
+    }
+    try {
+      final tokens = await _apiService.refreshToken(refreshToken: refresh);
+      final renewed = session.copyWith(
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+      );
+      if (epoch != _sessionEpoch) return null;
+      if (session.rememberMe &&
+          !await _saveSessionIfUnchanged(renewed, epoch)) {
+        return null;
+      }
+      return renewed;
+    } on ApiException catch (error) {
+      if (!_isAuthRejection(error)) rethrow;
+      await _clearSessionIfUnchanged(epoch);
+      return null;
+    }
+  }
+
   Future<void> logout(AuthSession? session) async {
+    await _serializeStorage(() async {
+      _sessionEpoch++;
+      await _storageService.clearSession();
+    });
     if (session != null) {
       try {
         await _apiService.logout(
@@ -189,13 +219,9 @@ class AuthRepository {
           refreshToken: session.refreshToken,
         );
       } catch (_) {
-        // Always clear local session even if the server cannot be reached.
+        // Local logout is already complete.
       }
     }
-    await _serializeStorage(() async {
-      _sessionEpoch++;
-      await _storageService.clearSession();
-    });
   }
 
   Future<String?> loadRememberedIdentifier() {

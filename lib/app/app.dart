@@ -8,6 +8,9 @@ import 'package:scamshield_mobile/data/repositories/dispute_repository.dart';
 import 'package:scamshield_mobile/data/repositories/my_reports_repository.dart';
 import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
+import '../data/services/dispute_api_service.dart';
+import '../data/services/my_reports_api_service.dart';
+import '../data/services/user_quota_api_service.dart';
 
 class ScamShieldApp extends StatelessWidget {
   const ScamShieldApp({
@@ -28,9 +31,6 @@ class ScamShieldApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final repository = authRepository ?? AuthRepository();
-    final quotaRepository = userQuotaRepository ?? UserQuotaRepository();
-    final disputes = disputeRepository ?? DisputeRepository();
-    final myReports = myReportsRepository ?? MyReportsRepository();
 
     return MultiProvider(
       providers: [
@@ -39,9 +39,6 @@ class ScamShieldApp extends StatelessWidget {
           dispose: (_, mode) => mode.dispose(),
         ),
         Provider<AuthRepository>.value(value: repository),
-        Provider<UserQuotaRepository>.value(value: quotaRepository),
-        Provider<DisputeRepository>.value(value: disputes),
-        Provider<MyReportsRepository>.value(value: myReports),
         ChangeNotifierProvider<AuthState>(
           create: (_) {
             final state = AuthState(authRepository: repository);
@@ -51,11 +48,43 @@ class ScamShieldApp extends StatelessWidget {
             return state;
           },
         ),
+        Provider<UserQuotaRepository>(
+          create: (context) =>
+              userQuotaRepository ??
+              UserQuotaRepository(
+                apiService: UserQuotaApiService(
+                  resolveToken: context.read<AuthState>().resolveAccessToken,
+                ),
+              ),
+        ),
+        Provider<DisputeRepository>(
+          create: (context) =>
+              disputeRepository ??
+              DisputeRepository(
+                apiService: DisputeApiService(
+                  resolveToken: context.read<AuthState>().resolveAccessToken,
+                ),
+              ),
+        ),
+        Provider<MyReportsRepository>(
+          create: (context) =>
+              myReportsRepository ??
+              MyReportsRepository(
+                apiService: MyReportsApiService(
+                  resolveToken: context.read<AuthState>().resolveAccessToken,
+                ),
+              ),
+        ),
         ChangeNotifierProxyProvider<AuthState, UserQuotaState>(
-          create: (_) => UserQuotaState(quotaRepository: quotaRepository),
-          update: (_, authState, quotaState) {
+          create: (context) => UserQuotaState(
+            quotaRepository: context.read<UserQuotaRepository>(),
+          ),
+          update: (context, authState, quotaState) {
             final state =
-                quotaState ?? UserQuotaState(quotaRepository: quotaRepository);
+                quotaState ??
+                UserQuotaState(
+                  quotaRepository: context.read<UserQuotaRepository>(),
+                );
             state.syncAccessToken(authState.session?.accessToken);
             return state;
           },

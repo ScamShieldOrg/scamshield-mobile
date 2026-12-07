@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../core/config/api_config.dart';
+import '../models/api_exception.dart';
+import 'session_request.dart';
 
 typedef ScamCheckQuota = ({int remaining, int limit});
 typedef ScamCheckResult = ({
@@ -28,6 +30,10 @@ class ScamCheckApiException implements Exception {
 }
 
 class ScamCheckService {
+  ScamCheckService({this.resolveToken});
+
+  final SessionTokenResolver? resolveToken;
+
   Future<String> restoreSession(String? token) async {
     final data = await _request(
       '/guest/sessions',
@@ -152,17 +158,24 @@ class ScamCheckService {
     final client = http.Client();
     try {
       final uri = ApiConfig.endpoint(path);
-      final headers = {
-        'Accept': 'application/json',
-        if (token != null && authenticated) 'Authorization': 'Bearer $token',
-        if (token != null && !authenticated) 'X-Guest-Session': token,
-        if (body != null) 'Content-Type': 'application/json',
-      };
-      final response =
-          await (body == null
-                  ? client.get(uri, headers: headers)
-                  : client.post(uri, headers: headers, body: jsonEncode(body)))
-              .timeout(timeout);
+      Future<http.Response> send(String? requestToken) {
+        final headers = {
+          'Accept': 'application/json',
+          if (requestToken != null && authenticated)
+            'Authorization': 'Bearer $requestToken',
+          if (requestToken != null && !authenticated)
+            'X-Guest-Session': requestToken,
+          if (body != null) 'Content-Type': 'application/json',
+        };
+        return (body == null
+                ? client.get(uri, headers: headers)
+                : client.post(uri, headers: headers, body: jsonEncode(body)))
+            .timeout(timeout);
+      }
+
+      final response = authenticated && token != null
+          ? await sendSessionRequest(resolveToken, token, send)
+          : await send(token);
       final status = response.statusCode;
       if (status == 429) {
         throw ScamCheckApiException(
@@ -189,6 +202,8 @@ class ScamCheckService {
         }
       }
       throw ScamCheckApiException('Chưa thể xử lý yêu cầu kiểm tra.', status);
+    } on ApiException catch (error) {
+      throw ScamCheckApiException(error.message, error.statusCode);
     } on TimeoutException {
       throw const ScamCheckApiException(
         'Máy chủ phản hồi quá lâu. Hãy kiểm tra số lượt trước khi thử lại.',

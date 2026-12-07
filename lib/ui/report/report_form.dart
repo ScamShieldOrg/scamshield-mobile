@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../app/auth_state.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/api_exception.dart';
@@ -63,7 +66,7 @@ class ReportForm extends StatefulWidget {
 
 class ReportFormState extends State<ReportForm>
     with AutomaticKeepAliveClientMixin<ReportForm> {
-  final _service = ReportService();
+  late final ReportService _service;
   final _identifier = TextEditingController();
   final _identifierFocus = FocusNode();
   bool _identifierTouched = false;
@@ -102,6 +105,9 @@ class ReportFormState extends State<ReportForm>
   @override
   void initState() {
     super.initState();
+    _service = ReportService(
+      resolveToken: context.read<AuthState?>()?.resolveAccessToken,
+    );
     final initialTarget = widget.initialTarget;
     if (initialTarget != null) {
       _target = _ReportTarget.values.byName(initialTarget.name);

@@ -19,18 +19,20 @@ Future<String?> verifyProtectedSession(BuildContext context) async {
     return null;
   }
   try {
-    await auth.verifySession(token);
+    final verified = await auth.verifySession(token);
     return context.mounted &&
             route?.isCurrent != false &&
-            auth.session?.accessToken == token
-        ? token
+            auth.session?.accessToken == verified
+        ? verified
         : null;
   } on ApiException catch (error) {
     if (!context.mounted || route?.isCurrent == false) return null;
-    if (error.statusCode == 401 || error.statusCode == 500) {
+    if (error.statusCode == 401) {
       final loggedIn = await showSessionExpiredDialog(
         context,
-        expiredToken: token,
+        expiredToken: auth.ownsAccessToken(token)
+            ? auth.session!.accessToken
+            : token,
       );
       return context.mounted && route?.isCurrent != false && loggedIn
           ? auth.session?.accessToken

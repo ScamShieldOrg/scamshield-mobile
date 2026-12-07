@@ -2,11 +2,19 @@ import 'package:flutter/services.dart';
 
 import '../models/api_exception.dart';
 import '../services/scam_check_service.dart';
+import '../services/session_request.dart';
+import '../services/user_quota_api_service.dart';
 import 'user_quota_repository.dart';
 
 class ScamCheckRepository {
-  final _service = ScamCheckService();
-  final _userQuotaRepository = UserQuotaRepository();
+  ScamCheckRepository({SessionTokenResolver? resolveToken})
+    : _service = ScamCheckService(resolveToken: resolveToken),
+      _userQuotaRepository = UserQuotaRepository(
+        apiService: UserQuotaApiService(resolveToken: resolveToken),
+      );
+
+  final ScamCheckService _service;
+  final UserQuotaRepository _userQuotaRepository;
   static const _storage = MethodChannel('scamshield/guest_session');
   String? _token;
 
@@ -36,7 +44,7 @@ class ScamCheckRepository {
           401,
         );
       }
-      rethrow;
+      throw ScamCheckApiException(error.message, error.statusCode);
     }
   }
 

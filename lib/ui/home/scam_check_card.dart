@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../app/auth_state.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/repositories/scam_check_repository.dart';
 import '../../data/services/scam_check_service.dart';
+import '../auth/session_expired_dialog.dart';
 import '../dispute/submit_dispute_screen.dart';
 import '../dispute/submit_dispute_validation.dart';
 import '../report/report_screen.dart';
@@ -29,7 +33,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   ScamCheckType? _manualType;
   ScamCheckType get _type =>
       _manualType ?? inferCheckTypeFromContent(_controller.text);
-  final _repository = ScamCheckRepository();
+  late final ScamCheckRepository _repository;
   ScamCheckQuota? _quota;
   ScamCheckResult? _result;
   String? _quotaError;
@@ -44,7 +48,14 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   @override
   void didUpdateWidget(covariant ScamCheckCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.accessToken == widget.accessToken) return;
+    if (oldWidget.accessToken == widget.accessToken ||
+        (widget.accessToken != null &&
+            context.read<AuthState?>()?.ownsAccessToken(
+                  oldWidget.accessToken,
+                ) ==
+                true)) {
+      return;
+    }
     _sessionVersion++;
     _busy = false;
     _scanning = false;
@@ -58,6 +69,9 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   @override
   void initState() {
     super.initState();
+    _repository = ScamCheckRepository(
+      resolveToken: context.read<AuthState?>()?.resolveAccessToken,
+    );
     _refreshQuota();
   }
 
@@ -122,7 +136,11 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     }
   }
 
-  Future<bool> _updateQuota(Future<ScamCheckQuota> request, int version) async {
+  Future<bool> _updateQuota(
+    Future<ScamCheckQuota> request,
+    int version, {
+    String? signInOnRejection,
+  }) async {
     try {
       final quota = await request;
       if (_isCurrent(version)) {
@@ -141,8 +159,23 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
               : 'Chưa tải được số lượt kiểm tra. Vui lòng cập nhật lại.';
         });
       }
+      if (signInOnRejection != null &&
+          _isCurrent(version) &&
+          error is ScamCheckApiException &&
+          error.statusCode == 401) {
+        await _promptExpiredSession(signInOnRejection);
+      }
       return false;
     }
+  }
+
+  Future<void> _promptExpiredSession(String token) async {
+    final auth = context.read<AuthState?>();
+    if (auth == null || !auth.ownsAccessToken(token)) return;
+    await showSessionExpiredDialog(
+      context,
+      expiredToken: auth.session!.accessToken,
+    );
   }
 
   Future<void> _check() async {
@@ -164,6 +197,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       if (!await _updateQuota(
             _repository.refreshQuota(accessToken: accessToken),
             version,
+            signInOnRejection: accessToken,
           ) ||
           !_isCurrent(version) ||
           _quota!.remaining == 0) {
@@ -192,7 +226,12 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
         }
       } on ScamCheckApiException catch (error) {
         restoreSession = accessToken == null && error.statusCode == 401;
-        if (_isCurrent(version)) setState(() => _scanError = error.message);
+        if (_isCurrent(version)) {
+          setState(() => _scanError = error.message);
+          if (accessToken != null && error.statusCode == 401) {
+            await _promptExpiredSession(accessToken);
+          }
+        }
       } finally {
         if (_isCurrent(version)) {
           await _updateQuota(
@@ -200,6 +239,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                 ? _repository.refreshQuota()
                 : _repository.currentQuota(accessToken: accessToken),
             version,
+            signInOnRejection: accessToken,
           );
         }
       }

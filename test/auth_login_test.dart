@@ -13,6 +13,7 @@ import 'package:scamshield_mobile/data/models/auth_session.dart';
 import 'package:scamshield_mobile/data/models/auth_user.dart';
 import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
 import 'package:scamshield_mobile/data/services/auth_api_service.dart';
+import 'package:scamshield_mobile/data/services/session_request.dart';
 import 'package:scamshield_mobile/data/services/session_storage_service.dart';
 import 'package:scamshield_mobile/ui/shared/scam_shield_brand_badge.dart';
 
@@ -23,6 +24,124 @@ String _buildFakeJwt(Map<String, dynamic> payload) {
 }
 
 void main() {
+  group('In-app session renewal', () {
+    const session = AuthSession(
+      accessToken: 'old-access',
+      refreshToken: 'old-refresh',
+      user: AuthUser(username: 'member', role: 'REGISTERED_USER'),
+      rememberMe: true,
+    );
+
+    test(
+      'coalesces concurrent 401 responses and persists rotated tokens',
+      () async {
+        var refreshCalls = 0;
+        final storage = InMemorySessionStorageService();
+        final auth = AuthState(
+          authRepository: AuthRepository(
+            storageService: storage,
+            apiService: AuthApiService(
+              client: MockClient((request) async {
+                refreshCalls++;
+                expect(request.url.path, endsWith('/auth/refresh-token'));
+                expect(request.headers['cookie'], 'refreshToken=old-refresh');
+                return http.Response(
+                  '{"data":{"accessToken":"new-access"}}',
+                  200,
+                  headers: {'set-cookie': 'refreshToken=new-refresh; HttpOnly'},
+                );
+              }),
+            ),
+          ),
+        )..setAuthenticatedSession(session);
+        addTearDown(auth.dispose);
+        final sent = <String>[];
+        Future<http.Response> send(String token) async {
+          sent.add(token);
+          return http.Response('', token == 'old-access' ? 401 : 200);
+        }
+
+        final results = await Future.wait([
+          sendSessionRequest(auth.resolveAccessToken, 'old-access', send),
+          sendSessionRequest(auth.resolveAccessToken, 'old-access', send),
+        ]);
+        expect(results.map((response) => response.statusCode), [200, 200]);
+        expect(sent, ['old-access', 'old-access', 'new-access', 'new-access']);
+        expect(refreshCalls, 1);
+        expect(auth.session?.accessToken, 'new-access');
+        expect((await storage.readSession())?.refreshToken, 'new-refresh');
+      },
+    );
+
+    test(
+      'preserves the session and reports transient refresh errors',
+      () async {
+        final storage = InMemorySessionStorageService();
+        await storage.saveSession(session);
+        final auth = AuthState(
+          authRepository: AuthRepository(
+            storageService: storage,
+            apiService: AuthApiService(
+              client: MockClient((_) async => http.Response('{}', 503)),
+            ),
+          ),
+        )..setAuthenticatedSession(session);
+        addTearDown(auth.dispose);
+
+        await expectLater(
+          auth.resolveAccessToken('old-access', rejected: true),
+          throwsA(
+            isA<ApiException>().having(
+              (error) => error.statusCode,
+              'status',
+              isNull,
+            ),
+          ),
+        );
+        expect(auth.session, same(session));
+        expect((await storage.readSession())?.refreshToken, 'old-refresh');
+      },
+    );
+
+    test(
+      'rejected refresh clears the saved session and avoids repeated refresh',
+      () async {
+        var refreshCalls = 0;
+        final storage = InMemorySessionStorageService();
+        await storage.saveSession(session);
+        final auth = AuthState(
+          authRepository: AuthRepository(
+            storageService: storage,
+            apiService: AuthApiService(
+              client: MockClient((_) async {
+                refreshCalls++;
+                return http.Response('{}', 401);
+              }),
+            ),
+          ),
+        )..setAuthenticatedSession(session);
+        addTearDown(auth.dispose);
+        final rejected = throwsA(
+          isA<ApiException>().having(
+            (error) => error.statusCode,
+            'status',
+            401,
+          ),
+        );
+        await expectLater(
+          auth.resolveAccessToken('old-access', rejected: true),
+          rejected,
+        );
+        await expectLater(
+          auth.resolveAccessToken('old-access', rejected: false),
+          rejected,
+        );
+        expect(await storage.readSession(), isNull);
+        expect(refreshCalls, 1);
+      },
+    );
+  });
+
   group('AuthApiService & AuthRepository', () {
     test(
       'registers with Google after phone verification and saves the session',
