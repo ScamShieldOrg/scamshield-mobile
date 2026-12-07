@@ -8,7 +8,16 @@ import '../models/api_exception.dart';
 import 'session_request.dart';
 
 typedef ScamCheckQuota = ({int remaining, int limit});
+typedef ScamCheckTechnical = ({
+  String model,
+  int elapsedMs,
+  String? aiVerdict,
+  String? consensus,
+  String? synthesis,
+});
+
 typedef ScamCheckResult = ({
+  ScamCheckTechnical? technical,
   String verdict,
   String? decidedByStage,
   ({String type, String value})? matchedIndicator,
@@ -63,6 +72,7 @@ class ScamCheckService {
     String content, {
     bool authenticated = false,
   }) async {
+    final timer = Stopwatch()..start();
     final data = await _request(
       '/scam-checks',
       token: token,
@@ -70,6 +80,7 @@ class ScamCheckService {
       body: {'inputType': type, 'content': content},
       timeout: const Duration(seconds: 90),
     );
+    timer.stop();
     final ai = data['aiDetails'];
     final aiVerdict = ai is Map ? ai['verdict'] : null;
     final stage = data['decidedByStage'];
@@ -109,7 +120,36 @@ class ScamCheckService {
     final score = aiVerdict is Map ? aiVerdict['riskScore'] : null;
     final scamType = aiVerdict is Map ? aiVerdict['scamType'] : null;
     final recommendations = ai is Map ? ai['recommendations'] : null;
+    final audit = ai is Map ? ai['councilAudit'] : null;
+    final deliberation = ai is Map
+        ? ai['councilDeliberation'] ?? ai['council_deliberation']
+        : null;
+    final synthesis = _nonEmptyText(
+      deliberation is Map
+          ? deliberation['final_synthesis'] ?? deliberation['finalSynthesis']
+          : null,
+    );
+    final consensus = synthesis == null
+        ? null
+        : RegExp(
+            r'Tỷ lệ đồng thuận[^:.]*:\s*\**\s*(\d+(?:[.,]\d+)?\s*%)',
+            caseSensitive: false,
+          ).firstMatch(synthesis)?.group(1);
+    final auditRatio = _nonEmptyText(
+      audit is Map ? audit['consensusRatio'] : null,
+    );
     return (
+      technical: (
+        model:
+            _nonEmptyText(audit is Map ? audit['leadModel'] : null) ??
+            'ScamShield Core',
+        elapsedMs: timer.elapsedMilliseconds,
+        aiVerdict: _nonEmptyText(
+          aiVerdict is Map ? aiVerdict['riskLevel'] : null,
+        ),
+        consensus: consensus ?? auditRatio,
+        synthesis: synthesis,
+      ),
       verdict: verdict,
       decidedByStage: stage is String ? stage : null,
       matchedIndicator:
@@ -147,6 +187,9 @@ class ScamCheckService {
           : const <String>[],
     );
   }
+
+  static String? _nonEmptyText(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
 
   Future<Map<String, dynamic>> _request(
     String path, {

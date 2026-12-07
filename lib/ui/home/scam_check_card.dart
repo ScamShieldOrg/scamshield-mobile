@@ -122,7 +122,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     });
   }
 
-  Future<void> _refreshQuota() async {
+  Future<void> _refreshQuota({bool promptOnExpired = false}) async {
     if (_busy) return;
     final version = _sessionVersion;
     setState(() => _busy = true);
@@ -130,6 +130,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       await _updateQuota(
         _repository.refreshQuota(accessToken: widget.accessToken),
         version,
+        signInOnRejection: promptOnExpired ? widget.accessToken : null,
       );
     } finally {
       if (_isCurrent(version)) setState(() => _busy = false);
@@ -423,7 +424,9 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                         IconButton(
                           tooltip: 'Cập nhật số lượt',
                           color: accent,
-                          onPressed: _busy ? null : _refreshQuota,
+                          onPressed: _busy
+                              ? null
+                              : () => _refreshQuota(promptOnExpired: true),
                           icon: const Icon(Icons.refresh),
                         ),
                       ],
@@ -578,6 +581,9 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                   key: _resultKey,
                   result: result,
                   inputLabel: _type.label,
+                  checkedMessage: _type == ScamCheckType.text
+                      ? input.trim()
+                      : null,
                   checkedPhone: _type == ScamCheckType.phone
                       ? input.trim()
                       : null,

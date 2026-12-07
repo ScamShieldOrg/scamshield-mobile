@@ -33,6 +33,7 @@ void main() {
         guidance: null,
         urgencyKeywords: <String>[],
         technicalExplanation: null,
+        technical: null,
         confidence: null,
         riskScore: null,
         scamType: null,
@@ -71,6 +72,55 @@ void main() {
       await tester.tap(find.text(scenario.action));
       expect(tapped, scenario.action);
       expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final hasSynthesis in [true, false]) {
+    testWidgets('technical text appears once (synthesis: $hasSynthesis)', (
+      tester,
+    ) async {
+      const note = 'Chuyên gia AI: Nội dung có dấu hiệu giả mạo.';
+      final ScamCheckResult result = (
+        verdict: 'DANGEROUS',
+        decidedByStage: 'AI',
+        matchedIndicator: null,
+        explanation: note,
+        guidance: null,
+        urgencyKeywords: [],
+        technicalExplanation: note,
+        technical: (
+          model: 'ScamShield Core',
+          elapsedMs: 100,
+          aiVerdict: 'DANGEROUS',
+          consensus: '81.3%',
+          synthesis: hasSynthesis
+              ? '$note\nKiểm tra qua kênh chính thức.'
+              : null,
+        ),
+        confidence: null,
+        riskScore: null,
+        scamType: null,
+        recommendations: [],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ScamCheckResultCard(
+                result: result,
+                inputLabel: 'Tin nhắn',
+                checkedMessage: 'Tin nhắn mẫu',
+              ),
+            ),
+          ),
+        ),
+      );
+      final tab = find.text('Kỹ thuật');
+      await tester.ensureVisible(tab);
+      await tester.tap(tab);
+      await tester.pumpAndSettle();
+      expect(find.text(note, findRichText: true), findsOneWidget);
     });
   }
 }

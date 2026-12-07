@@ -137,6 +137,11 @@ String? getScamCheckFormatError(String content, ScamCheckType type) {
   }
 }
 
+Iterable<RegExpMatch> scamCheckMessageSignals(String input) => RegExp(
+  '${_messageLinks.pattern}|${r'(?<![\w+])(?:0\d{9,10}|\+84\d{9,10})(?!\d)'}',
+  caseSensitive: false,
+).allMatches(input);
+
 ({int links, int phones}) countScamCheckIndicators(String input) => (
   links: _messageLinks
       .allMatches(input)
