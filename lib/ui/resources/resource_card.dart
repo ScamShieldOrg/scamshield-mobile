@@ -13,17 +13,23 @@ class ResourceCard extends StatelessWidget {
 
   bool get _isWarning => list == ResourceList.warnings;
 
-  String? _dateLabel(BuildContext context) {
-    final date = entry.date;
+  String? _dateLabel(BuildContext context, {bool includeTime = false}) {
+    final date = entry.date?.toLocal();
     if (date == null) return null;
-    final formatted = MaterialLocalizations.of(
-      context,
-    ).formatCompactDate(date.toLocal());
+    final localizations = MaterialLocalizations.of(context);
+    final formatted = localizations.formatCompactDate(date);
+    if (_isWarning && includeTime) {
+      final time = localizations.formatTimeOfDay(
+        TimeOfDay.fromDateTime(date),
+        alwaysUse24HourFormat: true,
+      );
+      return 'Cập nhật vào $time, $formatted';
+    }
     return _isWarning ? 'Cập nhật $formatted' : 'Xác thực $formatted';
   }
 
   void _showDetails(BuildContext context) {
-    final date = _dateLabel(context);
+    final date = _dateLabel(context, includeTime: true);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -200,7 +206,10 @@ class _WarningDetails extends StatelessWidget {
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: colors.secondaryContainer,
+            color: Color.alphaBlend(
+              colors.error.withValues(alpha: 0.10),
+              colors.surface,
+            ),
             borderRadius: BorderRadius.circular(18),
           ),
           child: Column(
@@ -216,7 +225,7 @@ class _WarningDetails extends StatelessWidget {
               SelectableText(
                 entry.displayTitle,
                 style: theme.textTheme.headlineSmall?.copyWith(
-                  color: colors.onSecondaryContainer,
+                  color: colors.onSurface,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -236,7 +245,7 @@ class _WarningDetails extends StatelessWidget {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Text(
-                      '${entry.warnings} báo cáo đã được duyệt',
+                      '${entry.warnings} báo cáo đã được phê duyệt',
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: colors.onErrorContainer,
                       ),
