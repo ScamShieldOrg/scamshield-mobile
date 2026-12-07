@@ -45,10 +45,16 @@ class ReportForm extends StatefulWidget {
   const ReportForm({
     super.key,
     required this.accessToken,
+    this.initialTarget,
+    this.initialValue,
+    this.initialDescription,
     this.onShowPrivacyNotice,
   });
 
   final String accessToken;
+  final ReportTargetType? initialTarget;
+  final String? initialValue;
+  final String? initialDescription;
   final VoidCallback? onShowPrivacyNotice;
 
   @override
@@ -96,6 +102,12 @@ class ReportFormState extends State<ReportForm>
   @override
   void initState() {
     super.initState();
+    final initialTarget = widget.initialTarget;
+    if (initialTarget != null) {
+      _target = _ReportTarget.values.byName(initialTarget.name);
+      _identifier.text = widget.initialValue ?? '';
+    }
+    _description.text = widget.initialDescription ?? '';
     _identifierFocus.addListener(() {
       if (!_identifierFocus.hasFocus && _target != _ReportTarget.phone) {
         setState(() => _identifierTouched = true);

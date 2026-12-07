@@ -42,7 +42,7 @@ class ScamShieldNavigation extends StatelessWidget {
           return;
         }
         final navigator = Navigator.of(context);
-        var token = context.read<AuthState?>()?.session?.accessToken;
+        final token = context.read<AuthState?>()?.session?.accessToken;
         final requiresLogin = tab != ScamShieldTab.check;
         if (tab == selected &&
             (!requiresLogin || (token?.isNotEmpty ?? false))) {
@@ -61,22 +61,7 @@ class ScamShieldNavigation extends StatelessWidget {
           return;
         }
 
-        if (token == null || token.isEmpty) {
-          final message = switch (tab) {
-            ScamShieldTab.report => 'Vui lòng đăng nhập để gửi báo cáo.',
-            ScamShieldTab.appeal => 'Vui lòng đăng nhập để gửi khiếu nại.',
-            _ => 'Vui lòng đăng nhập để xem huy hiệu.',
-          };
-          final proceed = await _showLoginPrompt(context, message);
-          if (proceed != true || !context.mounted) return;
-          final loggedIn = await navigator.push<bool>(
-            MaterialPageRoute(builder: (_) => const LoginScreen()),
-          );
-          if (loggedIn != true || !context.mounted) return;
-          token = context.read<AuthState?>()?.session?.accessToken;
-          if (token == null || token.isEmpty) return;
-        }
-        final reportToken = await verifyProtectedSession(context);
+        final reportToken = await authorizeScamShieldTab(context, tab);
         if (!context.mounted || reportToken == null) return;
         final route = MaterialPageRoute<void>(
           builder: (_) => switch (tab) {
@@ -113,7 +98,8 @@ class ScamShieldNavigation extends StatelessWidget {
           label: 'Khiếu nại',
         ),
         NavigationDestination(
-          icon: DecoratedBox(
+          icon: const Icon(Icons.policy_outlined),
+          selectedIcon: DecoratedBox(
             decoration: BoxDecoration(
               color: colors.primary,
               borderRadius: BorderRadius.circular(18),
@@ -172,6 +158,27 @@ class _TabPage extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<String?> authorizeScamShieldTab(
+  BuildContext context,
+  ScamShieldTab tab,
+) async {
+  final token = context.read<AuthState?>()?.session?.accessToken;
+  if (token == null || token.isEmpty) {
+    final message = switch (tab) {
+      ScamShieldTab.report => 'Vui lòng đăng nhập để gửi báo cáo.',
+      ScamShieldTab.appeal => 'Vui lòng đăng nhập để gửi khiếu nại.',
+      _ => 'Vui lòng đăng nhập để xem huy hiệu.',
+    };
+    final proceed = await _showLoginPrompt(context, message);
+    if (proceed != true || !context.mounted) return null;
+    final loggedIn = await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
+    if (loggedIn != true || !context.mounted) return null;
+  }
+  return verifyProtectedSession(context);
 }
 
 Future<bool?> _showLoginPrompt(BuildContext context, String message) =>

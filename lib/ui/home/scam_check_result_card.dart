@@ -8,10 +8,14 @@ class ScamCheckResultCard extends StatelessWidget {
     super.key,
     required this.result,
     required this.inputLabel,
+    this.onReport,
+    this.onAppeal,
   });
 
   final ScamCheckResult result;
   final String inputLabel;
+  final VoidCallback? onReport;
+  final VoidCallback? onAppeal;
 
   @override
   Widget build(BuildContext context) {
@@ -39,6 +43,15 @@ class ScamCheckResultCard extends StatelessWidget {
         colors.onSurfaceVariant,
       ),
     };
+    final redBlacklist =
+        (verdict == 'DANGEROUS' || verdict == 'SCAM_RISK') &&
+        result.decidedByStage == 'BLACKLIST';
+    final unknown = verdict == 'UNKNOWN';
+    final action = redBlacklist ? onAppeal : onReport;
+    final primary =
+        redBlacklist ||
+        unknown ||
+        const {'DANGEROUS', 'SCAM_RISK', 'SUSPICIOUS'}.contains(verdict);
     final rawExplanation = result.explanation?.trim() ?? '';
     final technicalSummary =
         RegExp(
@@ -281,6 +294,16 @@ class ScamCheckResultCard extends StatelessWidget {
                     ],
                   ),
                 ),
+              if (action != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: _ResultFollowUp(
+                    appeal: redBlacklist,
+                    showHint: redBlacklist || unknown,
+                    primary: primary,
+                    onPressed: action,
+                  ),
+                ),
             ],
           ),
         ),
@@ -444,6 +467,88 @@ class _ResultText extends StatelessWidget {
               style: style?.copyWith(height: 1.45),
             ),
           ),
+      ],
+    );
+  }
+}
+
+class _ResultFollowUp extends StatelessWidget {
+  const _ResultFollowUp({
+    required this.appeal,
+    required this.showHint,
+    required this.primary,
+    required this.onPressed,
+  });
+
+  final bool appeal;
+  final bool showHint;
+  final bool primary;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final label = appeal ? 'Khiếu nại' : 'Gửi báo cáo';
+    final icon = Icon(appeal ? Icons.gavel_outlined : Icons.note_add_outlined);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 12),
+        if (primary)
+          FilledButton.icon(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+            onPressed: onPressed,
+            icon: icon,
+            label: Text(label),
+          )
+        else
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+            onPressed: onPressed,
+            icon: icon,
+            label: Text(label),
+          ),
+        if (showHint) ...[
+          const SizedBox(height: 10),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerLow,
+              border: Border.all(color: colors.outlineVariant),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline, size: 18, color: colors.primary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: appeal
+                                ? 'Bạn là chủ sở hữu hợp pháp của chỉ số này? '
+                                : 'Bạn có muốn gửi báo cáo? ',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          TextSpan(
+                            text: appeal
+                                ? 'Hãy chọn Khiếu nại và đính kèm bằng chứng xác thực để được xem xét gỡ khỏi danh sách cảnh báo.'
+                                : 'Nếu có dấu hiệu đáng ngờ, hãy chọn Gửi báo cáo và đính kèm bằng chứng để được kiểm duyệt.',
+                          ),
+                        ],
+                      ),
+                      style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }

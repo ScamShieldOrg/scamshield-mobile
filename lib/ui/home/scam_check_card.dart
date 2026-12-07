@@ -4,13 +4,19 @@ import 'package:flutter/services.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/repositories/scam_check_repository.dart';
 import '../../data/services/scam_check_service.dart';
+import '../dispute/submit_dispute_screen.dart';
+import '../dispute/submit_dispute_validation.dart';
+import '../report/report_screen.dart';
+import '../report/report_target_validation.dart';
+import '../shared/scamshield_navigation.dart';
 import 'scam_check_result_card.dart';
 import 'scam_check_validation.dart';
 
 class ScamCheckCard extends StatefulWidget {
-  const ScamCheckCard({super.key, this.accessToken});
+  const ScamCheckCard({super.key, this.accessToken, this.onFollowUpTabChanged});
 
   final String? accessToken;
+  final ValueChanged<ScamShieldTab>? onFollowUpTabChanged;
 
   @override
   State<ScamCheckCard> createState() => _ScamCheckCardState();
@@ -30,6 +36,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   String? _scanError;
   bool _busy = false;
   bool _scanning = false;
+  bool _openingFollowUp = false;
   int _sessionVersion = 0;
 
   bool _isCurrent(int version) => mounted && version == _sessionVersion;
@@ -43,7 +50,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     _scanning = false;
     _quota = null;
     _quotaError = null;
-    _result = null;
+    if (!_openingFollowUp || oldWidget.accessToken != null) _result = null;
     _scanError = null;
     _refreshQuota();
   }
@@ -65,6 +72,32 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     return input.isEmpty
         ? 'Hãy nhập nội dung cần kiểm tra.'
         : getScamCheckFormatError(input, _type);
+  }
+
+  TextEditingValue _formatPhoneInput(TextEditingValue value) {
+    if (!value.composing.isCollapsed ||
+        (_manualType != null && _manualType != ScamCheckType.phone) ||
+        inferCheckTypeFromContent(value.text) != ScamCheckType.phone) {
+      return value;
+    }
+
+    final formatted = formatReportPhoneInput(value.text);
+    if (formatted == value.text) return value;
+    final digits = RegExp(r'\d');
+    int mapOffset(int offset) {
+      if (offset < 0 || offset >= value.text.length) return formatted.length;
+      final count = digits.allMatches(value.text.substring(0, offset)).length;
+      if (count == 0) return formatted.startsWith('+') && offset > 0 ? 1 : 0;
+      return digits.allMatches(formatted).elementAt(count - 1).end;
+    }
+
+    return TextEditingValue(
+      text: formatted,
+      selection: value.selection.copyWith(
+        baseOffset: mapOffset(value.selection.baseOffset),
+        extentOffset: mapOffset(value.selection.extentOffset),
+      ),
+    );
   }
 
   void _inputChanged() {
@@ -180,6 +213,46 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     }
   }
 
+  Future<void> _openFollowUp(
+    ScamShieldTab tab,
+    Widget Function(String accessToken) buildScreen,
+  ) async {
+    if (_openingFollowUp) return;
+    _openingFollowUp = true;
+    try {
+      final token = await authorizeScamShieldTab(context, tab);
+      if (!mounted || token == null) return;
+      widget.onFollowUpTabChanged?.call(tab);
+      await Navigator.of(
+        context,
+      ).push<void>(MaterialPageRoute(builder: (_) => buildScreen(token)));
+    } finally {
+      _openingFollowUp = false;
+      if (mounted) widget.onFollowUpTabChanged?.call(ScamShieldTab.check);
+    }
+  }
+
+  void _openReport() {
+    final input = _controller.text.trim();
+    final target = switch (_type) {
+      ScamCheckType.phone => ReportTargetType.phone,
+      ScamCheckType.url => ReportTargetType.website,
+      ScamCheckType.bankAccount => ReportTargetType.bank,
+      ScamCheckType.text => null,
+    };
+    _openFollowUp(
+      ScamShieldTab.report,
+      (token) => ReportScreen(
+        accessToken: token,
+        initialTarget: target,
+        initialValue: target == null ? null : input,
+        initialDescription: target == null
+            ? input.characters.take(2000).toString()
+            : null,
+      ),
+    );
+  }
+
   Future<void> _paste() async {
     final mode = _manualType;
     final draft = _controller;
@@ -209,9 +282,11 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       );
       return;
     }
-    _controller.value = TextEditingValue(
-      text: value,
-      selection: TextSelection.collapsed(offset: value.length),
+    _controller.value = _formatPhoneInput(
+      TextEditingValue(
+        text: value,
+        selection: TextSelection.collapsed(offset: value.length),
+      ),
     );
     _inputChanged();
   }
@@ -221,6 +296,14 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     final theme = Theme.of(context);
     final quota = _quota;
     final result = _result;
+    final matched = result?.matchedIndicator;
+    final disputeValue = matched?.value ?? _controller.text.trim();
+    final disputeType = switch (matched?.type ?? _type.apiType) {
+      'PHONE' => DisputeIndicatorType.phone,
+      'URL' || 'DOMAIN' => DisputeIndicatorType.url,
+      'BANK_ACCOUNT' => DisputeIndicatorType.bankAccount,
+      _ => null,
+    };
     final exhausted = quota?.remaining == 0;
     final colors = theme.colorScheme;
     final accent = theme.brightness == Brightness.dark
@@ -321,6 +404,11 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                 maxLines: 5,
                 keyboardType: TextInputType.multiline,
                 autocorrect: false,
+                inputFormatters: [
+                  TextInputFormatter.withFunction(
+                    (_, value) => _formatPhoneInput(value),
+                  ),
+                ],
                 onChanged: (_) => _inputChanged(),
                 forceErrorText: getScamCheckFormatError(input, _type),
                 validator: _validate,
@@ -435,6 +523,16 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                   key: _resultKey,
                   result: result,
                   inputLabel: _type.label,
+                  onReport: _openReport,
+                  onAppeal: disputeType == null || disputeValue.isEmpty
+                      ? null
+                      : () => _openFollowUp(
+                          ScamShieldTab.appeal,
+                          (_) => SubmitDisputeScreen(
+                            initialType: disputeType,
+                            initialValue: disputeValue,
+                          ),
+                        ),
                 ),
               ],
             ],

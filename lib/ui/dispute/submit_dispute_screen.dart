@@ -22,10 +22,17 @@ import 'submit_dispute_validation.dart';
 typedef DisputeAttachmentPicker = Future<List<PickedDisputeFile>?> Function();
 
 class SubmitDisputeScreen extends StatefulWidget {
-  const SubmitDisputeScreen({super.key, this.attachmentPicker});
+  const SubmitDisputeScreen({
+    super.key,
+    this.attachmentPicker,
+    this.initialType,
+    this.initialValue,
+  });
 
   /// Optional override for selecting PDF/image attachments (defaults to [FilePicker]).
   final DisputeAttachmentPicker? attachmentPicker;
+  final DisputeIndicatorType? initialType;
+  final String? initialValue;
 
   @override
   State<SubmitDisputeScreen> createState() => _SubmitDisputeScreenState();
@@ -59,6 +66,8 @@ class _SubmitDisputeScreenState extends State<SubmitDisputeScreen> {
   @override
   void initState() {
     super.initState();
+    _indicatorType = widget.initialType ?? DisputeIndicatorType.phone;
+    _indicatorController.text = widget.initialValue ?? '';
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;

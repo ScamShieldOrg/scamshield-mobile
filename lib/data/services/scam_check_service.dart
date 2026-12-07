@@ -8,6 +8,8 @@ import '../../core/config/api_config.dart';
 typedef ScamCheckQuota = ({int remaining, int limit});
 typedef ScamCheckResult = ({
   String verdict,
+  String? decidedByStage,
+  ({String type, String value})? matchedIndicator,
   String? explanation,
   String? guidance,
   List<String> urgencyKeywords,
@@ -64,8 +66,14 @@ class ScamCheckService {
     );
     final ai = data['aiDetails'];
     final aiVerdict = ai is Map ? ai['verdict'] : null;
+    final stage = data['decidedByStage'];
+    final indicator = data['matchedIndicator'];
+    final indicatorType = indicator is Map ? indicator['type'] : null;
+    final indicatorValue = indicator is Map ? indicator['value'] : null;
     final verdict =
-        (aiVerdict is Map ? aiVerdict['riskLevel'] : null) ?? data['verdict'];
+        (stage == 'BLACKLIST' ? data['verdict'] : null) ??
+        (aiVerdict is Map ? aiVerdict['riskLevel'] : null) ??
+        data['verdict'];
     if (verdict is! String || verdict.isEmpty) {
       throw const ScamCheckApiException(
         'Máy chủ chưa trả về kết quả kiểm tra.',
@@ -97,6 +105,13 @@ class ScamCheckService {
     final recommendations = ai is Map ? ai['recommendations'] : null;
     return (
       verdict: verdict,
+      decidedByStage: stage is String ? stage : null,
+      matchedIndicator:
+          indicatorType is String &&
+              indicatorValue is String &&
+              indicatorValue.trim().isNotEmpty
+          ? (type: indicatorType, value: indicatorValue.trim())
+          : null,
       explanation: explanation is String ? explanation : null,
       guidance: guidance is String ? guidance : null,
       urgencyKeywords: urgencyKeywords,

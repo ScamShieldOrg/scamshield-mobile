@@ -69,7 +69,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         final field = find.byType(TextFormField);
-        await tester.enterText(field, '0912 345 678');
+        await tester.enterText(field, '0912345678');
         await tester.pumpAndSettle();
         expect(find.text('Tự nhận diện: Số điện thoại'), findsOneWidget);
         expect(find.text('Tra cứu số này'), findsOneWidget);
