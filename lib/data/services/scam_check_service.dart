@@ -52,11 +52,13 @@ class ScamCheckService {
   Future<ScamCheckResult> analyze(
     String token,
     String type,
-    String content,
-  ) async {
+    String content, {
+    bool authenticated = false,
+  }) async {
     final data = await _request(
       '/scam-checks',
       token: token,
+      authenticated: authenticated,
       body: {'inputType': type, 'content': content},
       timeout: const Duration(seconds: 90),
     );
@@ -128,6 +130,7 @@ class ScamCheckService {
   Future<Map<String, dynamic>> _request(
     String path, {
     String? token,
+    bool authenticated = false,
     Map<String, Object?>? body,
     Duration timeout = const Duration(seconds: 20),
   }) async {
@@ -136,7 +139,8 @@ class ScamCheckService {
       final uri = ApiConfig.endpoint(path);
       final headers = {
         'Accept': 'application/json',
-        if (token != null) 'X-Guest-Session': token,
+        if (token != null && authenticated) 'Authorization': 'Bearer $token',
+        if (token != null && !authenticated) 'X-Guest-Session': token,
         if (body != null) 'Content-Type': 'application/json',
       };
       final response =
@@ -153,7 +157,9 @@ class ScamCheckService {
       }
       if (status == 401) {
         throw ScamCheckApiException(
-          'Phiên khách đã hết hạn. Vui lòng cập nhật số lượt rồi thử lại.',
+          authenticated
+              ? 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.'
+              : 'Phiên khách đã hết hạn. Vui lòng cập nhật số lượt rồi thử lại.',
           status,
         );
       }
@@ -166,10 +172,6 @@ class ScamCheckService {
             data is Map<String, dynamic>) {
           return data;
         }
-        final message = envelope['message'];
-        if (message is String && message.isNotEmpty) {
-          throw ScamCheckApiException(message, status);
-        }
       }
       throw ScamCheckApiException('Chưa thể xử lý yêu cầu kiểm tra.', status);
     } on TimeoutException {
@@ -180,8 +182,10 @@ class ScamCheckService {
       throw const ScamCheckApiException(
         'Không kết nối được máy chủ. Vui lòng thử lại.',
       );
-    } on FormatException catch (error) {
-      throw ScamCheckApiException(error.message);
+    } on FormatException {
+      throw const ScamCheckApiException(
+        'Chưa thể xử lý yêu cầu kiểm tra. Vui lòng thử lại.',
+      );
     } finally {
       client.close();
     }

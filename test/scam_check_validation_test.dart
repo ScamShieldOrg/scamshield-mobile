@@ -1,7 +1,142 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:scamshield_mobile/ui/home/scam_check_card.dart';
 import 'package:scamshield_mobile/ui/home/scam_check_validation.dart';
 
 void main() {
+  const cases = {
+    '0912 345 678': ScamCheckType.phone,
+    '+84 912 345 678': ScamCheckType.phone,
+    '1900 1234': ScamCheckType.phone,
+    '1800 123456': ScamCheckType.phone,
+    '024 1234 5678': ScamCheckType.phone,
+    '000987650121': ScamCheckType.bankAccount,
+    'https://example.com/path?q=1': ScamCheckType.url,
+    'example.vn': ScamCheckType.url,
+    'Nhận quà tại https://example.vn': ScamCheckType.text,
+    'Gọi 0912 345 678': ScamCheckType.text,
+    '0912\n345 678': ScamCheckType.text,
+    '': ScamCheckType.text,
+  };
+
+  for (final entry in cases.entries) {
+    test('recognizes ${entry.key} as ${entry.value.name}', () {
+      expect(inferCheckTypeFromContent(entry.key), entry.value);
+      expect(getScamCheckFormatError(entry.key, entry.value), isNull);
+    });
+  }
+
+  test('validates the effective type and keeps the mobile API mapping', () {
+    expect(ScamCheckType.text.apiType, 'MESSAGE');
+    expect(
+      getScamCheckFormatError('example.vn', ScamCheckType.phone),
+      isNotNull,
+    );
+    expect(
+      getScamCheckFormatError('https://user@example.vn', ScamCheckType.url),
+      isNotNull,
+    );
+    expect(
+      getScamCheckFormatError('0912 345 678', ScamCheckType.bankAccount),
+      isNull,
+    );
+  });
+
+  testWidgets('keeps the draft across automatic and manual selection', (
+    tester,
+  ) async {
+    const storage = MethodChannel('scamshield/guest_session');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      storage,
+      (_) async => null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        storage,
+        null,
+      ),
+    );
+    final submissions = <String>[];
+    await http.runWithClient(
+      () async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(body: SingleChildScrollView(child: ScamCheckCard())),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final field = find.byType(TextFormField);
+        await tester.enterText(field, '0912 345 678');
+        await tester.pumpAndSettle();
+        expect(find.text('Tự nhận diện: Số điện thoại'), findsOneWidget);
+        expect(find.text('Tra cứu số này'), findsOneWidget);
+
+        await tester.tap(find.text('Tự nhận diện: Số điện thoại'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Tài khoản ngân hàng').last);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextFormField>(field).controller!.text,
+          '0912 345 678',
+        );
+        expect(find.text('Tra cứu tài khoản'), findsOneWidget);
+
+        await tester.enterText(field, 'https://example.vn');
+        await tester.pumpAndSettle();
+        expect(find.text('Tra cứu tài khoản'), findsOneWidget);
+        expect(find.textContaining('Số tài khoản cần gồm'), findsOneWidget);
+        expect(submissions, isEmpty);
+
+        await tester.tap(find.text('Tài khoản ngân hàng'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Tự nhận diện').last);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextFormField>(field).controller!.text,
+          'https://example.vn',
+        );
+        expect(find.text('Tự nhận diện: URL'), findsOneWidget);
+        expect(submissions, isEmpty);
+        final submit = find.text('Kiểm tra liên kết');
+        await tester.ensureVisible(submit);
+        await tester.tap(submit);
+        await tester.pumpAndSettle();
+        expect(
+          submissions.single,
+          '{"inputType":"URL","content":"https://example.vn"}',
+        );
+
+        await tester.enterText(field, '');
+        await tester.pumpAndSettle();
+        expect(find.text('Tự nhận diện'), findsOneWidget);
+        expect(submissions, hasLength(1));
+      },
+      () => MockClient((request) async {
+        final path = request.url.path;
+        if (path.endsWith('/scam-checks')) {
+          submissions.add(request.body);
+          return http.Response(
+            '{"isSuccess":true,"data":{"verdict":"SAFE"}}',
+            200,
+          );
+        }
+        if (path.endsWith('/guest/sessions')) {
+          return http.Response(
+            '{"isSuccess":true,"data":{"sessionToken":"guest"}}',
+            200,
+          );
+        }
+        return http.Response(
+          '{"isSuccess":true,"data":{"remaining":5,"limit":5}}',
+          200,
+        );
+      }),
+    );
+  });
+
   test('accepts a domain and rejects credentials in a URL', () {
     expect(parseScamCheckLink('example.com/path')?.host, 'example.com');
     expect(parseScamCheckLink('https://user@example.com'), isNull);

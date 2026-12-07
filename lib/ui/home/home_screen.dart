@@ -62,7 +62,7 @@ class HomeScreen extends StatelessWidget {
                 children: [
                   const HomeIntro(),
                   const SizedBox(height: 24),
-                  const ScamCheckCard(),
+                  ScamCheckCard(accessToken: authState?.session?.accessToken),
                   const SizedBox(height: 28),
                   const ScamWarnings(),
                 ],
