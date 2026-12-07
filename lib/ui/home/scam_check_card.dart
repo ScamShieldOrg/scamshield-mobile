@@ -274,19 +274,34 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   void _openReport() {
     final input = _controller.text.trim();
+    final matched = _result?.matchedIndicator;
     final target = switch (_type) {
       ScamCheckType.phone => ReportTargetType.phone,
       ScamCheckType.url => ReportTargetType.website,
       ScamCheckType.bankAccount => ReportTargetType.bank,
-      ScamCheckType.text => null,
+      ScamCheckType.text => switch (matched?.type.toUpperCase()) {
+        'PHONE' => ReportTargetType.phone,
+        'URL' || 'DOMAIN' => ReportTargetType.website,
+        'BANK_ACCOUNT' => ReportTargetType.bank,
+        _ => null,
+      },
     };
+    final value = _type == ScamCheckType.text ? matched?.value.trim() : input;
+    if (target == null ||
+        value == null ||
+        !matchesReportTarget(target, value)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Không có đối tượng cảnh báo.')),
+      );
+      return;
+    }
     _openFollowUp(
       ScamShieldTab.report,
       (token) => ReportScreen(
         accessToken: token,
         initialTarget: target,
-        initialValue: target == null ? null : input,
-        initialDescription: target == null
+        initialValue: value,
+        initialDescription: _type == ScamCheckType.text
             ? input.characters.take(2000).toString()
             : null,
       ),
@@ -563,6 +578,9 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                   key: _resultKey,
                   result: result,
                   inputLabel: _type.label,
+                  checkedPhone: _type == ScamCheckType.phone
+                      ? input.trim()
+                      : null,
                   onReport: _openReport,
                   onAppeal: disputeType == null || disputeValue.isEmpty
                       ? null

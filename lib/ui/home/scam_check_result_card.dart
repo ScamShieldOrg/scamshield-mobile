@@ -2,18 +2,21 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/services/scam_check_service.dart';
+import 'scam_check_phone_warning.dart';
 
 class ScamCheckResultCard extends StatelessWidget {
   const ScamCheckResultCard({
     super.key,
     required this.result,
     required this.inputLabel,
+    this.checkedPhone,
     this.onReport,
     this.onAppeal,
   });
 
   final ScamCheckResult result;
   final String inputLabel;
+  final String? checkedPhone;
   final VoidCallback? onReport;
   final VoidCallback? onAppeal;
 
@@ -46,6 +49,14 @@ class ScamCheckResultCard extends StatelessWidget {
     final redBlacklist =
         (verdict == 'DANGEROUS' || verdict == 'SCAM_RISK') &&
         result.decidedByStage == 'BLACKLIST';
+    final matched = result.matchedIndicator;
+    final warningPhone = !redBlacklist
+        ? null
+        : matched == null
+        ? checkedPhone
+        : matched.type.toUpperCase() == 'PHONE'
+        ? matched.value
+        : null;
     final unknown = verdict == 'UNKNOWN';
     final action = redBlacklist ? onAppeal : onReport;
     final primary =
@@ -59,10 +70,23 @@ class ScamCheckResultCard extends StatelessWidget {
           caseSensitive: false,
         ).hasMatch(rawExplanation) ||
         rawExplanation.length > 320;
-    final explanation = technicalSummary ? '' : rawExplanation;
+    final explanation = redBlacklist
+        ? 'Nội dung đã được xác nhận trong danh sách cảnh báo lừa đảo.\n'
+              'Báo cáo về đối tượng này đã được xác minh.'
+        : technicalSummary
+        ? ''
+        : rawExplanation;
     final guidance = result.guidance?.trim() ?? '';
     final steps = {
-      if (guidance.isNotEmpty && guidance != explanation) guidance,
+      if (guidance.isNotEmpty && guidance != explanation)
+        ...guidance
+            .replaceFirst(
+              ', không làm theo hướng dẫn đe dọa và không cung cấp',
+              '. Không làm theo hướng dẫn đe dọa. Không cung cấp',
+            )
+            .split(RegExp(r'(?<=[.!?])\s+(?=[\p{Lu}])|\r?\n+', unicode: true))
+            .map((step) => step.trim())
+            .where((step) => step.isNotEmpty),
       ...result.recommendations.where((step) => step != explanation),
       if (technicalSummary &&
           guidance.isEmpty &&
@@ -89,7 +113,9 @@ class ScamCheckResultCard extends StatelessWidget {
         'Độ tự tin của mô hình · ${(confidence * 100).toStringAsFixed(1)}%',
     };
     final hasEvidence =
-        explanation.isNotEmpty || result.urgencyKeywords.isNotEmpty;
+        warningPhone != null ||
+        explanation.isNotEmpty ||
+        result.urgencyKeywords.isNotEmpty;
     final hasDetails =
         steps.isNotEmpty || hasEvidence || technicalDetails.isNotEmpty;
 
@@ -174,6 +200,19 @@ class ScamCheckResultCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (warningPhone != null) ...[
+                        _SectionHeading(
+                          icon: Icons.manage_search,
+                          title: 'Nội dung cảnh báo',
+                          color: colors.primary,
+                        ),
+                        const SizedBox(height: 12),
+                        ScamCheckPhoneWarning(
+                          key: ValueKey(warningPhone),
+                          phone: warningPhone,
+                        ),
+                        if (steps.isNotEmpty) const Divider(height: 24),
+                      ],
                       if (steps.isNotEmpty) ...[
                         _SectionHeading(
                           icon: Icons.shield_outlined,
@@ -206,7 +245,7 @@ class ScamCheckResultCard extends StatelessWidget {
                             ),
                           ),
                       ],
-                      if (hasEvidence) ...[
+                      if (warningPhone == null && hasEvidence) ...[
                         if (steps.isNotEmpty) const Divider(height: 20),
                         _SectionHeading(
                           icon: Icons.manage_search,
@@ -215,13 +254,17 @@ class ScamCheckResultCard extends StatelessWidget {
                               : 'Dấu hiệu nhận biết',
                           color: colors.primary,
                         ),
-                        if (explanation.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          _ResultText(
-                            text: explanation,
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                        ],
+                        if (explanation.isNotEmpty)
+                          for (final paragraph
+                              in redBlacklist
+                                  ? explanation.split('\n')
+                                  : [explanation]) ...[
+                            const SizedBox(height: 8),
+                            _ResultText(
+                              text: paragraph,
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ],
                         if (result.urgencyKeywords.isNotEmpty) ...[
                           const SizedBox(height: 8),
                           Text(
@@ -256,7 +299,8 @@ class ScamCheckResultCard extends StatelessWidget {
                           ),
                         ],
                       ],
-                      if (technicalDetails.isNotEmpty) ...[
+                      if (warningPhone == null &&
+                          technicalDetails.isNotEmpty) ...[
                         if (steps.isNotEmpty || hasEvidence)
                           const Divider(height: 22),
                         ExpansionTile(

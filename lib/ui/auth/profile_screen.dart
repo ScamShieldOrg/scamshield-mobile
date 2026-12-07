@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
@@ -124,9 +125,7 @@ class _AccountDetail extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final text = value?.trim() ?? '';
-    final badgeColor = verified
-        ? colors.onPrimaryContainer
-        : colors.onSurfaceVariant;
+    final badgeColor = verified ? Colors.white : colors.onSurfaceVariant;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 16),
@@ -162,7 +161,7 @@ class _AccountDetail extends StatelessWidget {
                   DecoratedBox(
                     decoration: BoxDecoration(
                       color: verified
-                          ? colors.primaryContainer
+                          ? AppTheme.verifiedBadgeBackground
                           : colors.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(16),
                     ),
