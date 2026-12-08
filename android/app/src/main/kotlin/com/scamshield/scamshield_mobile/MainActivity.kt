@@ -1,13 +1,26 @@
 package com.scamshield.scamshield_mobile
 
+import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.scamshield.scamshield_mobile.watcher.IncomingMessage
+import com.scamshield.scamshield_mobile.watcher.MessageChannelSource
+import com.scamshield.scamshield_mobile.watcher.ScamCheckBackgroundClient
+import com.scamshield.scamshield_mobile.watcher.ScamNotificationListener
+import com.scamshield.scamshield_mobile.watcher.WatcherStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -89,6 +102,107 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/message_watcher")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getStatus" -> {
+                        val config = WatcherStore.loadConfig(this)
+                        result.success(
+                            mapOf(
+                                "enabled" to config.enabled,
+                                "apiBaseUrl" to config.apiBaseUrl,
+                                "smsPrefixes" to config.smsPrefixes,
+                                "zaloWhitelist" to config.zaloWhitelist,
+                                "smsPermissionGranted" to hasSmsPermissions(),
+                                "notificationPermissionGranted" to hasNotificationPermission(),
+                                "notificationListenerEnabled" to isNotificationListenerEnabled(),
+                            ),
+                        )
+                    }
+
+                    "saveConfig" -> {
+                        val args = call.arguments as? Map<*, *>
+                        if (args == null) {
+                            result.error("args", "Missing config payload", null)
+                        } else {
+                            val enabled = args["enabled"] as? Boolean ?: true
+                            val apiBaseUrl = args["apiBaseUrl"] as? String ?: "http://10.0.2.2:8080/api"
+                            val smsPrefixes = (args["smsPrefixes"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                            val zaloWhitelist = (args["zaloWhitelist"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                            WatcherStore.saveConfig(this, enabled, apiBaseUrl, smsPrefixes, zaloWhitelist)
+                            result.success(true)
+                        }
+                    }
+
+                    "requestRuntimePermissions" -> {
+                        val requested = mutableListOf(
+                            Manifest.permission.RECEIVE_SMS,
+                            Manifest.permission.READ_SMS,
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            requested.add(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        ActivityCompat.requestPermissions(this, requested.toTypedArray(), 4102)
+                        result.success(true)
+                    }
+
+                    "openNotificationListenerSettings" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            result.success(true)
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
+                    }
+
+                    "getLogs" -> result.success(WatcherStore.readLogs(this))
+
+                    "clearLogs" -> {
+                        WatcherStore.clearLogs(this)
+                        result.success(true)
+                    }
+
+                    "simulateIncoming" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val sourceName = (args?.get("source") as? String ?: "ZALO").uppercase()
+                        val source = if (sourceName == "SMS") MessageChannelSource.SMS else MessageChannelSource.ZALO
+                        val sender = args?.get("sender") as? String ?: "Nguoi la"
+                        val body = args?.get("body") as? String ?: ""
+                        val isGroupSummary = args?.get("isGroupSummary") as? Boolean ?: false
+                        ScamCheckBackgroundClient.processIncoming(
+                            context = applicationContext,
+                            message = IncomingMessage(
+                                source = source,
+                                sender = sender,
+                                body = body,
+                                receivedAtMs = System.currentTimeMillis(),
+                            ),
+                            isGroupSummary = isGroupSummary,
+                            receivedElapsedMs = SystemClock.elapsedRealtime(),
+                        )
+                        result.success(true)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun hasSmsPermissions(): Boolean {
+        val receive = ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+        val read = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+        return receive && read
+    }
+
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isNotificationListenerEnabled(): Boolean {
+        val enabledListeners = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+        val expected = ComponentName(this, ScamNotificationListener::class.java).flattenToString()
+        return enabledListeners.split(":").any { it.equals(expected, ignoreCase = true) }
     }
 
     private fun scanEvidence(bytes: ByteArray, result: MethodChannel.Result) {
