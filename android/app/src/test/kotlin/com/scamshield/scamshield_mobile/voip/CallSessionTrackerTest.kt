@@ -63,4 +63,26 @@ class CallSessionTrackerTest {
         )
         assertEquals(targetFile, picked)
     }
+
+    @Test
+    fun mediaStoreModeAutoDetectsOemCallPathsAndIgnoresMusicOrRingtones() {
+        val music = RecordingCandidate("content://media/1", "song.mp3", 3_000_000L, 50_000L, "Music/Pop/")
+        val ringtone = RecordingCandidate("content://media/2", "ring.ogg", 90_000L, 55_000L, "Ringtones/")
+        val vivoCall = RecordingCandidate(
+            "content://media/3",
+            "0947979716 2026-12-11 13-06-36.m4a",
+            72_096L,
+            45_000L,
+            "Recordings/Record/Call/",
+        )
+        val picked = RecordingFolderScanner.selectMatchingRecording(
+            candidates = listOf(music, ringtone, vivoCall),
+            processedKeys = emptySet(),
+            requireCallPath = true,
+        )
+        assertEquals(vivoCall, picked)
+        assertEquals("0947979716", RecordingFolderScanner.extractPhoneFromFilename(vivoCall.displayName))
+        assertTrue(RecordingFolderScanner.isLikelyCallRecordingPath("Recordings/Call/", "call.m4a"))
+        assertTrue(RecordingFolderScanner.isLikelyCallRecordingPath("MIUI/sound_recorder/call_rec/", "rec.mp3"))
+    }
 }

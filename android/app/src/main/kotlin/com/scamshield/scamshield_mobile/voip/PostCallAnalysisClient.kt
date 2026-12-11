@@ -40,32 +40,30 @@ object PostCallAnalysisClient {
                     Log.i(TAG, "SKIP_AUTO_SYNC disabled")
                     return@execute
                 }
-                if (config.recordingTreeUri.isBlank()) {
-                    val msg = "Chưa chọn thư mục ghi âm cuộc gọi của máy."
-                    PostCallConfigStore.updateLastStatus(appContext, msg)
-                    Log.w(TAG, "NO_RECORDING_FOLDER")
-                    return@execute
-                }
-
                 if (delayBeforeScanMs > 0L) {
                     Thread.sleep(delayBeforeScanMs)
                 }
 
                 val scanStartElapsed = SystemClock.elapsedRealtime()
-                val candidates = RecordingFolderScanner.scanFolder(appContext, config.recordingTreeUri)
+                val (sourceMode, candidates) = RecordingFolderScanner.resolveCandidates(
+                    appContext,
+                    config.recordingTreeUri,
+                )
                 val processed = CallTranscriptStore.loadProcessedKeys(appContext)
                 val match = RecordingFolderScanner.selectMatchingRecording(
                     candidates = candidates,
                     processedKeys = processed,
                     callStartMs = trigger?.callStartMs,
                     callEndMs = trigger?.callEndMs,
+                    callNumber = trigger?.callNumber,
+                    requireCallPath = (sourceMode == "MEDIA_STORE"),
                 )
                 val scanLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
 
                 if (match == null) {
-                    val msg = "Không tìm thấy file ghi âm mới (${candidates.size} file trong thư mục, scan=${scanLatencyMs}ms)."
+                    val msg = "Không tìm thấy file ghi âm mới (nguồn $sourceMode, ${candidates.size} audio, scan=${scanLatencyMs}ms)."
                     PostCallConfigStore.updateLastStatus(appContext, msg)
-                    Log.i(TAG, "NO_NEW_RECORDING candidates=${candidates.size} scan_latency_ms=$scanLatencyMs")
+                    Log.i(TAG, "NO_NEW_RECORDING source=$sourceMode candidates=${candidates.size} scan_latency_ms=$scanLatencyMs")
                     return@execute
                 }
 
@@ -73,11 +71,13 @@ object PostCallAnalysisClient {
                 val prepLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
                 Log.i(
                     TAG,
-                    "UPLOAD_START file=${match.displayName} bytes=${bytes.size} scan_latency_ms=$prepLatencyMs",
+                    "UPLOAD_START source=$sourceMode file=${match.displayName} path=${match.relativePath} bytes=${bytes.size} scan_latency_ms=$prepLatencyMs",
                 )
-                PostCallConfigStore.updateLastStatus(appContext, "Đang chuyển âm thanh sang văn bản & phân tích ${match.displayName}...")
+                PostCallConfigStore.updateLastStatus(appContext, "Đang dịch & phân tích ${match.displayName} (nguồn $sourceMode)...")
 
-                val callNumber = trigger?.callNumber ?: "Unknown"
+                val callNumber = trigger?.callNumber?.takeIf { it.isNotBlank() && it != "Unknown" }
+                    ?: RecordingFolderScanner.extractPhoneFromFilename(match.displayName)
+                    ?: "Unknown"
                 val durationSec = trigger?.durationSec ?: 0L
                 val response = uploadToPipeline(
                     apiBaseUrl = config.apiBaseUrl,

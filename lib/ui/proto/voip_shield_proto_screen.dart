@@ -18,6 +18,7 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
   bool _autoSyncEnabled = true;
   bool _phoneStateGranted = false;
   bool _callLogGranted = false;
+  bool _audioGranted = false;
   bool _notifGranted = false;
   String _recordingTreeUri = '';
   String _lastScanStatus = '';
@@ -55,6 +56,7 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
         _lastScanStatus = (status['lastScanStatus'] as String?) ?? '';
         _phoneStateGranted = status['phoneStatePermissionGranted'] == true;
         _callLogGranted = status['callLogPermissionGranted'] == true;
+        _audioGranted = status['audioPermissionGranted'] == true;
         _notifGranted = status['notificationPermissionGranted'] == true;
         _callHistory = rawHistory
             .whereType<Map<Object?, Object?>>()
@@ -114,7 +116,7 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
   }
 
   String _readableFolderLabel() {
-    if (_recordingTreeUri.isEmpty) return 'Chưa chọn';
+    if (_recordingTreeUri.isEmpty) return 'Tự động (MediaStore)';
     final decoded = Uri.decodeFull(_recordingTreeUri);
     final idx = decoded.lastIndexOf(':');
     return idx >= 0 ? decoded.substring(idx + 1) : decoded;
@@ -178,11 +180,16 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
                           ),
                           Chip(
                             label: Text(
+                              'Audio: ${_audioGranted ? "OK" : "Thiếu"}',
+                            ),
+                          ),
+                          Chip(
+                            label: Text(
                               'Notif: ${_notifGranted ? "OK" : "Thiếu"}',
                             ),
                           ),
                           Chip(
-                            label: Text('Thư mục: ${_readableFolderLabel()}'),
+                            label: Text('Nguồn: ${_readableFolderLabel()}'),
                           ),
                         ],
                       ),
@@ -190,16 +197,16 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
                       Row(
                         children: [
                           Expanded(
-                            child: OutlinedButton(
+                            child: FilledButton.tonal(
                               onPressed: _requestPermissions,
-                              child: const Text('Xin quyền Gọi'),
+                              child: const Text('Xin quyền Gọi + Audio'),
                             ),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: FilledButton.tonal(
+                            child: OutlinedButton(
                               onPressed: _pickFolder,
-                              child: const Text('Chọn thư mục ghi âm'),
+                              child: const Text('Chọn thư mục (dự phòng)'),
                             ),
                           ),
                         ],

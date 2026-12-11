@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
@@ -24,6 +25,7 @@ import com.scamshield.scamshield_mobile.voip.CallHistoryStore
 import com.scamshield.scamshield_mobile.voip.CallTranscriptStore
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
+import com.scamshield.scamshield_mobile.voip.RecordingFolderScanner
 import com.scamshield.scamshield_mobile.voip.ScamAlertOverlay
 import com.scamshield.scamshield_mobile.voip.VoiceStreamClient
 import com.scamshield.scamshield_mobile.watcher.IncomingMessage
@@ -269,6 +271,7 @@ class MainActivity : FlutterActivity() {
                                 "lastScanStatus" to config.lastScanStatus,
                                 "phoneStatePermissionGranted" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED),
                                 "callLogPermissionGranted" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED),
+                                "audioPermissionGranted" to hasAudioPermission(),
                                 "notificationPermissionGranted" to hasNotificationPermission(),
                                 "callHistory" to CallHistoryStore.readAll(this),
                                 "transcripts" to CallTranscriptStore.readAll(this),
@@ -290,7 +293,10 @@ class MainActivity : FlutterActivity() {
                             Manifest.permission.READ_CALL_LOG,
                         )
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            requested.add(Manifest.permission.READ_MEDIA_AUDIO)
                             requested.add(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            requested.add(Manifest.permission.READ_EXTERNAL_STORAGE)
                         }
                         ActivityCompat.requestPermissions(this, requested.toTypedArray(), 4105)
                         result.success(true)
@@ -306,10 +312,22 @@ class MainActivity : FlutterActivity() {
                                         Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                                         Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
                                 )
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    putExtra(
+                                        DocumentsContract.EXTRA_INITIAL_URI,
+                                        RecordingFolderScanner.oemInitialDocumentUri(Build.MANUFACTURER),
+                                    )
+                                }
                             }
                             folderPickerResult = result
                             startActivityForResult(intent, folderPickerRequest)
                         }
+                    }
+
+                    "clearRecordingFolder" -> {
+                        PostCallConfigStore.saveRecordingTreeUri(applicationContext, "")
+                        PostCallConfigStore.updateLastStatus(applicationContext, "Đã chuyển về chế độ tự động tìm qua MediaStore.")
+                        result.success(true)
                     }
 
                     "scanLatestNow" -> {
@@ -362,7 +380,27 @@ class MainActivity : FlutterActivity() {
                     delayBeforeScanMs = 0L,
                 )
             }
+            "auto_scan_test" -> {
+                PostCallConfigStore.saveRecordingTreeUri(applicationContext, "")
+                intent.getStringExtra("api_base_url")?.let { url ->
+                    PostCallConfigStore.save(applicationContext, true, url)
+                }
+                PostCallAnalysisClient.scanAndAnalyzeAsync(
+                    context = applicationContext,
+                    trigger = null,
+                    delayBeforeScanMs = 0L,
+                )
+            }
         }
+    }
+
+    private fun hasAudioPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun hasCallScreeningRole(): Boolean {
