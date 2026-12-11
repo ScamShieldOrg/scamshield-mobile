@@ -2,12 +2,15 @@ package com.scamshield.scamshield_mobile
 
 import android.Manifest
 import android.app.Activity
+import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -16,6 +19,9 @@ import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.scamshield.scamshield_mobile.call.CallScreeningStore
+import com.scamshield.scamshield_mobile.voip.ScamAlertOverlay
+import com.scamshield.scamshield_mobile.voip.VoiceStreamClient
 import com.scamshield.scamshield_mobile.watcher.IncomingMessage
 import com.scamshield.scamshield_mobile.watcher.MessageChannelSource
 import com.scamshield.scamshield_mobile.watcher.ScamCheckBackgroundClient
@@ -186,6 +192,144 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/call_screening")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getStatus" -> {
+                        val config = CallScreeningStore.loadConfig(this)
+                        result.success(
+                            mapOf(
+                                "enabled" to config.enabled,
+                                "blacklist" to config.blacklist,
+                                "callScreeningRoleHeld" to hasCallScreeningRole(),
+                                "notificationPermissionGranted" to hasNotificationPermission(),
+                            ),
+                        )
+                    }
+
+                    "saveConfig" -> {
+                        val args = call.arguments as? Map<*, *>
+                        if (args == null) {
+                            result.error("args", "Missing config payload", null)
+                        } else {
+                            val enabled = args["enabled"] as? Boolean ?: true
+                            val blacklist = (args["blacklist"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
+                            CallScreeningStore.saveConfig(this, enabled, blacklist)
+                            result.success(true)
+                        }
+                    }
+
+                    "requestCallScreeningRole" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val roleManager = getSystemService(RoleManager::class.java)
+                            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
+                                startActivityForResult(roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING), 4103)
+                                result.success(true)
+                            } else {
+                                result.success(false)
+                            }
+                        } else {
+                            result.success(false)
+                        }
+                    }
+
+                    "requestNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4104)
+                        }
+                        result.success(true)
+                    }
+
+                    "getLogs" -> result.success(CallScreeningStore.readLogs(this))
+
+                    "clearLogs" -> {
+                        CallScreeningStore.clearLogs(this)
+                        result.success(true)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/voip_shield")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getStatus" -> {
+                        val base = VoiceStreamClient.status().toMutableMap()
+                        base["overlayPermissionGranted"] = Settings.canDrawOverlays(this)
+                        result.success(base)
+                    }
+
+                    "openOverlaySettings" -> {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName"),
+                        )
+                        startActivity(intent)
+                        result.success(true)
+                    }
+
+                    "startSession" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val wsUrl = args?.get("wsUrl") as? String ?: "ws://10.0.2.2:8090/ws/voice-stream"
+                        VoiceStreamClient.startSession(applicationContext, wsUrl)
+                        result.success(true)
+                    }
+
+                    "sendUtterance" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val text = args?.get("text") as? String ?: ""
+                        val ts = (args?.get("tsSeconds") as? Number)?.toDouble() ?: 2.0
+                        VoiceStreamClient.sendAudioAndTranscript(text, ts)
+                        result.success(true)
+                    }
+
+                    "stopSession" -> {
+                        VoiceStreamClient.stopSession(applicationContext)
+                        result.success(true)
+                    }
+
+                    "dismissOverlay" -> {
+                        ScamAlertOverlay.dismiss(applicationContext)
+                        result.success(true)
+                    }
+
+                    "clearEvents" -> {
+                        VoiceStreamClient.clearEvents()
+                        result.success(true)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+        handleProtoVoipIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleProtoVoipIntent(intent)
+    }
+
+    private fun handleProtoVoipIntent(intent: Intent?) {
+        val action = intent?.getStringExtra("proto_p4_action") ?: return
+        val wsUrl = intent.getStringExtra("ws_url") ?: "ws://10.0.2.2:8090/ws/voice-stream"
+        when (action) {
+            "run_scam_test" -> {
+                VoiceStreamClient.startSession(applicationContext, wsUrl, "adb-p4-scam")
+                Handler(Looper.getMainLooper()).postDelayed({
+                    VoiceStreamClient.sendAudioAndTranscript(
+                        "Tôi gọi từ công an điều tra rửa tiền, yêu cầu chuyển tiền xác minh vào tài khoản tạm giữ và đọc mã OTP ngay.",
+                        2.5,
+                    )
+                }, 1200L)
+            }
+            "stop" -> VoiceStreamClient.stopSession(applicationContext)
+        }
+    }
+
+    private fun hasCallScreeningRole(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val roleManager = getSystemService(RoleManager::class.java) ?: return false
+        return roleManager.isRoleHeld(RoleManager.ROLE_CALL_SCREENING)
     }
 
     private fun hasSmsPermissions(): Boolean {

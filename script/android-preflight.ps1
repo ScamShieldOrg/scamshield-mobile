@@ -29,8 +29,8 @@ $PropsText = Get-Content $PropsPath -Raw
 
 $UsesAgp9 = $SettingsText -match 'com\.android\.application"\)\s+version\s+"9\.'
 if ($UsesAgp9) {
-    if ($PropsText -notmatch '(?m)^android\.builtInKotlin=true\s*$') {
-        $Failures.Add("AGP 9.x requires explicit 'android.builtInKotlin=true' in android/gradle.properties (omitting it lets Flutter migrator re-add false and breaks file_picker Kotlin compilation).")
+    if ($PropsText -notmatch '(?m)^android\.builtInKotlin=true\s*$' -or $PropsText -match '(?m)^android\.builtInKotlin=false\s*$') {
+        $Failures.Add("AGP 9.x requires explicit 'android.builtInKotlin=true' and NO 'android.builtInKotlin=false' in android/gradle.properties.")
     }
     if ($SettingsText -match 'org\.jetbrains\.kotlin\.android' -or $AppGradleText -match 'org\.jetbrains\.kotlin\.android') {
         $Failures.Add("AGP 9.x with builtInKotlin=true must not apply org.jetbrains.kotlin.android in settings.gradle.kts or app/build.gradle.kts.")

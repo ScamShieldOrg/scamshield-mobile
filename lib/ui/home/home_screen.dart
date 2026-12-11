@@ -7,7 +7,9 @@ import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
 import 'home_intro.dart';
+import '../proto/call_screening_proto_screen.dart';
 import '../proto/message_watcher_proto_screen.dart';
+import '../proto/voip_shield_proto_screen.dart';
 import 'scam_check_card.dart';
 import 'scam_warnings.dart';
 
@@ -63,14 +65,38 @@ class HomeScreen extends StatelessWidget {
                 children: [
                   const HomeIntro(),
                   const SizedBox(height: 12),
-                  OutlinedButton.icon(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const MessageWatcherProtoScreen(),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const MessageWatcherProtoScreen(),
+                          ),
+                        ),
+                        icon: const Icon(Icons.sms_outlined),
+                        label: const Text('Proto P1: SMS & Zalo'),
                       ),
-                    ),
-                    icon: const Icon(Icons.bug_report_outlined),
-                    label: const Text('Proto P1: SMS & Zalo Watcher'),
+                      OutlinedButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const CallScreeningProtoScreen(),
+                          ),
+                        ),
+                        icon: const Icon(Icons.phone_locked_outlined),
+                        label: const Text('Proto P2: Call Screen'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const VoipShieldProtoScreen(),
+                          ),
+                        ),
+                        icon: const Icon(Icons.record_voice_over_outlined),
+                        label: const Text('Proto P4: VoIP Alert'),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 24),
                   const ScamCheckCard(),
