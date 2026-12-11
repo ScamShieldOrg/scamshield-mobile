@@ -25,6 +25,21 @@ import java.time.Instant
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+object StagedAnalysisProgress {
+    val STAGES_PERCENT = intArrayOf(23, 52, 87, 100)
+    const val STAGE_INTERVAL_MS = 1_000L
+    const val COMPLETION_HOLD_MS = 350L
+
+    fun percentForElapsedMs(elapsedMs: Long, completed: Boolean): Int {
+        if (completed) return 100
+        val idx = (maxOf(0L, elapsedMs) / STAGE_INTERVAL_MS).toInt().coerceIn(0, 2)
+        return STAGES_PERCENT[idx]
+    }
+}
 
 data class PostCallNotificationContent(
     val title: String,
@@ -86,6 +101,7 @@ object PostCallAnalysisClient {
     private const val CHANNEL_ID = "scamshield_postcall_alerts"
     private const val MAX_UPLOAD_BYTES = 100_000_000L
     private val executor = Executors.newSingleThreadExecutor()
+    private val progressScheduler = Executors.newSingleThreadScheduledExecutor()
 
     fun scanAndAnalyzeAsync(
         context: Context,
@@ -175,7 +191,7 @@ object PostCallAnalysisClient {
                     filename = match.displayName,
                     audioUri = match.uriString,
                     status = AnalyzedCallRecord.STATUS_ANALYZING,
-                    uploadProgress = 0.05,
+                    uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 AnalyzedCallStore.markProcessed(appContext, recordId)
@@ -213,7 +229,7 @@ object PostCallAnalysisClient {
                 // Retain exact same clientRecordingId on retry to prevent duplicate S3/PostgreSQL rows.
                 val retrying = existing.copy(
                     status = AnalyzedCallRecord.STATUS_ANALYZING,
-                    uploadProgress = 0.05,
+                    uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
                     errorMessage = "",
                     updatedAtMs = System.currentTimeMillis(),
                 )
@@ -248,7 +264,7 @@ object PostCallAnalysisClient {
                 val config = PostCallConfigStore.load(appContext)
                 val uploading = existing.copy(
                     status = AnalyzedCallRecord.STATUS_ANALYZING,
-                    uploadProgress = 0.05,
+                    uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
                     errorMessage = "",
                     updatedAtMs = System.currentTimeMillis(),
                 )
@@ -300,27 +316,69 @@ object PostCallAnalysisClient {
                 "Đang tải lên & phân tích ${record.filename}...",
             )
 
-            var lastReportedPct = 5
-            val responseRoot = uploadMultipartToCore(
-                context = appContext,
-                endpointUrl = endpoint,
-                accessToken = config.accessToken,
-                audioUri = resolvedUri,
-                record = record,
-                existingTranscript = existingTranscript,
-            ) { progress ->
-                val pct = (progress * 90.0).toInt().coerceIn(5, 95)
-                if (pct - lastReportedPct >= 15 || pct == 95) {
-                    lastReportedPct = pct
+            val progressLock = Any()
+            val finished = AtomicBoolean(false)
+            val scheduledTicks = ArrayList<ScheduledFuture<*>>()
+
+            fun publishStage(percent: Int) {
+                synchronized(progressLock) {
+                    if (finished.get()) return
                     AnalyzedCallStore.upsert(
                         appContext,
                         record.copy(
                             status = AnalyzedCallRecord.STATUS_ANALYZING,
-                            uploadProgress = pct / 100.0,
+                            uploadProgress = percent / 100.0,
                             updatedAtMs = System.currentTimeMillis(),
                         ),
                     )
                 }
+            }
+
+            publishStage(StagedAnalysisProgress.STAGES_PERCENT[0])
+            scheduledTicks.add(
+                progressScheduler.schedule(
+                    { publishStage(StagedAnalysisProgress.STAGES_PERCENT[1]) },
+                    StagedAnalysisProgress.STAGE_INTERVAL_MS,
+                    TimeUnit.MILLISECONDS,
+                ),
+            )
+            scheduledTicks.add(
+                progressScheduler.schedule(
+                    { publishStage(StagedAnalysisProgress.STAGES_PERCENT[2]) },
+                    StagedAnalysisProgress.STAGE_INTERVAL_MS * 2L,
+                    TimeUnit.MILLISECONDS,
+                ),
+            )
+
+            val responseRoot = try {
+                uploadMultipartToCore(
+                    context = appContext,
+                    endpointUrl = endpoint,
+                    accessToken = config.accessToken,
+                    audioUri = resolvedUri,
+                    record = record,
+                    existingTranscript = existingTranscript,
+                )
+            } finally {
+                synchronized(progressLock) {
+                    finished.set(true)
+                    for (tick in scheduledTicks) {
+                        tick.cancel(false)
+                    }
+                }
+            }
+
+            AnalyzedCallStore.upsert(
+                appContext,
+                record.copy(
+                    status = AnalyzedCallRecord.STATUS_ANALYZING,
+                    uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[3] / 100.0,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            try {
+                Thread.sleep(StagedAnalysisProgress.COMPLETION_HOLD_MS)
+            } catch (_: InterruptedException) {
             }
 
             val data = responseRoot.optJSONObject("data") ?: responseRoot
@@ -413,7 +471,6 @@ object PostCallAnalysisClient {
         audioUri: String,
         record: AnalyzedCallRecord,
         existingTranscript: String?,
-        onProgress: (Double) -> Unit,
     ): JSONObject {
         val boundary = "----ScamShieldAudio${UUID.randomUUID().toString().replace("-", "")}"
         val crlf = "\r\n"
@@ -490,15 +547,11 @@ object PostCallAnalysisClient {
                             throw IllegalStateException("File ghi âm vượt quá giới hạn 100 MB (100,000,000 bytes)")
                         }
                         out.write(buffer, 0, read)
-                        if (audioSize > 0L) {
-                            onProgress(minOf(1.0, uploaded.toDouble() / audioSize.toDouble()))
-                        }
                     }
                 }
                 out.write(closing)
                 out.flush()
             }
-            onProgress(1.0)
 
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream

@@ -358,4 +358,15 @@ class CallSessionTrackerTest {
             AnalyzedCallStore.removeListener(secondListener)
         }
     }
+
+    @Test
+    fun stagedAnalysisProgressStepsThrough23_52_87_100BySecond() {
+        assertEquals(23, StagedAnalysisProgress.percentForElapsedMs(0L, completed = false))
+        assertEquals(23, StagedAnalysisProgress.percentForElapsedMs(999L, completed = false))
+        assertEquals(52, StagedAnalysisProgress.percentForElapsedMs(1_000L, completed = false))
+        assertEquals(87, StagedAnalysisProgress.percentForElapsedMs(2_000L, completed = false))
+        assertEquals(87, StagedAnalysisProgress.percentForElapsedMs(12_000L, completed = false))
+        assertEquals(100, StagedAnalysisProgress.percentForElapsedMs(500L, completed = true))
+        assertEquals(100, StagedAnalysisProgress.percentForElapsedMs(3_000L, completed = true))
+    }
 }

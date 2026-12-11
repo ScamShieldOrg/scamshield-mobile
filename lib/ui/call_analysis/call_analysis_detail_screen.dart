@@ -565,50 +565,76 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
             ),
             const SizedBox(height: 12),
             if (_record.isAnalyzing)
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: progressSurface,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
+              Builder(
+                builder: (context) {
+                  final pct = normalizeAnalysisProgressPercent(
+                    _record.uploadProgress,
+                  );
+                  final progressValue = (pct / 100.0).clamp(0.0, 1.0);
+                  return Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: progressSurface,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: colors.primary,
-                          ),
+                        Row(
+                          children: [
+                            SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: colors.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                formatAnalysisStageMessage(pct),
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '$pct%',
+                              key: const Key('analysis_progress_percent_text'),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: colors.primary,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            _record.uploadProgress > 0.05 &&
-                                    _record.uploadProgress < 0.95
-                                ? 'Đang tải tệp ghi âm lên máy chủ (${(_record.uploadProgress * 100).round()}%)...'
-                                : 'Đang chuyển lời thoại và kiểm tra dấu hiệu lừa đảo...',
-                            style: const TextStyle(fontSize: 13.5, height: 1.35),
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: TweenAnimationBuilder<double>(
+                            tween: Tween<double>(end: progressValue),
+                            duration: const Duration(milliseconds: 300),
+                            curve: Curves.easeOutCubic,
+                            builder: (context, animatedValue, _) =>
+                                LinearProgressIndicator(
+                                  value: animatedValue > 0
+                                      ? animatedValue
+                                      : null,
+                                  minHeight: 6,
+                                ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LinearProgressIndicator(
-                        value: _record.uploadProgress > 0.05 &&
-                                _record.uploadProgress < 0.95
-                            ? _record.uploadProgress
-                            : null,
-                        minHeight: 4,
-                      ),
-                    ),
-                  ],
-                ),
+                  );
+                },
               )
             else if (_record.isFailed)
               Container(

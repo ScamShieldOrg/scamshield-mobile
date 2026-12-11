@@ -286,6 +286,7 @@ void main() {
         number: '0947979716',
         status: CallAnalysisStatus.analyzing,
         verdict: CallVerdict.none,
+        uploadProgress: 0.23,
       );
       final safe = _sampleItem(
         id: '2',
@@ -309,7 +310,7 @@ void main() {
       expect(find.text('Phân tích cuộc gọi lừa đảo'), findsOneWidget);
       expect(find.text('Sửa'), findsNothing);
       expect(find.text('0947 979 716'), findsOneWidget);
-      expect(find.text('Đang phân tích'), findsOneWidget);
+      expect(find.text('Đang phân tích 23%'), findsOneWidget);
       expect(find.text('Đã phân tích · An toàn'), findsOneWidget);
 
       // Live EventChannel push flips badge from Đang phân tích -> Nguy cơ lừa đảo
@@ -488,16 +489,16 @@ void main() {
   });
 
   testWidgets(
-    'CallAnalysisScreen syncs auth token and renders upload progress percentage on list and detail',
+    'CallAnalysisScreen syncs auth token and renders staged 23-52-87-100% progress on list and detail',
     (tester) async {
-      final uploading = _sampleItem(
+      final stage23 = _sampleItem(
         id: '3',
         number: '0988111222',
         status: CallAnalysisStatus.analyzing,
         verdict: CallVerdict.none,
-        uploadProgress: 0.45,
+        uploadProgress: 0.23,
       );
-      final gateway = _FakeCallAnalysisGateway(initialCalls: [uploading]);
+      final gateway = _FakeCallAnalysisGateway(initialCalls: [stage23]);
       addTearDown(gateway.dispose);
 
       await tester.pumpWidget(
@@ -514,16 +515,65 @@ void main() {
 
       expect(gateway.lastAuthToken, 'jwt-abc-123');
       expect(gateway.lastSyncedApiBaseUrl, isNotNull);
-      expect(find.text('Đang tải lên 45%'), findsOneWidget);
+      expect(find.text('Đang phân tích 23%'), findsOneWidget);
 
       await tester.tap(find.text('0988 111 222'));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 350));
       expect(
-        find.text('Đang tải tệp ghi âm lên máy chủ (45%)...'),
+        find.text('Đang tải bản ghi âm lên máy chủ...'),
         findsOneWidget,
       );
+      expect(find.text('23%'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+      gateway.updateCalls([
+        _sampleItem(
+          id: '3',
+          number: '0988111222',
+          status: CallAnalysisStatus.analyzing,
+          verdict: CallVerdict.none,
+          uploadProgress: 0.52,
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.text('Đang chuyển giọng nói thành lời thoại...'),
+        findsOneWidget,
+      );
+      expect(find.text('52%'), findsOneWidget);
+
+      gateway.updateCalls([
+        _sampleItem(
+          id: '3',
+          number: '0988111222',
+          status: CallAnalysisStatus.analyzing,
+          verdict: CallVerdict.none,
+          uploadProgress: 0.87,
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.text('Đang phân tích dấu hiệu lừa đảo bằng AI...'),
+        findsOneWidget,
+      );
+      expect(find.text('87%'), findsOneWidget);
+
+      gateway.updateCalls([
+        _sampleItem(
+          id: '3',
+          number: '0988111222',
+          status: CallAnalysisStatus.analyzing,
+          verdict: CallVerdict.none,
+          uploadProgress: 1.0,
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Hoàn tất phân tích cuộc gọi'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
     },
   );
 

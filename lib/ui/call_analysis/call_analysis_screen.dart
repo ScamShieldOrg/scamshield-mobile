@@ -606,8 +606,8 @@ class _RowStatusBadge extends StatelessWidget {
     var showSpinner = false;
 
     if (item.isAnalyzing) {
-      final pct = (item.uploadProgress * 100).round().clamp(0, 100);
-      label = pct > 5 && pct < 95 ? 'Đang tải lên $pct%' : 'Đang phân tích';
+      final pct = normalizeAnalysisProgressPercent(item.uploadProgress);
+      label = pct > 0 ? 'Đang phân tích $pct%' : 'Đang phân tích';
       bg = isDark ? const Color(0xFF1F3250) : const Color(0xFFEAF3FF);
       fg = isDark ? const Color(0xFF9ACCFF) : AppTheme.blue;
       showSpinner = true;

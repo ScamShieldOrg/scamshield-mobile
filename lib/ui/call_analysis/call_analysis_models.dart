@@ -376,6 +376,26 @@ String formatAudioClock(int milliseconds) {
   return '${minutes.toString().padLeft(2, '0')}:${secs.toString().padLeft(2, '0')}';
 }
 
+int normalizeAnalysisProgressPercent(double uploadProgress) {
+  return (uploadProgress * 100).round().clamp(0, 100);
+}
+
+String formatAnalysisStageMessage(int percent) {
+  if (percent >= 100) {
+    return 'Hoàn tất phân tích cuộc gọi';
+  }
+  if (percent >= 87) {
+    return 'Đang phân tích dấu hiệu lừa đảo bằng AI...';
+  }
+  if (percent >= 52) {
+    return 'Đang chuyển giọng nói thành lời thoại...';
+  }
+  if (percent > 0) {
+    return 'Đang tải bản ghi âm lên máy chủ...';
+  }
+  return 'Đang chuẩn bị phân tích bản ghi âm...';
+}
+
 final _speakerLinePattern = RegExp(
   r'^\s*(?:Người\s+)?([AB])\s*:\s*(.*)$',
   caseSensitive: false,
