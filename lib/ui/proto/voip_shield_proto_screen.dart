@@ -22,6 +22,7 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
   bool _notifGranted = false;
   String _recordingTreeUri = '';
   String _lastScanStatus = '';
+  String? _playingKey;
   bool _loading = true;
   List<Map<String, dynamic>> _callHistory = const [];
   List<Map<String, dynamic>> _transcripts = const [];
@@ -34,8 +35,32 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
 
   @override
   void dispose() {
+    _channel.invokeMethod<void>('stopAudio');
     _apiBaseController.dispose();
     super.dispose();
+  }
+
+  Future<void> _togglePlayback(Map<String, dynamic> transcript) async {
+    final uri = (transcript['audioUri'] as String?) ?? '';
+    final filename = (transcript['filename'] as String?) ?? '';
+    final key = uri.isNotEmpty ? uri : filename;
+    if (_playingKey == key) {
+      await _channel.invokeMethod('stopAudio');
+      if (mounted) setState(() => _playingKey = null);
+      return;
+    }
+    final ok = await _channel.invokeMethod<bool>('playAudio', {
+      'audioUri': uri,
+      'filename': filename,
+    });
+    if (!mounted) return;
+    if (ok == true) {
+      setState(() => _playingKey = key);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không phát được file ghi âm: $filename')),
+      );
+    }
   }
 
   Future<void> _refresh() async {
@@ -54,6 +79,10 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
             (status['apiBaseUrl'] as String?) ?? 'http://10.0.2.2:8090';
         _recordingTreeUri = (status['recordingTreeUri'] as String?) ?? '';
         _lastScanStatus = (status['lastScanStatus'] as String?) ?? '';
+        final activeUri = status['playingUri'] as String?;
+        if (activeUri == null || activeUri.isEmpty) {
+          _playingKey = null;
+        }
         _phoneStateGranted = status['phoneStatePermissionGranted'] == true;
         _callLogGranted = status['callLogPermissionGranted'] == true;
         _audioGranted = status['audioPermissionGranted'] == true;
@@ -350,6 +379,25 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
                   Text('Nhận định: ${t['summary'] ?? ''}'),
                   if ((t['evidence'] as List<Object?>? ?? const []).isNotEmpty)
                     Text('Dấu hiệu: ${(t['evidence'] as List).join(', ')}'),
+                  const SizedBox(height: 8),
+                  Builder(
+                    builder: (_) {
+                      final uri = (t['audioUri'] as String?) ?? '';
+                      final filename = (t['filename'] as String?) ?? '';
+                      final key = uri.isNotEmpty ? uri : filename;
+                      final isPlaying = _playingKey == key && key.isNotEmpty;
+                      return OutlinedButton.icon(
+                        onPressed: () => _togglePlayback(t),
+                        icon: Icon(
+                          isPlaying ? Icons.stop_circle_outlined : Icons.play_arrow,
+                          size: 18,
+                        ),
+                        label: Text(
+                          isPlaying ? 'Dừng phát bản ghi' : 'Nghe bản ghi gốc',
+                        ),
+                      );
+                    },
+                  ),
                 ],
               ),
             ),

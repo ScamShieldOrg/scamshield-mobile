@@ -100,6 +100,7 @@ object PostCallAnalysisClient {
                     timestampMs = System.currentTimeMillis(),
                     callNumber = response.optString("call_number", callNumber),
                     filename = response.optString("filename", match.displayName),
+                    audioUri = match.uriString,
                     durationSec = response.optLong("duration_sec", durationSec),
                     transcript = response.optString("transcript", ""),
                     verdict = response.optString("verdict", "UNKNOWN"),

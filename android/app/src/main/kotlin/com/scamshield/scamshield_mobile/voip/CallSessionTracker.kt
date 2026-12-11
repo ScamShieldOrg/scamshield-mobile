@@ -35,6 +35,7 @@ data class CallTranscriptEntry(
     val timestampMs: Long,
     val callNumber: String,
     val filename: String,
+    val audioUri: String = "",
     val durationSec: Long,
     val transcript: String,
     val verdict: String,
@@ -50,6 +51,7 @@ data class CallTranscriptEntry(
         "timestampMs" to timestampMs,
         "callNumber" to callNumber,
         "filename" to filename,
+        "audioUri" to audioUri,
         "durationSec" to durationSec,
         "transcript" to transcript,
         "verdict" to verdict,
@@ -330,6 +332,7 @@ object CallTranscriptStore {
                 put("timestampMs", entry.timestampMs)
                 put("callNumber", entry.callNumber)
                 put("filename", entry.filename)
+                put("audioUri", entry.audioUri)
                 put("durationSec", entry.durationSec)
                 put("transcript", entry.transcript)
                 put("verdict", entry.verdict)
@@ -373,6 +376,7 @@ object CallTranscriptStore {
                     "timestampMs" to obj.optLong("timestampMs"),
                     "callNumber" to obj.optString("callNumber"),
                     "filename" to obj.optString("filename"),
+                    "audioUri" to obj.optString("audioUri", ""),
                     "durationSec" to obj.optLong("durationSec"),
                     "transcript" to obj.optString("transcript"),
                     "verdict" to obj.optString("verdict"),

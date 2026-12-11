@@ -21,6 +21,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.scamshield.scamshield_mobile.call.CallScreeningStore
+import com.scamshield.scamshield_mobile.voip.AudioPlaybackPlayer
 import com.scamshield.scamshield_mobile.voip.CallHistoryStore
 import com.scamshield.scamshield_mobile.voip.CallTranscriptStore
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
@@ -275,8 +276,22 @@ class MainActivity : FlutterActivity() {
                                 "notificationPermissionGranted" to hasNotificationPermission(),
                                 "callHistory" to CallHistoryStore.readAll(this),
                                 "transcripts" to CallTranscriptStore.readAll(this),
+                                "playingUri" to AudioPlaybackPlayer.playingUri(),
                             ),
                         )
+                    }
+
+                    "playAudio" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val uri = args?.get("audioUri") as? String ?: ""
+                        val filename = args?.get("filename") as? String
+                        val ok = AudioPlaybackPlayer.play(this, uri, filename)
+                        result.success(ok)
+                    }
+
+                    "stopAudio" -> {
+                        AudioPlaybackPlayer.stop()
+                        result.success(true)
                     }
 
                     "saveConfig" -> {
@@ -353,6 +368,11 @@ class MainActivity : FlutterActivity() {
                 }
             }
         handleProtoVoipIntent(intent)
+    }
+
+    override fun onDestroy() {
+        AudioPlaybackPlayer.stop()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
