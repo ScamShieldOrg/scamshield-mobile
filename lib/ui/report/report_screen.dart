@@ -9,16 +9,23 @@ import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
 import 'report_form.dart';
 import 'report_privacy_dialog.dart';
+import 'report_target_validation.dart';
 
 class ReportScreen extends StatefulWidget {
   const ReportScreen({
     super.key,
     required this.accessToken,
+    this.initialTarget,
+    this.initialValue,
+    this.initialDescription,
     this.onSignOut,
     this.onLightModeChanged,
   });
 
   final String accessToken;
+  final ReportTargetType? initialTarget;
+  final String? initialValue;
+  final String? initialDescription;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
 
@@ -78,6 +85,9 @@ class _ReportScreenState extends State<ReportScreen> {
                 const SizedBox(height: 18),
                 ReportForm(
                   key: _formKey,
+                  initialTarget: widget.initialTarget,
+                  initialValue: widget.initialValue,
+                  initialDescription: widget.initialDescription,
                   accessToken:
                       context.watch<AuthState?>()?.session?.accessToken ??
                       widget.accessToken,

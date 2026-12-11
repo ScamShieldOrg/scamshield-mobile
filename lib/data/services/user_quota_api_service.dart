@@ -6,16 +6,19 @@ import 'package:http/http.dart' as http;
 import '../../core/config/api_config.dart';
 import '../models/api_exception.dart';
 import '../models/user_scam_check_quota.dart';
+import 'session_request.dart';
 
 class UserQuotaApiService {
   UserQuotaApiService({
     http.Client? client,
+    this.resolveToken,
     String? baseUrl,
     this.timeout = const Duration(seconds: 15),
   }) : _client = client ?? http.Client(),
        _baseUrl = baseUrl;
 
   final http.Client _client;
+  final SessionTokenResolver? resolveToken;
   final String? _baseUrl;
   final Duration timeout;
 
@@ -27,17 +30,23 @@ class UserQuotaApiService {
 
     final http.Response response;
     try {
-      response = await _client
-          .get(
-            uri,
-            headers: {
-              'Accept': 'application/json',
-              'Authorization': 'Bearer $accessToken',
-            },
-          )
-          .timeout(timeout);
+      response = await sendSessionRequest(
+        resolveToken,
+        accessToken,
+        (token) => _client
+            .get(
+              uri,
+              headers: {
+                'Accept': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+            )
+            .timeout(timeout),
+      );
     } on TimeoutException {
       throw const ApiException('Hết thời gian tải hạn mức tra cứu.');
+    } on ApiException {
+      rethrow;
     } catch (_) {
       throw const ApiException('Không thể kết nối đến máy chủ.');
     }
@@ -72,6 +81,8 @@ class UserQuotaApiService {
       }
       final decoded = jsonDecode(rawBody);
       return decoded is Map<String, dynamic> ? decoded : null;
+    } on ApiException {
+      rethrow;
     } catch (_) {
       return null;
     }

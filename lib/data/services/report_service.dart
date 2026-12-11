@@ -6,11 +6,16 @@ import 'package:http_parser/http_parser.dart';
 
 import '../../core/config/api_config.dart';
 import '../models/api_exception.dart';
+import 'session_request.dart';
 
 typedef ReportOption = ({String code, String name});
 typedef ReportEvidence = ({String name, Uint8List bytes});
 
 class ReportService {
+  ReportService({this.resolveToken});
+
+  final SessionTokenResolver? resolveToken;
+
   Map<String, dynamic> _body(http.Response response) {
     if (response.statusCode == 401) {
       throw const ApiException(
@@ -30,12 +35,16 @@ class ReportService {
   }
 
   Future<List<ReportOption>> categories(String token) async {
-    final response = await http
-        .get(
-          ApiConfig.endpoint('/user/reports/categories'),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 20));
+    final response = await sendSessionRequest(
+      resolveToken,
+      token,
+      (token) => http
+          .get(
+            ApiConfig.endpoint('/user/reports/categories'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
     return _options(_body(response)['data']);
   }
 
@@ -62,31 +71,35 @@ class ReportService {
     List<ReportEvidence> evidence, {
     Map<int, ReportEvidence> originalImages = const {},
   }) async {
-    final request =
-        http.MultipartRequest('POST', ApiConfig.endpoint('/reports'))
-          ..headers['Authorization'] = 'Bearer $token'
-          ..files.add(
-            http.MultipartFile.fromString(
-              'request',
-              jsonEncode({
-                ...payload,
-                if (originalImages.isNotEmpty)
-                  'originalImageIndexes': originalImages.keys.toList(),
-              }),
-              contentType: MediaType('application', 'json'),
-            ),
-          );
-    request.files.addAll([
-      for (final file in evidence) _attachment('files', file),
-      for (final original in originalImages.values)
-        _attachment('originalImages', original),
-    ]);
     final client = http.Client();
-    try {
-      final response = await client
+    Future<http.Response> send(String token) async {
+      final request =
+          http.MultipartRequest('POST', ApiConfig.endpoint('/reports'))
+            ..headers['Authorization'] = 'Bearer $token'
+            ..files.add(
+              http.MultipartFile.fromString(
+                'request',
+                jsonEncode({
+                  ...payload,
+                  if (originalImages.isNotEmpty)
+                    'originalImageIndexes': originalImages.keys.toList(),
+                }),
+                contentType: MediaType('application', 'json'),
+              ),
+            );
+      request.files.addAll([
+        for (final file in evidence) _attachment('files', file),
+        for (final original in originalImages.values)
+          _attachment('originalImages', original),
+      ]);
+      return client
           .send(request)
           .then(http.Response.fromStream)
           .timeout(const Duration(minutes: 2));
+    }
+
+    try {
+      final response = await sendSessionRequest(resolveToken, token, send);
       final body = _body(response);
       final data = body['data'];
       if ((body['isSuccess'] ?? body['success']) != true ||
