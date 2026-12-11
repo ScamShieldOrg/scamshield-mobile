@@ -16,15 +16,18 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.Executors
 
 object PostCallAnalysisClient {
     private const val TAG = "ScamShieldPostCall"
     private const val CHANNEL_ID = "scamshield_postcall_alerts"
-    private const val MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+    private const val MAX_UPLOAD_BYTES = 100_000_000L
     private val executor = Executors.newSingleThreadExecutor()
 
     fun scanAndAnalyzeAsync(
@@ -85,8 +88,10 @@ object PostCallAnalysisClient {
                 val direction = trigger?.direction ?: AnalyzedCallRecord.DIRECTION_INCOMING
                 val recordId = match.dedupKey()
 
+                // Fresh stable clientRecordingId per call; retained across retries for backend idempotency.
                 val analyzingRecord = AnalyzedCallRecord(
                     id = recordId,
+                    clientRecordingId = UUID.randomUUID().toString(),
                     callNumber = callNumber,
                     direction = direction,
                     answeredAtMs = answeredAtMs,
@@ -95,6 +100,7 @@ object PostCallAnalysisClient {
                     filename = match.displayName,
                     audioUri = match.uriString,
                     status = AnalyzedCallRecord.STATUS_ANALYZING,
+                    uploadProgress = 0.05,
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 AnalyzedCallStore.markProcessed(appContext, recordId)
@@ -107,6 +113,7 @@ object PostCallAnalysisClient {
                     sourceMode = sourceMode,
                     scanStartElapsed = scanStartElapsed,
                     relativePath = match.relativePath,
+                    existingTranscript = null,
                 )
             } catch (error: Exception) {
                 val msg = "Lỗi quét ghi âm: ${error.message}"
@@ -128,8 +135,10 @@ object PostCallAnalysisClient {
             try {
                 val existing = AnalyzedCallStore.findById(appContext, recordId) ?: return@execute
                 val config = PostCallConfigStore.load(appContext)
+                // Retain exact same clientRecordingId on retry to prevent duplicate S3/PostgreSQL rows.
                 val retrying = existing.copy(
                     status = AnalyzedCallRecord.STATUS_ANALYZING,
+                    uploadProgress = 0.05,
                     errorMessage = "",
                     updatedAtMs = System.currentTimeMillis(),
                 )
@@ -141,9 +150,45 @@ object PostCallAnalysisClient {
                     sourceMode = "RETRY",
                     scanStartElapsed = SystemClock.elapsedRealtime(),
                     relativePath = "",
+                    existingTranscript = null,
                 )
             } catch (error: Exception) {
                 Log.e(TAG, "RETRY_ERROR: ${error.message}", error)
+            } finally {
+                onComplete?.invoke()
+            }
+        }
+    }
+
+    fun uploadWithTranscriptAsync(
+        context: Context,
+        recordId: String,
+        transcript: String,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        val appContext = context.applicationContext
+        executor.execute {
+            try {
+                val existing = AnalyzedCallStore.findById(appContext, recordId) ?: return@execute
+                val config = PostCallConfigStore.load(appContext)
+                val uploading = existing.copy(
+                    status = AnalyzedCallRecord.STATUS_ANALYZING,
+                    uploadProgress = 0.05,
+                    errorMessage = "",
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                AnalyzedCallStore.upsert(appContext, uploading)
+                analyzeExistingRecord(
+                    appContext = appContext,
+                    config = config,
+                    record = uploading,
+                    sourceMode = "UPLOAD_WITH_TRANSCRIPT",
+                    scanStartElapsed = SystemClock.elapsedRealtime(),
+                    relativePath = "",
+                    existingTranscript = transcript,
+                )
+            } catch (error: Exception) {
+                Log.e(TAG, "UPLOAD_TRANSCRIPT_ERROR: ${error.message}", error)
             } finally {
                 onComplete?.invoke()
             }
@@ -157,79 +202,281 @@ object PostCallAnalysisClient {
         sourceMode: String,
         scanStartElapsed: Long,
         relativePath: String,
+        existingTranscript: String?,
     ) {
         try {
+            if (config.accessToken.isBlank()) {
+                throw IllegalStateException("Cần đăng nhập tài khoản ScamShield để tải lên và phân tích cuộc gọi.")
+            }
             val resolvedUri = resolveReadableUri(appContext, record.audioUri, record.filename)
                 ?: throw IllegalStateException("Không tìm thấy file ghi âm gốc trên máy.")
-            val bytes = readRecordingBytes(appContext, resolvedUri)
+            val endpoint = if (existingTranscript != null) {
+                PostCallConfigStore.resolveAudioEndpoint(config.apiBaseUrl, "/api/audio/recordings")
+            } else {
+                PostCallConfigStore.resolveAudioEndpoint(config.apiBaseUrl, "/api/audio/recordings/analyze")
+            }
             val prepLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
-            val normalizedBaseUrl = PostCallConfigStore.normalizeBaseUrl(config.apiBaseUrl)
             Log.i(
                 TAG,
-                "UPLOAD_START source=$sourceMode url=$normalizedBaseUrl file=${record.filename} path=$relativePath bytes=${bytes.size} scan_latency_ms=$prepLatencyMs",
+                "UPLOAD_START source=$sourceMode endpoint=$endpoint clientRecordingId=${record.clientRecordingId} file=${record.filename} path=$relativePath scan_latency_ms=$prepLatencyMs",
             )
             PostCallConfigStore.updateLastStatus(
                 appContext,
-                "Đang phân tích ${record.filename} ($sourceMode)...",
+                "Đang tải lên & phân tích ${record.filename}...",
             )
 
-            val response = uploadToPipeline(
-                apiBaseUrl = normalizedBaseUrl,
-                audioBytes = bytes,
-                filename = record.filename,
-                callNumber = record.callNumber,
-                durationSec = record.durationSec,
-            )
-
-            val evidenceArray = response.optJSONArray("evidence")
-            val evidence = ArrayList<String>()
-            if (evidenceArray != null) {
-                for (i in 0 until evidenceArray.length()) {
-                    val item = evidenceArray.optString(i, "").trim()
-                    if (item.isNotEmpty()) evidence.add(item)
+            var lastReportedPct = 5
+            val responseRoot = uploadMultipartToCore(
+                context = appContext,
+                endpointUrl = endpoint,
+                accessToken = config.accessToken,
+                audioUri = resolvedUri,
+                record = record,
+                existingTranscript = existingTranscript,
+            ) { progress ->
+                val pct = (progress * 90.0).toInt().coerceIn(5, 95)
+                if (pct - lastReportedPct >= 15 || pct == 95) {
+                    lastReportedPct = pct
+                    AnalyzedCallStore.upsert(
+                        appContext,
+                        record.copy(
+                            status = AnalyzedCallRecord.STATUS_ANALYZING,
+                            uploadProgress = pct / 100.0,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
                 }
             }
 
-            val completed = record.copy(
-                callNumber = response.optString("call_number", record.callNumber).ifBlank { record.callNumber },
-                filename = response.optString("filename", record.filename).ifBlank { record.filename },
-                audioUri = resolvedUri,
-                durationSec = response.optLong("duration_sec", record.durationSec).takeIf { it > 0L } ?: record.durationSec,
-                status = AnalyzedCallRecord.STATUS_COMPLETED,
-                verdict = response.optString("verdict", "UNKNOWN"),
-                riskScore = response.optDouble("risk_score", 0.0),
-                tierExecuted = response.optInt("tier_executed", 1),
-                scamType = response.optString("scam_type", ""),
-                summary = response.optString("summary", ""),
-                transcript = response.optString("transcript", ""),
-                evidence = evidence,
-                sttLatencyMs = response.optDouble("stt_latency_ms", 0.0),
-                aiLatencyMs = response.optDouble("ai_latency_ms", 0.0),
-                errorMessage = "",
-                updatedAtMs = System.currentTimeMillis(),
-            )
+            val data = responseRoot.optJSONObject("data") ?: responseRoot
+            val completed = applyCoreResponse(record, data, resolvedUri, existingTranscript)
             AnalyzedCallStore.upsert(appContext, completed)
 
-            val statusMsg = "Đã phân tích ${completed.filename}: ${completed.verdict} (Tier ${completed.tierExecuted}, STT ${completed.sttLatencyMs.toInt()}ms, AI ${completed.aiLatencyMs.toInt()}ms)"
+            val statusMsg = "Đã lưu & phân tích ${completed.filename}: ${completed.verdict} (recordingId=${completed.serverRecordingId})"
             PostCallConfigStore.updateLastStatus(appContext, statusMsg)
             Log.i(
                 TAG,
-                "ANALYZED file=${completed.filename} verdict=${completed.verdict} tier=${completed.tierExecuted} stt_ms=${completed.sttLatencyMs} ai_ms=${completed.aiLatencyMs} scan_latency_ms=$prepLatencyMs",
+                "ANALYZED recordingId=${completed.serverRecordingId} verdict=${completed.verdict} tier=${completed.tierExecuted} stt_ms=${completed.sttLatencyMs} ai_ms=${completed.aiLatencyMs}",
             )
 
             if (completed.verdict.equals("SCAM_RISK", ignoreCase = true)) {
                 showPostCallAlertNotification(appContext, completed)
             }
         } catch (error: Exception) {
-            val message = error.message?.take(220) ?: "Không thể kết nối máy chủ phân tích."
+            val message = error.message?.take(220) ?: "Không thể kết nối máy chủ ScamShield."
             val failed = record.copy(
                 status = AnalyzedCallRecord.STATUS_FAILED,
+                uploadProgress = 0.0,
                 errorMessage = message,
                 updatedAtMs = System.currentTimeMillis(),
             )
             AnalyzedCallStore.upsert(appContext, failed)
             PostCallConfigStore.updateLastStatus(appContext, "Lỗi phân tích ${record.filename}: $message")
             Log.e(TAG, "ERROR: $message", error)
+        }
+    }
+
+    internal fun applyCoreResponse(
+        record: AnalyzedCallRecord,
+        data: JSONObject,
+        resolvedUri: String,
+        existingTranscript: String?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): AnalyzedCallRecord {
+        val evidenceArray = if (data.isNull("evidence")) null else data.optJSONArray("evidence")
+        val evidence = ArrayList<String>()
+        if (evidenceArray != null) {
+            for (i in 0 until evidenceArray.length()) {
+                if (evidenceArray.isNull(i)) continue
+                val item = evidenceArray.optString(i, "").trim()
+                if (item.isNotEmpty()) evidence.add(item)
+            }
+        }
+        return record.copy(
+            serverRecordingId = data.optNonNullString("recordingId", record.serverRecordingId),
+            callNumber = data.optNonNullString("callerNumber", record.callNumber).ifBlank { record.callNumber },
+            filename = data.optNonNullString("originalFilename", record.filename).ifBlank { record.filename },
+            audioUri = resolvedUri,
+            durationSec = data.optNonNullLong("durationSeconds", record.durationSec)
+                .takeIf { it > 0L } ?: record.durationSec,
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            uploadProgress = 1.0,
+            verdict = data.optNonNullString("verdict", record.verdict).ifBlank { "UNKNOWN" },
+            riskScore = data.optNonNullDouble("riskScore", record.riskScore),
+            tierExecuted = data.optNonNullInt("tierExecuted", record.tierExecuted),
+            scamType = data.optNonNullString("scamType", record.scamType),
+            summary = data.optNonNullString("summary", record.summary),
+            transcript = data.optNonNullString("transcript", existingTranscript ?: record.transcript),
+            evidence = evidence,
+            sttLatencyMs = data.optNonNullDouble("sttLatencyMs", 0.0),
+            aiLatencyMs = data.optNonNullDouble("aiLatencyMs", 0.0),
+            errorMessage = "",
+            updatedAtMs = nowMs,
+        )
+    }
+
+    private fun JSONObject.optNonNullString(key: String, fallback: String = ""): String {
+        return if (!has(key) || isNull(key)) fallback else optString(key, fallback)
+    }
+
+    private fun JSONObject.optNonNullDouble(key: String, fallback: Double = 0.0): Double {
+        return if (!has(key) || isNull(key)) fallback else optDouble(key, fallback)
+    }
+
+    private fun JSONObject.optNonNullInt(key: String, fallback: Int = 0): Int {
+        return if (!has(key) || isNull(key)) fallback else optInt(key, fallback)
+    }
+
+    private fun JSONObject.optNonNullLong(key: String, fallback: Long = 0L): Long {
+        return if (!has(key) || isNull(key)) fallback else optLong(key, fallback)
+    }
+
+    private fun uploadMultipartToCore(
+        context: Context,
+        endpointUrl: String,
+        accessToken: String,
+        audioUri: String,
+        record: AnalyzedCallRecord,
+        existingTranscript: String?,
+        onProgress: (Double) -> Unit,
+    ): JSONObject {
+        val boundary = "----ScamShieldAudio${UUID.randomUUID().toString().replace("-", "")}"
+        val crlf = "\r\n"
+
+        val metadataJson = JSONObject().apply {
+            put("clientRecordingId", record.clientRecordingId)
+            if (record.callNumber.isNotBlank() && !record.callNumber.equals("Unknown", ignoreCase = true)) {
+                put("callerNumber", record.callNumber)
+            }
+            if (record.direction.isNotBlank()) {
+                put("callDirection", record.direction)
+            }
+            if (record.answeredAtMs > 0L) {
+                put("callStartedAt", Instant.ofEpochMilli(record.answeredAtMs).toString())
+            }
+        }.toString()
+
+        val safeFilename = record.filename.replace("\"", "_").ifBlank { "recording.m4a" }
+        val mimeType = guessAudioMime(safeFilename)
+
+        val preamble = ByteArrayOutputStream().apply {
+            write("--$boundary$crlf".toByteArray(Charsets.UTF_8))
+            write("Content-Disposition: form-data; name=\"metadata\"$crlf".toByteArray(Charsets.UTF_8))
+            write("Content-Type: application/json; charset=UTF-8$crlf$crlf".toByteArray(Charsets.UTF_8))
+            write(metadataJson.toByteArray(Charsets.UTF_8))
+            write(crlf.toByteArray(Charsets.UTF_8))
+
+            if (existingTranscript != null) {
+                write("--$boundary$crlf".toByteArray(Charsets.UTF_8))
+                write("Content-Disposition: form-data; name=\"transcript\"$crlf".toByteArray(Charsets.UTF_8))
+                write("Content-Type: text/plain; charset=UTF-8$crlf$crlf".toByteArray(Charsets.UTF_8))
+                write(existingTranscript.toByteArray(Charsets.UTF_8))
+                write(crlf.toByteArray(Charsets.UTF_8))
+            }
+
+            write("--$boundary$crlf".toByteArray(Charsets.UTF_8))
+            write("Content-Disposition: form-data; name=\"audio\"; filename=\"$safeFilename\"$crlf".toByteArray(Charsets.UTF_8))
+            write("Content-Type: $mimeType$crlf$crlf".toByteArray(Charsets.UTF_8))
+        }.toByteArray()
+        val closing = "$crlf--$boundary--$crlf".toByteArray(Charsets.UTF_8)
+
+        val audioSize = queryAudioSize(context, audioUri)
+        if (audioSize > MAX_UPLOAD_BYTES) {
+            throw IllegalStateException("File ghi âm vượt quá giới hạn 100 MB (100,000,000 bytes)")
+        }
+
+        val connection = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 120_000
+            doOutput = true
+            if (audioSize > 0L) {
+                setFixedLengthStreamingMode(preamble.size.toLong() + audioSize + closing.size.toLong())
+            } else {
+                setChunkedStreamingMode(64 * 1024)
+            }
+            setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Authorization", "Bearer $accessToken")
+            setRequestProperty("ngrok-skip-browser-warning", "true")
+        }
+
+        try {
+            connection.outputStream.use { out ->
+                out.write(preamble)
+                openRecordingStream(context, audioUri).use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    var uploaded = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        uploaded += read
+                        if (uploaded > MAX_UPLOAD_BYTES) {
+                            throw IllegalStateException("File ghi âm vượt quá giới hạn 100 MB (100,000,000 bytes)")
+                        }
+                        out.write(buffer, 0, read)
+                        if (audioSize > 0L) {
+                            onProgress(minOf(1.0, uploaded.toDouble() / audioSize.toDouble()))
+                        }
+                    }
+                }
+                out.write(closing)
+                out.flush()
+            }
+            onProgress(1.0)
+
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
+            } ?: ""
+
+            if (code == 401) {
+                throw IllegalStateException("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
+            }
+            if (code !in 200..299) {
+                val serverMessage = try {
+                    JSONObject(body).optString("message", "")
+                } catch (_: Exception) {
+                    ""
+                }
+                val detail = serverMessage.ifBlank { body.take(180) }
+                throw IllegalStateException("HTTP $code: $detail")
+            }
+            return JSONObject(body)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun openRecordingStream(context: Context, uriString: String): InputStream {
+        val uri = Uri.parse(uriString)
+        return if (uri.scheme == "file") {
+            File(uri.path ?: "").inputStream()
+        } else {
+            context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Không mở được file ghi âm")
+        }
+    }
+
+    private fun queryAudioSize(context: Context, uriString: String): Long {
+        val uri = Uri.parse(uriString)
+        if (uri.scheme == "file") {
+            return File(uri.path ?: "").length()
+        }
+        return try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        } catch (_: Exception) {
+            -1L
+        }
+    }
+
+    private fun guessAudioMime(filename: String): String {
+        val lower = filename.lowercase()
+        return when {
+            lower.endsWith(".mp3") -> "audio/mpeg"
+            lower.endsWith(".wav") -> "audio/wav"
+            else -> "audio/mp4"
         }
     }
 
@@ -260,67 +507,6 @@ object PostCallAnalysisClient {
                 retriever.release()
             } catch (_: Exception) {
             }
-        }
-    }
-
-    private fun readRecordingBytes(context: Context, uriString: String): ByteArray {
-        val uri = Uri.parse(uriString)
-        val inputStream = if (uri.scheme == "file") {
-            File(uri.path ?: "").inputStream()
-        } else {
-            context.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("Không mở được file ghi âm")
-        }
-        return inputStream.use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(16 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                if (output.size() + read > MAX_UPLOAD_BYTES) {
-                    throw IllegalStateException("File ghi âm vượt quá 15 MB")
-                }
-                output.write(buffer, 0, read)
-            }
-            output.toByteArray()
-        }
-    }
-
-    private fun uploadToPipeline(
-        apiBaseUrl: String,
-        audioBytes: ByteArray,
-        filename: String,
-        callNumber: String,
-        durationSec: Long,
-    ): JSONObject {
-        val url = "${apiBaseUrl.trimEnd('/')}/api/voice/analyze-recording"
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 10_000
-            readTimeout = 90_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/octet-stream")
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("ngrok-skip-browser-warning", "true")
-            setRequestProperty("X-Filename", filename)
-            setRequestProperty("X-Call-Number", callNumber)
-            setRequestProperty("X-Duration-Sec", durationSec.toString())
-        }
-        try {
-            connection.outputStream.use { out ->
-                out.write(audioBytes)
-            }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.let {
-                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
-            } ?: ""
-            if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code: $body")
-            }
-            return JSONObject(body)
-        } finally {
-            connection.disconnect()
         }
     }
 

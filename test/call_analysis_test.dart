@@ -22,6 +22,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   AudioPlaybackState _playback = const AudioPlaybackState();
   String? lastRetriedId;
   String? lastDeletedId;
+  String? lastAuthToken;
 
   void updateCalls(List<AnalyzedCallItem> next) {
     _calls
@@ -58,6 +59,17 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   Future<void> saveConfig({
     required bool autoSyncEnabled,
     required String apiBaseUrl,
+  }) async {}
+
+  @override
+  Future<void> setAuthToken(String? token) async {
+    lastAuthToken = token;
+  }
+
+  @override
+  Future<void> uploadWithTranscript({
+    required String id,
+    required String transcript,
   }) async {}
 
   @override
@@ -195,6 +207,7 @@ AnalyzedCallItem _sampleItem({
   required String number,
   CallAnalysisStatus status = CallAnalysisStatus.completed,
   CallVerdict verdict = CallVerdict.scamRisk,
+  double uploadProgress = 1.0,
   String transcript = '',
   List<String> evidence = const [],
   String errorMessage = '',
@@ -211,6 +224,7 @@ AnalyzedCallItem _sampleItem({
     filename: '$number.m4a',
     audioUri: 'content://media/external/audio/media/$id',
     status: status,
+    uploadProgress: uploadProgress,
     verdict: verdict,
     riskScore: verdict == CallVerdict.scamRisk ? 96.0 : 12.0,
     tierExecuted: 2,
@@ -409,4 +423,43 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'CallAnalysisScreen syncs auth token and renders upload progress percentage on list and detail',
+    (tester) async {
+      final uploading = _sampleItem(
+        id: '3',
+        number: '0988111222',
+        status: CallAnalysisStatus.analyzing,
+        verdict: CallVerdict.none,
+        uploadProgress: 0.45,
+      );
+      final gateway = _FakeCallAnalysisGateway(initialCalls: [uploading]);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(
+            gateway: gateway,
+            accessToken: 'jwt-abc-123',
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(gateway.lastAuthToken, 'jwt-abc-123');
+      expect(find.text('Đang tải lên 45%'), findsOneWidget);
+
+      await tester.tap(find.text('0988 111 222'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text('Đang tải tệp ghi âm lên máy chủ (45%)...'),
+        findsOneWidget,
+      );
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    },
+  );
 }

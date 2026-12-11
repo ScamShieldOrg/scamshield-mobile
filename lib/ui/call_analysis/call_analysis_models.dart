@@ -20,6 +20,8 @@ class DialogueTurn {
 class AnalyzedCallItem {
   const AnalyzedCallItem({
     required this.id,
+    this.clientRecordingId = '',
+    this.serverRecordingId = '',
     required this.callNumber,
     required this.direction,
     required this.answeredAtMs,
@@ -28,6 +30,7 @@ class AnalyzedCallItem {
     required this.filename,
     required this.audioUri,
     required this.status,
+    this.uploadProgress = 1.0,
     required this.verdict,
     required this.riskScore,
     required this.tierExecuted,
@@ -42,6 +45,8 @@ class AnalyzedCallItem {
   });
 
   final String id;
+  final String clientRecordingId;
+  final String serverRecordingId;
   final String callNumber;
   final CallDirection direction;
   final int answeredAtMs;
@@ -50,6 +55,7 @@ class AnalyzedCallItem {
   final String filename;
   final String audioUri;
   final CallAnalysisStatus status;
+  final double uploadProgress;
   final CallVerdict verdict;
   final double riskScore;
   final int tierExecuted;
@@ -89,6 +95,8 @@ class AnalyzedCallItem {
 
     return AnalyzedCallItem(
       id: (map['id'] as String?) ?? '',
+      clientRecordingId: (map['clientRecordingId'] as String?) ?? '',
+      serverRecordingId: (map['serverRecordingId'] as String?) ?? '',
       callNumber: ((map['callNumber'] as String?) ?? '').trim().isEmpty
           ? 'Unknown'
           : (map['callNumber'] as String).trim(),
@@ -99,6 +107,7 @@ class AnalyzedCallItem {
       filename: (map['filename'] as String?) ?? '',
       audioUri: (map['audioUri'] as String?) ?? '',
       status: status,
+      uploadProgress: (map['uploadProgress'] as num?)?.toDouble() ?? 1.0,
       verdict: verdict,
       riskScore: (map['riskScore'] as num?)?.toDouble() ?? 0.0,
       tierExecuted: (map['tierExecuted'] as num?)?.toInt() ?? 0,
@@ -271,7 +280,7 @@ class CallAnalysisSnapshot {
 
     return CallAnalysisSnapshot(
       autoSyncEnabled: map['autoSyncEnabled'] != false,
-      apiBaseUrl: (map['apiBaseUrl'] as String?) ?? 'http://127.0.0.1:8090',
+      apiBaseUrl: (map['apiBaseUrl'] as String?) ?? 'http://127.0.0.1:8080',
       recordingTreeUri: (map['recordingTreeUri'] as String?) ?? '',
       lastScanStatus: (map['lastScanStatus'] as String?) ?? '',
       phoneStateGranted: map['phoneStatePermissionGranted'] == true,

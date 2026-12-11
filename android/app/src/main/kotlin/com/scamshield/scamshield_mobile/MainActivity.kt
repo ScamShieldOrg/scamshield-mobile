@@ -340,6 +340,23 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    "setAuthToken" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val token = args?.get("token") as? String
+                        PostCallConfigStore.saveAuthToken(applicationContext, token)
+                        result.success(true)
+                    }
+
+                    "uploadWithTranscript" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val id = args?.get("id") as? String ?: ""
+                        val transcript = args?.get("transcript") as? String ?: ""
+                        if (id.isNotBlank() && transcript.isNotBlank()) {
+                            PostCallAnalysisClient.uploadWithTranscriptAsync(applicationContext, id, transcript)
+                        }
+                        result.success(true)
+                    }
+
                     "requestPostCallPermissions" -> {
                         val requested = mutableListOf(
                             Manifest.permission.READ_PHONE_STATE,

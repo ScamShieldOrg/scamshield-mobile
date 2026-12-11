@@ -41,6 +41,9 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.accessToken != null && widget.accessToken!.isNotEmpty) {
+      widget.gateway.setAuthToken(widget.accessToken);
+    }
     _refresh();
     _eventSub = widget.gateway.events.listen((event) {
       if (event != 'playback_changed') {
@@ -584,7 +587,8 @@ class _RowStatusBadge extends StatelessWidget {
     var showSpinner = false;
 
     if (item.isAnalyzing) {
-      label = 'Đang phân tích';
+      final pct = (item.uploadProgress * 100).round().clamp(0, 100);
+      label = pct > 5 && pct < 95 ? 'Đang tải lên $pct%' : 'Đang phân tích';
       bg = isDark ? const Color(0xFF1F3250) : const Color(0xFFEAF3FF);
       fg = isDark ? const Color(0xFF9ACCFF) : AppTheme.blue;
       showSpinner = true;
@@ -829,7 +833,7 @@ class _CallAnalysisSettingsSheetState
                   child: TextField(
                     controller: _urlController,
                     decoration: const InputDecoration(
-                      labelText: 'URL máy chủ STT/AI',
+                      labelText: 'URL Core Backend (ScamShield)',
                       isDense: true,
                       border: OutlineInputBorder(),
                     ),

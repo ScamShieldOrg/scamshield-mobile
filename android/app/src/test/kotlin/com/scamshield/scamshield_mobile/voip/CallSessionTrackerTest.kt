@@ -134,4 +134,68 @@ class CallSessionTrackerTest {
         val list4 = AnalyzedCallStore.deleteRecordFromList(list3, "rec-1")
         assertTrue(list4.isEmpty())
     }
+
+    @Test
+    fun resolvesCoreAudioEndpointsWithoutDoublingApiPrefix() {
+        assertEquals(
+            "http://10.0.2.2:8080/api/audio/recordings/analyze",
+            PostCallConfigStore.resolveAudioEndpoint("http://10.0.2.2:8080/api", "/api/audio/recordings/analyze"),
+        )
+        assertEquals(
+            "https://demo.ngrok-free.dev/api/audio/recordings",
+            PostCallConfigStore.resolveAudioEndpoint("demo.ngrok-free.dev/", "/api/audio/recordings"),
+        )
+        assertEquals(
+            "http://127.0.0.1:8080/api/audio/recordings/analyze",
+            PostCallConfigStore.resolveAudioEndpoint("127.0.0.1:8080", "/api/audio/recordings/analyze"),
+        )
+    }
+
+    @Test
+    fun retryPreservesClientRecordingIdAndParsesNullableCoreResponseFieldsSafely() {
+        val base = AnalyzedCallRecord(
+            id = "rec-2",
+            clientRecordingId = "client-uuid-stable-1",
+            callNumber = "Unknown",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 112_000L,
+            durationSec = 12L,
+            filename = "hidden.m4a",
+            audioUri = "content://media/2",
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+        )
+        val retried = base.copy(status = AnalyzedCallRecord.STATUS_ANALYZING, errorMessage = "")
+        assertEquals("client-uuid-stable-1", retried.clientRecordingId)
+
+        // Storage-only response (POST /api/audio/recordings) has null AI fields and null callerNumber
+        val storageData = org.json.JSONObject()
+            .put("recordingId", "srv-uuid-99")
+            .put("callerNumber", org.json.JSONObject.NULL)
+            .put("originalFilename", "hidden.m4a")
+            .put("durationSeconds", 12)
+            .put("transcript", "A: Xin chào\nB: Chào bạn")
+            .put("verdict", org.json.JSONObject.NULL)
+            .put("scamType", org.json.JSONObject.NULL)
+            .put("summary", org.json.JSONObject.NULL)
+            .put("riskScore", org.json.JSONObject.NULL)
+            .put("tierExecuted", org.json.JSONObject.NULL)
+            .put("evidence", org.json.JSONObject.NULL)
+
+        val applied = PostCallAnalysisClient.applyCoreResponse(
+            record = retried,
+            data = storageData,
+            resolvedUri = "content://media/2",
+            existingTranscript = "A: Xin chào\nB: Chào bạn",
+            nowMs = 120_000L,
+        )
+        assertEquals("srv-uuid-99", applied.serverRecordingId)
+        assertEquals("Unknown", applied.callNumber)
+        assertEquals("UNKNOWN", applied.verdict)
+        assertEquals("", applied.scamType)
+        assertEquals("", applied.summary)
+        assertEquals(0.0, applied.riskScore, 0.001)
+        assertEquals("A: Xin chào\nB: Chào bạn", applied.transcript)
+        assertTrue(applied.evidence.isEmpty())
+    }
 }

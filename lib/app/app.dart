@@ -7,6 +7,7 @@ import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
 import 'package:scamshield_mobile/data/repositories/dispute_repository.dart';
 import 'package:scamshield_mobile/data/repositories/my_reports_repository.dart';
 import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
 
 class ScamShieldApp extends StatelessWidget {
@@ -56,7 +57,9 @@ class ScamShieldApp extends StatelessWidget {
           update: (_, authState, quotaState) {
             final state =
                 quotaState ?? UserQuotaState(quotaRepository: quotaRepository);
-            state.syncAccessToken(authState.session?.accessToken);
+            final token = authState.session?.accessToken;
+            state.syncAccessToken(token);
+            const MethodChannelCallAnalysisGateway().setAuthToken(token);
             return state;
           },
         ),

@@ -3,6 +3,7 @@ package com.scamshield.scamshield_mobile.voip
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 data class CallHistoryEntry(
     val timestampMs: Long,
@@ -34,6 +35,8 @@ sealed class CallStateTransition {
 
 data class AnalyzedCallRecord(
     val id: String,
+    val clientRecordingId: String = UUID.randomUUID().toString(),
+    val serverRecordingId: String = "",
     val callNumber: String,
     val direction: String,
     val answeredAtMs: Long,
@@ -42,6 +45,7 @@ data class AnalyzedCallRecord(
     val filename: String,
     val audioUri: String,
     val status: String,
+    val uploadProgress: Double = 0.0,
     val verdict: String = "",
     val riskScore: Double = 0.0,
     val tierExecuted: Int = 0,
@@ -56,6 +60,8 @@ data class AnalyzedCallRecord(
 ) {
     fun toMap(): Map<String, Any?> = mapOf(
         "id" to id,
+        "clientRecordingId" to clientRecordingId,
+        "serverRecordingId" to serverRecordingId,
         "callNumber" to callNumber,
         "direction" to direction,
         "answeredAtMs" to answeredAtMs,
@@ -64,6 +70,7 @@ data class AnalyzedCallRecord(
         "filename" to filename,
         "audioUri" to audioUri,
         "status" to status,
+        "uploadProgress" to uploadProgress,
         "verdict" to verdict,
         "riskScore" to riskScore,
         "tierExecuted" to tierExecuted,
@@ -79,6 +86,8 @@ data class AnalyzedCallRecord(
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
+        put("clientRecordingId", clientRecordingId)
+        put("serverRecordingId", serverRecordingId)
         put("callNumber", callNumber)
         put("direction", direction)
         put("answeredAtMs", answeredAtMs)
@@ -87,6 +96,7 @@ data class AnalyzedCallRecord(
         put("filename", filename)
         put("audioUri", audioUri)
         put("status", status)
+        put("uploadProgress", uploadProgress)
         put("verdict", verdict)
         put("riskScore", riskScore)
         put("tierExecuted", tierExecuted)
@@ -117,8 +127,14 @@ data class AnalyzedCallRecord(
                     if (item.isNotEmpty()) evidence.add(item)
                 }
             }
+            val rawId = obj.optString("id")
+            val rawClientId = obj.optString("clientRecordingId", "").trim()
             return AnalyzedCallRecord(
-                id = obj.optString("id"),
+                id = rawId,
+                clientRecordingId = rawClientId.ifEmpty {
+                    UUID.nameUUIDFromBytes(rawId.toByteArray()).toString()
+                },
+                serverRecordingId = obj.optString("serverRecordingId", ""),
                 callNumber = obj.optString("callNumber", "Unknown"),
                 direction = obj.optString("direction", DIRECTION_INCOMING),
                 answeredAtMs = obj.optLong("answeredAtMs", 0L),
@@ -127,6 +143,7 @@ data class AnalyzedCallRecord(
                 filename = obj.optString("filename", ""),
                 audioUri = obj.optString("audioUri", ""),
                 status = obj.optString("status", STATUS_COMPLETED),
+                uploadProgress = obj.optDouble("uploadProgress", 1.0),
                 verdict = obj.optString("verdict", ""),
                 riskScore = obj.optDouble("riskScore", 0.0),
                 tierExecuted = obj.optInt("tierExecuted", 0),
@@ -261,14 +278,16 @@ data class PostCallConfig(
     val apiBaseUrl: String,
     val recordingTreeUri: String,
     val lastScanStatus: String,
+    val accessToken: String,
 )
 
 object PostCallConfigStore {
-    private const val PREFS_NAME = "scamshield_postcall_config_v2"
+    private const val PREFS_NAME = "scamshield_postcall_config_v3"
     private const val KEY_AUTO_SYNC = "auto_sync_enabled"
     private const val KEY_API_BASE_URL = "api_base_url"
     private const val KEY_TREE_URI = "recording_tree_uri"
     private const val KEY_LAST_STATUS = "last_scan_status"
+    private const val KEY_ACCESS_TOKEN = "access_token"
 
     private fun defaultApiBaseUrl(): String {
         val fp = android.os.Build.FINGERPRINT.lowercase()
@@ -277,21 +296,7 @@ object PostCallConfigStore {
         val isEmulator = fp.contains("generic") || fp.contains("emulator") ||
             model.contains("sdk_gphone") || model.contains("emulator") ||
             hw.contains("ranchu") || hw.contains("goldfish")
-        return if (isEmulator) "http://10.0.2.2:8090" else "http://127.0.0.1:8090"
-    }
-
-    fun load(context: Context): PostCallConfig {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val fallback = defaultApiBaseUrl()
-        return PostCallConfig(
-            autoSyncEnabled = prefs.getBoolean(KEY_AUTO_SYNC, true),
-            apiBaseUrl = prefs.getString(KEY_API_BASE_URL, fallback)
-                ?.trim()
-                .orEmpty()
-                .ifEmpty { fallback },
-            recordingTreeUri = prefs.getString(KEY_TREE_URI, "")?.trim().orEmpty(),
-            lastScanStatus = prefs.getString(KEY_LAST_STATUS, "Chưa quét bản ghi âm nào.")?.trim().orEmpty(),
-        )
+        return if (isEmulator) "http://10.0.2.2:8080" else "http://127.0.0.1:8080"
     }
 
     fun normalizeBaseUrl(raw: String): String {
@@ -310,11 +315,44 @@ object PostCallConfigStore {
         return if (isLocal) "http://$cleaned" else "https://$cleaned"
     }
 
+    fun resolveAudioEndpoint(baseUrl: String, suffix: String): String {
+        val normalized = normalizeBaseUrl(baseUrl).trimEnd('/')
+        val root = if (normalized.endsWith("/api", ignoreCase = true)) {
+            normalized.substring(0, normalized.length - 4)
+        } else {
+            normalized
+        }
+        val cleanSuffix = if (suffix.startsWith("/")) suffix else "/$suffix"
+        return "$root$cleanSuffix"
+    }
+
+    fun load(context: Context): PostCallConfig {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallback = defaultApiBaseUrl()
+        return PostCallConfig(
+            autoSyncEnabled = prefs.getBoolean(KEY_AUTO_SYNC, true),
+            apiBaseUrl = prefs.getString(KEY_API_BASE_URL, fallback)
+                ?.trim()
+                .orEmpty()
+                .ifEmpty { fallback },
+            recordingTreeUri = prefs.getString(KEY_TREE_URI, "")?.trim().orEmpty(),
+            lastScanStatus = prefs.getString(KEY_LAST_STATUS, "Chưa quét bản ghi âm nào.")?.trim().orEmpty(),
+            accessToken = prefs.getString(KEY_ACCESS_TOKEN, "")?.trim().orEmpty(),
+        )
+    }
+
     fun save(context: Context, autoSyncEnabled: Boolean, apiBaseUrl: String) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_SYNC, autoSyncEnabled)
             .putString(KEY_API_BASE_URL, normalizeBaseUrl(apiBaseUrl))
+            .apply()
+    }
+
+    fun saveAuthToken(context: Context, token: String?) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ACCESS_TOKEN, token?.trim().orEmpty())
             .apply()
     }
 
@@ -445,6 +483,7 @@ object AnalyzedCallStore {
                 migrated.add(
                     AnalyzedCallRecord(
                         id = "legacy|$fname|$ts",
+                        clientRecordingId = UUID.randomUUID().toString(),
                         callNumber = obj.optString("callNumber", "Unknown"),
                         direction = AnalyzedCallRecord.DIRECTION_INCOMING,
                         answeredAtMs = answeredAt,
@@ -453,6 +492,7 @@ object AnalyzedCallStore {
                         filename = fname,
                         audioUri = obj.optString("audioUri", ""),
                         status = AnalyzedCallRecord.STATUS_COMPLETED,
+                        uploadProgress = 1.0,
                         verdict = obj.optString("verdict", "UNKNOWN"),
                         riskScore = obj.optDouble("riskScore", 0.0),
                         tierExecuted = obj.optInt("tierExecuted", 1),

@@ -12,6 +12,13 @@ abstract class CallAnalysisGateway {
     required String apiBaseUrl,
   });
 
+  Future<void> setAuthToken(String? token);
+
+  Future<void> uploadWithTranscript({
+    required String id,
+    required String transcript,
+  });
+
   Future<void> requestPermissions();
 
   Future<void> pickRecordingFolder();
@@ -81,6 +88,28 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
     await _channel.invokeMethod<void>('saveConfig', {
       'autoSyncEnabled': autoSyncEnabled,
       'apiBaseUrl': apiBaseUrl,
+    });
+  }
+
+  @override
+  Future<void> setAuthToken(String? token) async {
+    try {
+      await _channel.invokeMethod<void>('setAuthToken', {
+        'token': token ?? '',
+      });
+    } on MissingPluginException {
+      // Ignored in non-Android test environments.
+    }
+  }
+
+  @override
+  Future<void> uploadWithTranscript({
+    required String id,
+    required String transcript,
+  }) async {
+    await _channel.invokeMethod<void>('uploadWithTranscript', {
+      'id': id,
+      'transcript': transcript,
     });
   }
 

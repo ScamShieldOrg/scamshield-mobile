@@ -477,21 +477,40 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
                   color: audioSurface,
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.2,
-                        color: colors.primary,
-                      ),
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.2,
+                            color: colors.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            _record.uploadProgress > 0.05 &&
+                                    _record.uploadProgress < 0.95
+                                ? 'Đang tải tệp ghi âm lên máy chủ (${(_record.uploadProgress * 100).round()}%)...'
+                                : 'Đang chuyển lời thoại và kiểm tra dấu hiệu lừa đảo...',
+                            style: const TextStyle(fontSize: 13.5, height: 1.35),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Text(
-                        'Đang chuyển lời thoại và kiểm tra dấu hiệu lừa đảo...',
-                        style: TextStyle(fontSize: 13.5, height: 1.35),
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: _record.uploadProgress > 0.05 &&
+                                _record.uploadProgress < 0.95
+                            ? _record.uploadProgress
+                            : null,
+                        minHeight: 4,
                       ),
                     ),
                   ],
