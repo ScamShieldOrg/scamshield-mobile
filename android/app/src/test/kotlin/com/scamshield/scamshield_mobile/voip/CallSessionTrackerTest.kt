@@ -7,9 +7,8 @@ import org.junit.Test
 
 class CallSessionTrackerTest {
     @Test
-    fun deduplicatesVivoAndroid13RepeatedPhoneStateBroadcasts() {
+    fun deduplicatesVivoAndroid13RepeatedPhoneStateBroadcastsAndMarksIncomingDirection() {
         val sm = CallSessionStateMachine()
-        // Exact sequence observed on Vivo V2110 (Android 13)
         val t1 = sm.onStateChanged("RINGING", null, 1_000L)
         val t2 = sm.onStateChanged("RINGING", "0782513469", 1_155L)
         val t3 = sm.onStateChanged("OFFHOOK", "0782513469", 5_800L)
@@ -33,9 +32,22 @@ class CallSessionTrackerTest {
         assertEquals("ENDED", endAppend.entry.state)
         assertEquals(24L, endAppend.entry.durationSec)
         assertEquals("0782513469", endAppend.endedTrigger?.callNumber)
+        assertEquals(AnalyzedCallRecord.DIRECTION_INCOMING, endAppend.endedTrigger?.direction)
+        assertEquals(5_800L, endAppend.endedTrigger?.callStartMs)
+        assertEquals(30_400L, endAppend.endedTrigger?.callEndMs)
         assertEquals(24L, endAppend.endedTrigger?.durationSec)
 
         assertEquals(CallStateTransition.Ignore, t6)
+    }
+
+    @Test
+    fun outgoingCallWithoutRingingMarksOutgoingDirection() {
+        val sm = CallSessionStateMachine()
+        val t1 = sm.onStateChanged("OFFHOOK", "0965035221", 10_000L) as CallStateTransition.Append
+        val t2 = sm.onStateChanged("IDLE", "0965035221", 28_000L) as CallStateTransition.Append
+        assertEquals("OUTGOING", t1.entry.state)
+        assertEquals(AnalyzedCallRecord.DIRECTION_OUTGOING, t2.endedTrigger?.direction)
+        assertEquals(18L, t2.endedTrigger?.durationSec)
     }
 
     @Test
@@ -84,5 +96,42 @@ class CallSessionTrackerTest {
         assertEquals("0947979716", RecordingFolderScanner.extractPhoneFromFilename(vivoCall.displayName))
         assertTrue(RecordingFolderScanner.isLikelyCallRecordingPath("Recordings/Call/", "call.m4a"))
         assertTrue(RecordingFolderScanner.isLikelyCallRecordingPath("MIUI/sound_recorder/call_rec/", "rec.mp3"))
+    }
+
+    @Test
+    fun analyzedCallStoreUpsertsInPlaceTransitionsAndDeletesCleanly() {
+        val initial = AnalyzedCallRecord(
+            id = "rec-1",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 118_000L,
+            durationSec = 18L,
+            filename = "call1.m4a",
+            audioUri = "content://media/1",
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+        )
+        val list1 = AnalyzedCallStore.upsertRecordList(emptyList(), initial)
+        assertEquals(1, list1.size)
+        assertEquals(AnalyzedCallRecord.STATUS_ANALYZING, list1.first().status)
+
+        val failed = initial.copy(status = AnalyzedCallRecord.STATUS_FAILED, errorMessage = "timeout")
+        val list2 = AnalyzedCallStore.upsertRecordList(list1, failed)
+        assertEquals(1, list2.size)
+        assertEquals(AnalyzedCallRecord.STATUS_FAILED, list2.first().status)
+
+        val completed = failed.copy(
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            verdict = "SCAM_RISK",
+            transcript = "A: Alo công an đây.\nB: Dạ vâng.",
+            errorMessage = "",
+        )
+        val list3 = AnalyzedCallStore.upsertRecordList(list2, completed)
+        assertEquals(1, list3.size)
+        assertEquals(AnalyzedCallRecord.STATUS_COMPLETED, list3.first().status)
+        assertEquals("SCAM_RISK", list3.first().verdict)
+
+        val list4 = AnalyzedCallStore.deleteRecordFromList(list3, "rec-1")
+        assertTrue(list4.isEmpty())
     }
 }

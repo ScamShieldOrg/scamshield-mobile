@@ -21,14 +21,11 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.scamshield.scamshield_mobile.call.CallScreeningStore
+import com.scamshield.scamshield_mobile.voip.AnalyzedCallStore
 import com.scamshield.scamshield_mobile.voip.AudioPlaybackPlayer
-import com.scamshield.scamshield_mobile.voip.CallHistoryStore
-import com.scamshield.scamshield_mobile.voip.CallTranscriptStore
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
 import com.scamshield.scamshield_mobile.voip.RecordingFolderScanner
-import com.scamshield.scamshield_mobile.voip.ScamAlertOverlay
-import com.scamshield.scamshield_mobile.voip.VoiceStreamClient
 import com.scamshield.scamshield_mobile.watcher.IncomingMessage
 import com.scamshield.scamshield_mobile.watcher.MessageChannelSource
 import com.scamshield.scamshield_mobile.watcher.ScamCheckBackgroundClient
@@ -36,12 +33,15 @@ import com.scamshield.scamshield_mobile.watcher.ScamNotificationListener
 import com.scamshield.scamshield_mobile.watcher.WatcherStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
     private var pickerResult: MethodChannel.Result? = null
     private var folderPickerResult: MethodChannel.Result? = null
+    private var callAnalysisEventSink: EventChannel.EventSink? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val pickerRequest = 4101
     private val folderPickerRequest = 4106
 
@@ -259,11 +259,30 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/call_analysis_events")
+            .setStreamHandler(
+                object : EventChannel.StreamHandler {
+                    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                        callAnalysisEventSink = events
+                    }
+
+                    override fun onCancel(arguments: Any?) {
+                        callAnalysisEventSink = null
+                    }
+                },
+            )
+        AnalyzedCallStore.onStoreChanged = {
+            mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+        }
+        AudioPlaybackPlayer.onStateChanged = {
+            mainHandler.post { callAnalysisEventSink?.success("playback_changed") }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/voip_shield")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getStatus" -> {
                         val config = PostCallConfigStore.load(this)
+                        val screeningConfig = CallScreeningStore.loadConfig(this)
                         result.success(
                             mapOf(
                                 "autoSyncEnabled" to config.autoSyncEnabled,
@@ -274,30 +293,49 @@ class MainActivity : FlutterActivity() {
                                 "callLogPermissionGranted" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED),
                                 "audioPermissionGranted" to hasAudioPermission(),
                                 "notificationPermissionGranted" to hasNotificationPermission(),
-                                "callHistory" to CallHistoryStore.readAll(this),
-                                "transcripts" to CallTranscriptStore.readAll(this),
-                                "playingUri" to AudioPlaybackPlayer.playingUri(),
+                                "analyzedCalls" to AnalyzedCallStore.readAll(this),
+                                "playbackState" to AudioPlaybackPlayer.getState(),
+                                "blacklistedNumbers" to screeningConfig.blacklist,
                             ),
                         )
                     }
 
                     "playAudio" -> {
                         val args = call.arguments as? Map<*, *>
+                        val recordId = args?.get("recordId") as? String ?: ""
                         val uri = args?.get("audioUri") as? String ?: ""
                         val filename = args?.get("filename") as? String
-                        val ok = AudioPlaybackPlayer.play(this, uri, filename)
-                        result.success(ok)
+                        val speed = (args?.get("speed") as? Number)?.toFloat() ?: 1.0f
+                        result.success(AudioPlaybackPlayer.play(this, recordId, uri, filename, speed))
                     }
+
+                    "pauseAudio" -> result.success(AudioPlaybackPlayer.pause())
+
+                    "resumeAudio" -> result.success(AudioPlaybackPlayer.resume())
+
+                    "seekAudio" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val pos = (args?.get("positionMs") as? Number)?.toInt() ?: 0
+                        result.success(AudioPlaybackPlayer.seekTo(pos))
+                    }
+
+                    "setAudioSpeed" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val speed = (args?.get("speed") as? Number)?.toFloat() ?: 1.0f
+                        result.success(AudioPlaybackPlayer.setSpeed(speed))
+                    }
+
+                    "getPlaybackState" -> result.success(AudioPlaybackPlayer.getState())
 
                     "stopAudio" -> {
                         AudioPlaybackPlayer.stop()
-                        result.success(true)
+                        result.success(AudioPlaybackPlayer.getState())
                     }
 
                     "saveConfig" -> {
                         val args = call.arguments as? Map<*, *>
                         val enabled = args?.get("autoSyncEnabled") as? Boolean ?: true
-                        val apiBaseUrl = args?.get("apiBaseUrl") as? String ?: "http://10.0.2.2:8090"
+                        val apiBaseUrl = args?.get("apiBaseUrl") as? String ?: ""
                         PostCallConfigStore.save(this, enabled, apiBaseUrl)
                         result.success(true)
                     }
@@ -354,14 +392,43 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
-                    "clearCallHistory" -> {
-                        CallHistoryStore.clear(this)
+                    "retryAnalysis" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val id = args?.get("id") as? String ?: ""
+                        if (id.isNotBlank()) {
+                            PostCallAnalysisClient.retryAnalysisAsync(applicationContext, id)
+                        }
                         result.success(true)
                     }
 
-                    "clearTranscripts" -> {
-                        CallTranscriptStore.clear(this)
+                    "deleteAnalyzedCall" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val id = args?.get("id") as? String ?: ""
+                        result.success(AnalyzedCallStore.deleteById(this, id))
+                    }
+
+                    "clearAnalyzedCalls" -> {
+                        AnalyzedCallStore.clear(this)
                         result.success(true)
+                    }
+
+                    "toggleBlacklistNumber" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val raw = (args?.get("number") as? String)?.trim().orEmpty()
+                        val digits = raw.filter { it.isDigit() }
+                        if (digits.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            val current = CallScreeningStore.loadConfig(this)
+                            val exists = current.blacklist.any { it.filter { c -> c.isDigit() } == digits }
+                            val updated = if (exists) {
+                                current.blacklist.filterNot { it.filter { c -> c.isDigit() } == digits }
+                            } else {
+                                current.blacklist + raw
+                            }
+                            CallScreeningStore.saveConfig(this, current.enabled, updated)
+                            result.success(!exists)
+                        }
                     }
 
                     else -> result.notImplemented()
@@ -371,6 +438,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        AnalyzedCallStore.onStoreChanged = null
+        AudioPlaybackPlayer.onStateChanged = null
         AudioPlaybackPlayer.stop()
         super.onDestroy()
     }

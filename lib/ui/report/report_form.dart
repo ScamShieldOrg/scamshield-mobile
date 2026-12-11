@@ -45,10 +45,12 @@ class ReportForm extends StatefulWidget {
   const ReportForm({
     super.key,
     required this.accessToken,
+    this.initialPhoneNumber,
     this.onShowPrivacyNotice,
   });
 
   final String accessToken;
+  final String? initialPhoneNumber;
   final VoidCallback? onShowPrivacyNotice;
 
   @override
@@ -96,6 +98,11 @@ class ReportFormState extends State<ReportForm>
   @override
   void initState() {
     super.initState();
+    final prefillPhone = widget.initialPhoneNumber?.trim() ?? '';
+    if (prefillPhone.isNotEmpty) {
+      _target = _ReportTarget.phone;
+      _identifier.text = prefillPhone;
+    }
     _identifierFocus.addListener(() {
       if (!_identifierFocus.hasFocus && _target != _ReportTarget.phone) {
         setState(() => _identifierTouched = true);

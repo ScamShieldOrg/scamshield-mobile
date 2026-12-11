@@ -20,6 +20,7 @@ data class CallHistoryEntry(
 
 data class EndedCallTrigger(
     val callNumber: String,
+    val direction: String,
     val callStartMs: Long,
     val callEndMs: Long,
     val durationSec: Long,
@@ -31,44 +32,117 @@ sealed class CallStateTransition {
     data object Ignore : CallStateTransition()
 }
 
-data class CallTranscriptEntry(
-    val timestampMs: Long,
+data class AnalyzedCallRecord(
+    val id: String,
     val callNumber: String,
-    val filename: String,
-    val audioUri: String = "",
+    val direction: String,
+    val answeredAtMs: Long,
+    val endedAtMs: Long,
     val durationSec: Long,
-    val transcript: String,
-    val verdict: String,
-    val riskScore: Double,
-    val tierExecuted: Int,
-    val scamType: String,
-    val summary: String,
-    val evidence: List<String>,
-    val sttLatencyMs: Double,
-    val aiLatencyMs: Double,
+    val filename: String,
+    val audioUri: String,
+    val status: String,
+    val verdict: String = "",
+    val riskScore: Double = 0.0,
+    val tierExecuted: Int = 0,
+    val scamType: String = "",
+    val summary: String = "",
+    val transcript: String = "",
+    val evidence: List<String> = emptyList(),
+    val sttLatencyMs: Double = 0.0,
+    val aiLatencyMs: Double = 0.0,
+    val errorMessage: String = "",
+    val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toMap(): Map<String, Any?> = mapOf(
-        "timestampMs" to timestampMs,
+        "id" to id,
         "callNumber" to callNumber,
+        "direction" to direction,
+        "answeredAtMs" to answeredAtMs,
+        "endedAtMs" to endedAtMs,
+        "durationSec" to durationSec,
         "filename" to filename,
         "audioUri" to audioUri,
-        "durationSec" to durationSec,
-        "transcript" to transcript,
+        "status" to status,
         "verdict" to verdict,
         "riskScore" to riskScore,
         "tierExecuted" to tierExecuted,
         "scamType" to scamType,
         "summary" to summary,
+        "transcript" to transcript,
         "evidence" to evidence,
         "sttLatencyMs" to sttLatencyMs,
         "aiLatencyMs" to aiLatencyMs,
+        "errorMessage" to errorMessage,
+        "updatedAtMs" to updatedAtMs,
     )
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("callNumber", callNumber)
+        put("direction", direction)
+        put("answeredAtMs", answeredAtMs)
+        put("endedAtMs", endedAtMs)
+        put("durationSec", durationSec)
+        put("filename", filename)
+        put("audioUri", audioUri)
+        put("status", status)
+        put("verdict", verdict)
+        put("riskScore", riskScore)
+        put("tierExecuted", tierExecuted)
+        put("scamType", scamType)
+        put("summary", summary)
+        put("transcript", transcript)
+        put("evidence", JSONArray(evidence))
+        put("sttLatencyMs", sttLatencyMs)
+        put("aiLatencyMs", aiLatencyMs)
+        put("errorMessage", errorMessage)
+        put("updatedAtMs", updatedAtMs)
+    }
+
+    companion object {
+        const val STATUS_ANALYZING = "ANALYZING"
+        const val STATUS_COMPLETED = "COMPLETED"
+        const val STATUS_FAILED = "FAILED"
+
+        const val DIRECTION_INCOMING = "INCOMING"
+        const val DIRECTION_OUTGOING = "OUTGOING"
+
+        fun fromJson(obj: JSONObject): AnalyzedCallRecord {
+            val evArray = obj.optJSONArray("evidence")
+            val evidence = ArrayList<String>()
+            if (evArray != null) {
+                for (j in 0 until evArray.length()) {
+                    val item = evArray.optString(j, "").trim()
+                    if (item.isNotEmpty()) evidence.add(item)
+                }
+            }
+            return AnalyzedCallRecord(
+                id = obj.optString("id"),
+                callNumber = obj.optString("callNumber", "Unknown"),
+                direction = obj.optString("direction", DIRECTION_INCOMING),
+                answeredAtMs = obj.optLong("answeredAtMs", 0L),
+                endedAtMs = obj.optLong("endedAtMs", 0L),
+                durationSec = obj.optLong("durationSec", 0L),
+                filename = obj.optString("filename", ""),
+                audioUri = obj.optString("audioUri", ""),
+                status = obj.optString("status", STATUS_COMPLETED),
+                verdict = obj.optString("verdict", ""),
+                riskScore = obj.optDouble("riskScore", 0.0),
+                tierExecuted = obj.optInt("tierExecuted", 0),
+                scamType = obj.optString("scamType", ""),
+                summary = obj.optString("summary", ""),
+                transcript = obj.optString("transcript", ""),
+                evidence = evidence,
+                sttLatencyMs = obj.optDouble("sttLatencyMs", 0.0),
+                aiLatencyMs = obj.optDouble("aiLatencyMs", 0.0),
+                errorMessage = obj.optString("errorMessage", ""),
+                updatedAtMs = obj.optLong("updatedAtMs", 0L),
+            )
+        }
+    }
 }
 
-/**
- * Deduplicates Android's repeated PHONE_STATE broadcasts so each real phone call logs
- * at most 1 RINGING, 1 ANSWERED (or OUTGOING), and 1 ENDED (or MISSED_OR_REJECTED).
- */
 class CallSessionStateMachine {
     private var currentState: String = "IDLE"
     private var activeNumber: String = "Unknown"
@@ -144,9 +218,15 @@ class CallSessionStateMachine {
                         else -> "ENDED"
                     }
                     val numberForRecord = activeNumber
+                    val direction = if (sawRinging) {
+                        AnalyzedCallRecord.DIRECTION_INCOMING
+                    } else {
+                        AnalyzedCallRecord.DIRECTION_OUTGOING
+                    }
                     val trigger = if (start != null && durationSec >= 1L) {
                         EndedCallTrigger(
                             callNumber = numberForRecord,
+                            direction = direction,
                             callStartMs = start,
                             callEndMs = nowMs,
                             durationSec = durationSec,
@@ -238,169 +318,73 @@ object PostCallConfigStore {
 }
 
 object CallHistoryStore {
-    private const val PREFS_NAME = "scamshield_call_history_v2"
-    private const val KEY_HISTORY = "call_history"
-    private const val MAX_ENTRIES = 60
-
     val stateMachine = CallSessionStateMachine()
-
-    @Synchronized
-    fun append(context: Context, entry: CallHistoryEntry) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val existing = readJsonArray(prefs.getString(KEY_HISTORY, "[]"))
-        val updated = JSONArray()
-        updated.put(
-            JSONObject().apply {
-                put("timestampMs", entry.timestampMs)
-                put("number", entry.number)
-                put("state", entry.state)
-                put("durationSec", entry.durationSec)
-            },
-        )
-        val limit = minOf(existing.length(), MAX_ENTRIES - 1)
-        for (i in 0 until limit) {
-            updated.put(existing.get(i))
-        }
-        prefs.edit().putString(KEY_HISTORY, updated.toString()).apply()
-    }
-
-    @Synchronized
-    fun updateLatestNumber(context: Context, expectedState: String, number: String) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val existing = readJsonArray(prefs.getString(KEY_HISTORY, "[]"))
-        if (existing.length() == 0) return
-        val latest = existing.optJSONObject(0) ?: return
-        if (latest.optString("state") == expectedState) {
-            latest.put("number", number)
-            prefs.edit().putString(KEY_HISTORY, existing.toString()).apply()
-        }
-    }
-
-    @Synchronized
-    fun readAll(context: Context): List<Map<String, Any?>> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val array = readJsonArray(prefs.getString(KEY_HISTORY, "[]"))
-        val result = ArrayList<Map<String, Any?>>(array.length())
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            result.add(
-                mapOf(
-                    "timestampMs" to obj.optLong("timestampMs"),
-                    "number" to obj.optString("number"),
-                    "state" to obj.optString("state"),
-                    "durationSec" to obj.optLong("durationSec"),
-                ),
-            )
-        }
-        return result
-    }
-
-    @Synchronized
-    fun clear(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_HISTORY, "[]")
-            .apply()
-    }
-
-    private fun readJsonArray(raw: String?): JSONArray {
-        return try {
-            JSONArray(raw ?: "[]")
-        } catch (_: Exception) {
-            JSONArray()
-        }
-    }
 }
 
-object CallTranscriptStore {
-    private const val PREFS_NAME = "scamshield_call_transcripts_v2"
-    private const val KEY_TRANSCRIPTS = "transcripts"
+object AnalyzedCallStore {
+    private const val PREFS_NAME = "scamshield_analyzed_calls_v3"
+    private const val LEGACY_PREFS_NAME = "scamshield_call_transcripts_v2"
+    private const val KEY_RECORDS = "records"
     private const val KEY_PROCESSED = "processed_keys"
-    private const val MAX_ENTRIES = 40
+    private const val KEY_MIGRATED = "migrated_from_v2"
+    private const val MAX_ENTRIES = 60
+
+    @Volatile
+    var onStoreChanged: (() -> Unit)? = null
+
+    fun upsertRecordList(existing: List<AnalyzedCallRecord>, incoming: AnalyzedCallRecord, maxEntries: Int = MAX_ENTRIES): List<AnalyzedCallRecord> {
+        val mutable = existing.filterNot { it.id == incoming.id }.toMutableList()
+        mutable.add(incoming)
+        mutable.sortByDescending { if (it.answeredAtMs > 0L) it.answeredAtMs else it.updatedAtMs }
+        return if (mutable.size > maxEntries) mutable.take(maxEntries) else mutable
+    }
+
+    fun deleteRecordFromList(existing: List<AnalyzedCallRecord>, id: String): List<AnalyzedCallRecord> {
+        return existing.filterNot { it.id == id }
+    }
 
     @Synchronized
-    fun append(context: Context, entry: CallTranscriptEntry) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val existing = try {
-            JSONArray(prefs.getString(KEY_TRANSCRIPTS, "[]") ?: "[]")
-        } catch (_: Exception) {
-            JSONArray()
-        }
-        val updated = JSONArray()
-        updated.put(
-            JSONObject().apply {
-                put("timestampMs", entry.timestampMs)
-                put("callNumber", entry.callNumber)
-                put("filename", entry.filename)
-                put("audioUri", entry.audioUri)
-                put("durationSec", entry.durationSec)
-                put("transcript", entry.transcript)
-                put("verdict", entry.verdict)
-                put("riskScore", entry.riskScore)
-                put("tierExecuted", entry.tierExecuted)
-                put("scamType", entry.scamType)
-                put("summary", entry.summary)
-                put("evidence", JSONArray(entry.evidence))
-                put("sttLatencyMs", entry.sttLatencyMs)
-                put("aiLatencyMs", entry.aiLatencyMs)
-            },
-        )
-        val limit = minOf(existing.length(), MAX_ENTRIES - 1)
-        for (i in 0 until limit) {
-            updated.put(existing.get(i))
-        }
-        prefs.edit().putString(KEY_TRANSCRIPTS, updated.toString()).apply()
+    fun upsert(context: Context, record: AnalyzedCallRecord) {
+        ensureMigrated(context)
+        val current = loadRecordsInternal(context)
+        val updated = upsertRecordList(current, record)
+        saveRecordsInternal(context, updated)
+        onStoreChanged?.invoke()
+    }
+
+    @Synchronized
+    fun findById(context: Context, id: String): AnalyzedCallRecord? {
+        ensureMigrated(context)
+        return loadRecordsInternal(context).firstOrNull { it.id == id }
     }
 
     @Synchronized
     fun readAll(context: Context): List<Map<String, Any?>> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val array = try {
-            JSONArray(prefs.getString(KEY_TRANSCRIPTS, "[]") ?: "[]")
-        } catch (_: Exception) {
-            return emptyList()
-        }
-        val result = ArrayList<Map<String, Any?>>(array.length())
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            val evArray = obj.optJSONArray("evidence")
-            val evidence = ArrayList<String>()
-            if (evArray != null) {
-                for (j in 0 until evArray.length()) {
-                    val item = evArray.optString(j, "")
-                    if (item.isNotEmpty()) evidence.add(item)
-                }
-            }
-            result.add(
-                mapOf(
-                    "timestampMs" to obj.optLong("timestampMs"),
-                    "callNumber" to obj.optString("callNumber"),
-                    "filename" to obj.optString("filename"),
-                    "audioUri" to obj.optString("audioUri", ""),
-                    "durationSec" to obj.optLong("durationSec"),
-                    "transcript" to obj.optString("transcript"),
-                    "verdict" to obj.optString("verdict"),
-                    "riskScore" to obj.optDouble("riskScore", 0.0),
-                    "tierExecuted" to obj.optInt("tierExecuted", 0),
-                    "scamType" to obj.optString("scamType"),
-                    "summary" to obj.optString("summary"),
-                    "evidence" to evidence,
-                    "sttLatencyMs" to obj.optDouble("sttLatencyMs", 0.0),
-                    "aiLatencyMs" to obj.optDouble("aiLatencyMs", 0.0),
-                ),
-            )
-        }
-        return result
+        ensureMigrated(context)
+        return loadRecordsInternal(context).map { it.toMap() }
+    }
+
+    @Synchronized
+    fun deleteById(context: Context, id: String): Boolean {
+        ensureMigrated(context)
+        val current = loadRecordsInternal(context)
+        val updated = deleteRecordFromList(current, id)
+        if (updated.size == current.size) return false
+        saveRecordsInternal(context, updated)
+        onStoreChanged?.invoke()
+        return true
     }
 
     @Synchronized
     fun loadProcessedKeys(context: Context): Set<String> {
+        ensureMigrated(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getStringSet(KEY_PROCESSED, emptySet())?.toSet() ?: emptySet()
     }
 
     @Synchronized
     fun markProcessed(context: Context, key: String) {
+        ensureMigrated(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val updated = LinkedHashSet(prefs.getStringSet(KEY_PROCESSED, emptySet()) ?: emptySet())
         updated.add(key)
@@ -411,8 +395,98 @@ object CallTranscriptStore {
     fun clear(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_TRANSCRIPTS, "[]")
+            .putString(KEY_RECORDS, "[]")
             .putStringSet(KEY_PROCESSED, emptySet())
+            .putBoolean(KEY_MIGRATED, true)
+            .apply()
+        onStoreChanged?.invoke()
+    }
+
+    private fun ensureMigrated(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_MIGRATED, false)) return
+
+        val legacyPrefs = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        val legacyRaw = legacyPrefs.getString("transcripts", "[]") ?: "[]"
+        val legacyProcessed = legacyPrefs.getStringSet("processed_keys", emptySet())?.toSet() ?: emptySet()
+        val migrated = ArrayList<AnalyzedCallRecord>()
+        try {
+            val arr = JSONArray(legacyRaw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val ts = obj.optLong("timestampMs", System.currentTimeMillis())
+                val dur = obj.optLong("durationSec", 0L)
+                val fname = obj.optString("filename", "recording_$i.m4a")
+                val evArray = obj.optJSONArray("evidence")
+                val evidence = ArrayList<String>()
+                if (evArray != null) {
+                    for (j in 0 until evArray.length()) {
+                        val item = evArray.optString(j, "").trim()
+                        if (item.isNotEmpty()) evidence.add(item)
+                    }
+                }
+                val answeredAt = if (dur > 0L && ts > dur * 1000L) ts - dur * 1000L else ts
+                migrated.add(
+                    AnalyzedCallRecord(
+                        id = "legacy|$fname|$ts",
+                        callNumber = obj.optString("callNumber", "Unknown"),
+                        direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+                        answeredAtMs = answeredAt,
+                        endedAtMs = ts,
+                        durationSec = dur,
+                        filename = fname,
+                        audioUri = obj.optString("audioUri", ""),
+                        status = AnalyzedCallRecord.STATUS_COMPLETED,
+                        verdict = obj.optString("verdict", "UNKNOWN"),
+                        riskScore = obj.optDouble("riskScore", 0.0),
+                        tierExecuted = obj.optInt("tierExecuted", 1),
+                        scamType = obj.optString("scamType", ""),
+                        summary = obj.optString("summary", ""),
+                        transcript = obj.optString("transcript", ""),
+                        evidence = evidence,
+                        sttLatencyMs = obj.optDouble("sttLatencyMs", 0.0),
+                        aiLatencyMs = obj.optDouble("aiLatencyMs", 0.0),
+                        updatedAtMs = ts,
+                    ),
+                )
+            }
+        } catch (_: Exception) {
+        }
+
+        val arrOut = JSONArray()
+        for (rec in migrated.take(MAX_ENTRIES)) {
+            arrOut.put(rec.toJson())
+        }
+        prefs.edit()
+            .putString(KEY_RECORDS, arrOut.toString())
+            .putStringSet(KEY_PROCESSED, legacyProcessed)
+            .putBoolean(KEY_MIGRATED, true)
+            .apply()
+    }
+
+    private fun loadRecordsInternal(context: Context): List<AnalyzedCallRecord> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val array = try {
+            JSONArray(prefs.getString(KEY_RECORDS, "[]") ?: "[]")
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val out = ArrayList<AnalyzedCallRecord>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            out.add(AnalyzedCallRecord.fromJson(obj))
+        }
+        return out
+    }
+
+    private fun saveRecordsInternal(context: Context, records: List<AnalyzedCallRecord>) {
+        val arr = JSONArray()
+        for (rec in records.take(MAX_ENTRIES)) {
+            arr.put(rec.toJson())
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECORDS, arr.toString())
             .apply()
     }
 }

@@ -4,12 +4,11 @@ import 'package:provider/provider.dart';
 import '../../app/auth_state.dart';
 import '../auth/login_screen.dart';
 import '../auth/protected_session_guard.dart';
+import '../call_analysis/call_analysis_screen.dart';
 import '../dispute/submit_dispute_screen.dart';
 import '../report/report_screen.dart';
-import 'guest_menu.dart';
-import 'scamshield_header.dart';
 
-enum ScamShieldTab { report, appeal, check, rewards, menu }
+enum ScamShieldTab { report, appeal, check, callAnalysis, menu }
 
 class ScamShieldNavigation extends StatelessWidget {
   const ScamShieldNavigation({
@@ -65,7 +64,9 @@ class ScamShieldNavigation extends StatelessWidget {
           final message = switch (tab) {
             ScamShieldTab.report => 'Vui lòng đăng nhập để gửi báo cáo.',
             ScamShieldTab.appeal => 'Vui lòng đăng nhập để gửi khiếu nại.',
-            _ => 'Vui lòng đăng nhập để xem huy hiệu.',
+            ScamShieldTab.callAnalysis =>
+              'Vui lòng đăng nhập để sử dụng Phân tích cuộc gọi lừa đảo.',
+            _ => 'Vui lòng đăng nhập để tiếp tục.',
           };
           final proceed = await _showLoginPrompt(context, message);
           if (proceed != true || !context.mounted) return;
@@ -86,8 +87,13 @@ class ScamShieldNavigation extends StatelessWidget {
               onSignOut: onSignOut,
               onLightModeChanged: onLightModeChanged,
             ),
-            _ => _TabPage(
-              tab: tab,
+            ScamShieldTab.callAnalysis => CallAnalysisScreen(
+              accessToken: reportToken,
+              onSignOut: onSignOut,
+              onLightModeChanged: onLightModeChanged,
+            ),
+            _ => CallAnalysisScreen(
+              accessToken: reportToken,
               onSignOut: onSignOut,
               onLightModeChanged: onLightModeChanged,
             ),
@@ -126,8 +132,9 @@ class ScamShieldNavigation extends StatelessWidget {
           label: 'Kiểm tra\nlừa đảo',
         ),
         const NavigationDestination(
-          icon: Icon(Icons.emoji_events_outlined),
-          label: 'Huy hiệu',
+          icon: Icon(Icons.phone_in_talk_outlined),
+          selectedIcon: Icon(Icons.phone_in_talk_rounded),
+          label: 'Cuộc gọi',
         ),
         const NavigationDestination(
           icon: Icon(Icons.menu_rounded),
@@ -138,38 +145,6 @@ class ScamShieldNavigation extends StatelessWidget {
     return DefaultTextStyle.merge(
       textAlign: TextAlign.center,
       child: navigation,
-    );
-  }
-}
-
-class _TabPage extends StatelessWidget {
-  const _TabPage({required this.tab, this.onSignOut, this.onLightModeChanged});
-
-  final ScamShieldTab tab;
-  final VoidCallback? onSignOut;
-  final ValueChanged<bool>? onLightModeChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    const title = 'Huy Hiệu & Đổi Thưởng';
-    return Scaffold(
-      appBar: const ScamShieldHeader(),
-      endDrawer: GuestMenu(onSignOut: onSignOut),
-      bottomNavigationBar: ScamShieldNavigation(
-        selected: tab,
-        onSignOut: onSignOut,
-        onLightModeChanged: onLightModeChanged,
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text(title, style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
-            const Text('Tính năng đang được chuẩn bị.'),
-          ],
-        ),
-      ),
     );
   }
 }

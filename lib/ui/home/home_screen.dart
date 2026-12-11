@@ -9,7 +9,6 @@ import '../shared/scamshield_navigation.dart';
 import 'home_intro.dart';
 import '../proto/call_screening_proto_screen.dart';
 import '../proto/message_watcher_proto_screen.dart';
-import '../proto/voip_shield_proto_screen.dart';
 import 'scam_check_card.dart';
 import 'scam_warnings.dart';
 
@@ -86,15 +85,6 @@ class HomeScreen extends StatelessWidget {
                         ),
                         icon: const Icon(Icons.phone_locked_outlined),
                         label: const Text('Proto P2: Call Screen'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const VoipShieldProtoScreen(),
-                          ),
-                        ),
-                        icon: const Icon(Icons.record_voice_over_outlined),
-                        label: const Text('Proto R2: Hậu kiểm gọi'),
                       ),
                     ],
                   ),

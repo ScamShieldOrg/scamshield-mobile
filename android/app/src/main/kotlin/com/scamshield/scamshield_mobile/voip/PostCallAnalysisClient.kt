@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -49,7 +50,7 @@ object PostCallAnalysisClient {
                     appContext,
                     config.recordingTreeUri,
                 )
-                val processed = CallTranscriptStore.loadProcessedKeys(appContext)
+                val processed = AnalyzedCallStore.loadProcessedKeys(appContext)
                 val match = RecordingFolderScanner.selectMatchingRecording(
                     candidates = candidates,
                     processedKeys = processed,
@@ -67,70 +68,196 @@ object PostCallAnalysisClient {
                     return@execute
                 }
 
-                val bytes = readRecordingBytes(appContext, match.uriString)
-                val prepLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
-                Log.i(
-                    TAG,
-                    "UPLOAD_START source=$sourceMode file=${match.displayName} path=${match.relativePath} bytes=${bytes.size} scan_latency_ms=$prepLatencyMs",
-                )
-                PostCallConfigStore.updateLastStatus(appContext, "Đang dịch & phân tích ${match.displayName} (nguồn $sourceMode)...")
-
+                val measuredDurationSec = readAudioDurationSec(appContext, match.uriString)
+                val durationSec = when {
+                    trigger != null && trigger.durationSec > 0L -> trigger.durationSec
+                    measuredDurationSec > 0L -> measuredDurationSec
+                    else -> 0L
+                }
+                val endedAtMs = trigger?.callEndMs
+                    ?: match.lastModifiedMs.takeIf { it > 0L }
+                    ?: System.currentTimeMillis()
+                val answeredAtMs = trigger?.callStartMs
+                    ?: maxOf(0L, endedAtMs - durationSec * 1000L)
                 val callNumber = trigger?.callNumber?.takeIf { it.isNotBlank() && it != "Unknown" }
                     ?: RecordingFolderScanner.extractPhoneFromFilename(match.displayName)
                     ?: "Unknown"
-                val durationSec = trigger?.durationSec ?: 0L
-                val response = uploadToPipeline(
-                    apiBaseUrl = config.apiBaseUrl,
-                    audioBytes = bytes,
-                    filename = match.displayName,
+                val direction = trigger?.direction ?: AnalyzedCallRecord.DIRECTION_INCOMING
+                val recordId = match.dedupKey()
+
+                val analyzingRecord = AnalyzedCallRecord(
+                    id = recordId,
                     callNumber = callNumber,
+                    direction = direction,
+                    answeredAtMs = answeredAtMs,
+                    endedAtMs = endedAtMs,
                     durationSec = durationSec,
-                )
-
-                val evidenceArray = response.optJSONArray("evidence")
-                val evidence = ArrayList<String>()
-                if (evidenceArray != null) {
-                    for (i in 0 until evidenceArray.length()) {
-                        val item = evidenceArray.optString(i, "").trim()
-                        if (item.isNotEmpty()) evidence.add(item)
-                    }
-                }
-
-                val entry = CallTranscriptEntry(
-                    timestampMs = System.currentTimeMillis(),
-                    callNumber = response.optString("call_number", callNumber),
-                    filename = response.optString("filename", match.displayName),
+                    filename = match.displayName,
                     audioUri = match.uriString,
-                    durationSec = response.optLong("duration_sec", durationSec),
-                    transcript = response.optString("transcript", ""),
-                    verdict = response.optString("verdict", "UNKNOWN"),
-                    riskScore = response.optDouble("risk_score", 0.0),
-                    tierExecuted = response.optInt("tier_executed", 1),
-                    scamType = response.optString("scam_type", ""),
-                    summary = response.optString("summary", ""),
-                    evidence = evidence,
-                    sttLatencyMs = response.optDouble("stt_latency_ms", 0.0),
-                    aiLatencyMs = response.optDouble("ai_latency_ms", 0.0),
+                    status = AnalyzedCallRecord.STATUS_ANALYZING,
+                    updatedAtMs = System.currentTimeMillis(),
                 )
-                CallTranscriptStore.markProcessed(appContext, match.dedupKey())
-                CallTranscriptStore.append(appContext, entry)
+                AnalyzedCallStore.markProcessed(appContext, recordId)
+                AnalyzedCallStore.upsert(appContext, analyzingRecord)
 
-                val statusMsg = "Đã phân tích ${entry.filename}: ${entry.verdict} (Tier ${entry.tierExecuted}, STT ${entry.sttLatencyMs.toInt()}ms, AI ${entry.aiLatencyMs.toInt()}ms)"
-                PostCallConfigStore.updateLastStatus(appContext, statusMsg)
-                Log.i(
-                    TAG,
-                    "ANALYZED file=${entry.filename} verdict=${entry.verdict} tier=${entry.tierExecuted} stt_ms=${entry.sttLatencyMs} ai_ms=${entry.aiLatencyMs} scan_latency_ms=$prepLatencyMs",
+                analyzeExistingRecord(
+                    appContext = appContext,
+                    config = config,
+                    record = analyzingRecord,
+                    sourceMode = sourceMode,
+                    scanStartElapsed = scanStartElapsed,
+                    relativePath = match.relativePath,
                 )
-
-                if (entry.verdict.equals("SCAM_RISK", ignoreCase = true)) {
-                    showPostCallAlertNotification(appContext, entry)
-                }
             } catch (error: Exception) {
-                val msg = "Lỗi phân tích ghi âm: ${error.message}"
+                val msg = "Lỗi quét ghi âm: ${error.message}"
                 PostCallConfigStore.updateLastStatus(appContext, msg)
                 Log.e(TAG, "ERROR: ${error.message}", error)
             } finally {
                 onComplete?.invoke()
+            }
+        }
+    }
+
+    fun retryAnalysisAsync(
+        context: Context,
+        recordId: String,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        val appContext = context.applicationContext
+        executor.execute {
+            try {
+                val existing = AnalyzedCallStore.findById(appContext, recordId) ?: return@execute
+                val config = PostCallConfigStore.load(appContext)
+                val retrying = existing.copy(
+                    status = AnalyzedCallRecord.STATUS_ANALYZING,
+                    errorMessage = "",
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                AnalyzedCallStore.upsert(appContext, retrying)
+                analyzeExistingRecord(
+                    appContext = appContext,
+                    config = config,
+                    record = retrying,
+                    sourceMode = "RETRY",
+                    scanStartElapsed = SystemClock.elapsedRealtime(),
+                    relativePath = "",
+                )
+            } catch (error: Exception) {
+                Log.e(TAG, "RETRY_ERROR: ${error.message}", error)
+            } finally {
+                onComplete?.invoke()
+            }
+        }
+    }
+
+    private fun analyzeExistingRecord(
+        appContext: Context,
+        config: PostCallConfig,
+        record: AnalyzedCallRecord,
+        sourceMode: String,
+        scanStartElapsed: Long,
+        relativePath: String,
+    ) {
+        try {
+            val resolvedUri = resolveReadableUri(appContext, record.audioUri, record.filename)
+                ?: throw IllegalStateException("Không tìm thấy file ghi âm gốc trên máy.")
+            val bytes = readRecordingBytes(appContext, resolvedUri)
+            val prepLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
+            Log.i(
+                TAG,
+                "UPLOAD_START source=$sourceMode file=${record.filename} path=$relativePath bytes=${bytes.size} scan_latency_ms=$prepLatencyMs",
+            )
+            PostCallConfigStore.updateLastStatus(
+                appContext,
+                "Đang phân tích ${record.filename} ($sourceMode)...",
+            )
+
+            val response = uploadToPipeline(
+                apiBaseUrl = config.apiBaseUrl,
+                audioBytes = bytes,
+                filename = record.filename,
+                callNumber = record.callNumber,
+                durationSec = record.durationSec,
+            )
+
+            val evidenceArray = response.optJSONArray("evidence")
+            val evidence = ArrayList<String>()
+            if (evidenceArray != null) {
+                for (i in 0 until evidenceArray.length()) {
+                    val item = evidenceArray.optString(i, "").trim()
+                    if (item.isNotEmpty()) evidence.add(item)
+                }
+            }
+
+            val completed = record.copy(
+                callNumber = response.optString("call_number", record.callNumber).ifBlank { record.callNumber },
+                filename = response.optString("filename", record.filename).ifBlank { record.filename },
+                audioUri = resolvedUri,
+                durationSec = response.optLong("duration_sec", record.durationSec).takeIf { it > 0L } ?: record.durationSec,
+                status = AnalyzedCallRecord.STATUS_COMPLETED,
+                verdict = response.optString("verdict", "UNKNOWN"),
+                riskScore = response.optDouble("risk_score", 0.0),
+                tierExecuted = response.optInt("tier_executed", 1),
+                scamType = response.optString("scam_type", ""),
+                summary = response.optString("summary", ""),
+                transcript = response.optString("transcript", ""),
+                evidence = evidence,
+                sttLatencyMs = response.optDouble("stt_latency_ms", 0.0),
+                aiLatencyMs = response.optDouble("ai_latency_ms", 0.0),
+                errorMessage = "",
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            AnalyzedCallStore.upsert(appContext, completed)
+
+            val statusMsg = "Đã phân tích ${completed.filename}: ${completed.verdict} (Tier ${completed.tierExecuted}, STT ${completed.sttLatencyMs.toInt()}ms, AI ${completed.aiLatencyMs.toInt()}ms)"
+            PostCallConfigStore.updateLastStatus(appContext, statusMsg)
+            Log.i(
+                TAG,
+                "ANALYZED file=${completed.filename} verdict=${completed.verdict} tier=${completed.tierExecuted} stt_ms=${completed.sttLatencyMs} ai_ms=${completed.aiLatencyMs} scan_latency_ms=$prepLatencyMs",
+            )
+
+            if (completed.verdict.equals("SCAM_RISK", ignoreCase = true)) {
+                showPostCallAlertNotification(appContext, completed)
+            }
+        } catch (error: Exception) {
+            val message = error.message?.take(220) ?: "Không thể kết nối máy chủ phân tích."
+            val failed = record.copy(
+                status = AnalyzedCallRecord.STATUS_FAILED,
+                errorMessage = message,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            AnalyzedCallStore.upsert(appContext, failed)
+            PostCallConfigStore.updateLastStatus(appContext, "Lỗi phân tích ${record.filename}: $message")
+            Log.e(TAG, "ERROR: $message", error)
+        }
+    }
+
+    private fun resolveReadableUri(context: Context, uriString: String, filename: String): String? {
+        if (uriString.isNotBlank()) return uriString
+        val trimmed = filename.trim()
+        if (trimmed.isEmpty()) return null
+        return RecordingFolderScanner.scanMediaStore(context)
+            .firstOrNull { it.displayName.equals(trimmed, ignoreCase = true) }
+            ?.uriString
+    }
+
+    private fun readAudioDurationSec(context: Context, uriString: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme == "file") {
+                retriever.setDataSource(File(uri.path ?: "").absolutePath)
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (ms > 0L) maxOf(1L, (ms + 500L) / 1000L) else 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
             }
         }
     }
@@ -173,6 +300,7 @@ object PostCallAnalysisClient {
             doOutput = true
             setRequestProperty("Content-Type", "application/octet-stream")
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("ngrok-skip-browser-warning", "true")
             setRequestProperty("X-Filename", filename)
             setRequestProperty("X-Call-Number", callNumber)
             setRequestProperty("X-Duration-Sec", durationSec.toString())
@@ -195,15 +323,15 @@ object PostCallAnalysisClient {
         }
     }
 
-    private fun showPostCallAlertNotification(context: Context, entry: CallTranscriptEntry) {
+    private fun showPostCallAlertNotification(context: Context, entry: AnalyzedCallRecord) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "ScamShield Canh bao sau cuoc goi",
+                "ScamShield Cảnh báo cuộc gọi lừa đảo",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Canh bao phat hien lua dao tu ban ghi am cuoc goi"
+                description = "Cảnh báo phát hiện dấu hiệu lừa đảo từ bản ghi âm cuộc gọi"
             }
             manager.createNotificationChannel(channel)
         }
@@ -222,7 +350,7 @@ object PostCallAnalysisClient {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle("Cảnh báo cuộc gọi lừa đảo: ${entry.callNumber}")
-            .setContentText("${entry.verdict} (Tier ${entry.tierExecuted}): ${entry.summary}")
+            .setContentText(entry.summary.ifBlank { "Phát hiện dấu hiệu lừa đảo trong cuộc gọi." })
             .setStyle(
                 NotificationCompat.BigTextStyle()
                     .bigText("${entry.summary}\nDấu hiệu: ${entry.evidence.joinToString(", ")}\nLời thoại: \"$preview\""),

@@ -35,16 +35,14 @@ class CallStateReceiver : BroadcastReceiver() {
             is CallStateTransition.Ignore -> return
 
             is CallStateTransition.UpdateLatestNumber -> {
-                CallHistoryStore.updateLatestNumber(appContext, transition.state, transition.number)
-                Log.i(TAG, "CALL_HISTORY_UPDATE state=${transition.state} number=${transition.number}")
+                Log.i(TAG, "CALL_STATE_UPDATE state=${transition.state} number=${transition.number}")
             }
 
             is CallStateTransition.Append -> {
                 val entry = transition.entry
-                CallHistoryStore.append(appContext, entry)
                 Log.i(
                     TAG,
-                    "CALL_HISTORY state=${entry.state} number=${entry.number} duration_s=${entry.durationSec}",
+                    "CALL_STATE state=${entry.state} number=${entry.number} duration_s=${entry.durationSec}",
                 )
                 val endedTrigger = transition.endedTrigger
                 if (endedTrigger != null) {

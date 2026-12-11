@@ -14,11 +14,13 @@ class ReportScreen extends StatefulWidget {
   const ReportScreen({
     super.key,
     required this.accessToken,
+    this.initialPhoneNumber,
     this.onSignOut,
     this.onLightModeChanged,
   });
 
   final String accessToken;
+  final String? initialPhoneNumber;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
 
@@ -81,6 +83,7 @@ class _ReportScreenState extends State<ReportScreen> {
                   accessToken:
                       context.watch<AuthState?>()?.session?.accessToken ??
                       widget.accessToken,
+                  initialPhoneNumber: widget.initialPhoneNumber,
                   onShowPrivacyNotice: () => showReportPrivacyNotice(context),
                 ),
               ],
