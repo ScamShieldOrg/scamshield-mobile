@@ -845,6 +845,10 @@ class _CallAnalysisSettingsSheetState
                 Expanded(
                   child: FilledButton.tonalIcon(
                     onPressed: () async {
+                      await widget.gateway.saveConfig(
+                        autoSyncEnabled: _autoSync,
+                        apiBaseUrl: _urlController.text.trim(),
+                      );
                       await widget.gateway.scanLatestNow();
                       await widget.onChanged();
                       if (!context.mounted) return;

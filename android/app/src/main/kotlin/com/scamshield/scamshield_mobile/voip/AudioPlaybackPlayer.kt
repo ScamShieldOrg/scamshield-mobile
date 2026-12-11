@@ -154,18 +154,28 @@ object AudioPlaybackPlayer {
     }
 
     private fun stopInternal(notify: Boolean) {
-        try {
-            player?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            player?.release()
-        } catch (_: Exception) {
-        }
+        val mp = player
         player = null
         currentRecordId = null
         currentUri = null
         isPausedState = false
+        if (mp != null) {
+            try {
+                mp.setOnCompletionListener(null)
+                mp.setOnErrorListener(null)
+            } catch (_: Exception) {
+            }
+            try {
+                if (mp.isPlaying) {
+                    mp.stop()
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                mp.release()
+            } catch (_: Exception) {
+            }
+        }
         if (notify) {
             onStateChanged?.invoke()
         }

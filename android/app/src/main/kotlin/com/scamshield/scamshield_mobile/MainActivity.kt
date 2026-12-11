@@ -480,6 +480,21 @@ class MainActivity : FlutterActivity() {
                     delayBeforeScanMs = 0L,
                 )
             }
+            "set_api_url" -> {
+                intent.getStringExtra("api_base_url")?.let { url ->
+                    val current = PostCallConfigStore.load(applicationContext)
+                    PostCallConfigStore.save(applicationContext, current.autoSyncEnabled, url)
+                    PostCallConfigStore.updateLastStatus(applicationContext, "Đã cập nhật URL máy chủ: $url")
+                }
+            }
+            "retry_latest_failed" -> {
+                val latestFailed = AnalyzedCallStore.readAll(applicationContext)
+                    .firstOrNull { it["status"] == "FAILED" }
+                    ?.get("id") as? String
+                if (!latestFailed.isNullOrBlank()) {
+                    PostCallAnalysisClient.retryAnalysisAsync(applicationContext, latestFailed)
+                }
+            }
         }
     }
 

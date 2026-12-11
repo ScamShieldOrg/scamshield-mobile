@@ -294,11 +294,27 @@ object PostCallConfigStore {
         )
     }
 
+    fun normalizeBaseUrl(raw: String): String {
+        val cleaned = raw.trim().trimEnd('/')
+        if (cleaned.isEmpty()) return defaultApiBaseUrl()
+        if (cleaned.startsWith("http://", ignoreCase = true) ||
+            cleaned.startsWith("https://", ignoreCase = true)
+        ) {
+            return cleaned
+        }
+        val isLocal = cleaned.startsWith("10.") ||
+            cleaned.startsWith("127.") ||
+            cleaned.startsWith("192.168.") ||
+            cleaned.startsWith("172.") ||
+            cleaned.startsWith("localhost", ignoreCase = true)
+        return if (isLocal) "http://$cleaned" else "https://$cleaned"
+    }
+
     fun save(context: Context, autoSyncEnabled: Boolean, apiBaseUrl: String) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_SYNC, autoSyncEnabled)
-            .putString(KEY_API_BASE_URL, apiBaseUrl.trim().ifEmpty { defaultApiBaseUrl() })
+            .putString(KEY_API_BASE_URL, normalizeBaseUrl(apiBaseUrl))
             .apply()
     }
 

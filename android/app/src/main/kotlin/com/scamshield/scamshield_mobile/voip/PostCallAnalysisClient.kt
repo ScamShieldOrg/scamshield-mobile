@@ -163,9 +163,10 @@ object PostCallAnalysisClient {
                 ?: throw IllegalStateException("Không tìm thấy file ghi âm gốc trên máy.")
             val bytes = readRecordingBytes(appContext, resolvedUri)
             val prepLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
+            val normalizedBaseUrl = PostCallConfigStore.normalizeBaseUrl(config.apiBaseUrl)
             Log.i(
                 TAG,
-                "UPLOAD_START source=$sourceMode file=${record.filename} path=$relativePath bytes=${bytes.size} scan_latency_ms=$prepLatencyMs",
+                "UPLOAD_START source=$sourceMode url=$normalizedBaseUrl file=${record.filename} path=$relativePath bytes=${bytes.size} scan_latency_ms=$prepLatencyMs",
             )
             PostCallConfigStore.updateLastStatus(
                 appContext,
@@ -173,7 +174,7 @@ object PostCallAnalysisClient {
             )
 
             val response = uploadToPipeline(
-                apiBaseUrl = config.apiBaseUrl,
+                apiBaseUrl = normalizedBaseUrl,
                 audioBytes = bytes,
                 filename = record.filename,
                 callNumber = record.callNumber,
