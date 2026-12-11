@@ -12,6 +12,7 @@ import android.telecom.CallScreeningService
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.scamshield.scamshield_mobile.MainActivity
+import com.scamshield.scamshield_mobile.R
 
 class ScamCallScreeningService : CallScreeningService() {
     companion object {
@@ -86,7 +87,8 @@ class ScamCallScreeningService : CallScreeningService() {
         )
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setSmallIcon(R.drawable.ic_stat_scamshield)
+            .setColor(0xFFBA1A1A.toInt())
             .setContentTitle("Đã chặn cuộc gọi lừa đảo")
             .setContentText("Số $number nằm trong danh sách đen ScamShield.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)

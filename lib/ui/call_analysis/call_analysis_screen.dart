@@ -28,7 +28,8 @@ class CallAnalysisScreen extends StatefulWidget {
   State<CallAnalysisScreen> createState() => _CallAnalysisScreenState();
 }
 
-class _CallAnalysisScreenState extends State<CallAnalysisScreen> {
+class _CallAnalysisScreenState extends State<CallAnalysisScreen>
+    with WidgetsBindingObserver {
   final _searchController = TextEditingController();
 
   CallAnalysisSnapshot? _snapshot;
@@ -42,6 +43,7 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     String? configuredApiBase;
     try {
       configuredApiBase = ApiConfig.baseUrl;
@@ -55,14 +57,22 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen> {
     }
     _refresh();
     _eventSub = widget.gateway.events.listen((event) {
-      if (event != 'playback_changed') {
+      if (event == 'records_changed') {
         _refresh(showLoader: false);
       }
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refresh(showLoader: false);
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
     _analyzingPollTimer?.cancel();
     _searchController.dispose();

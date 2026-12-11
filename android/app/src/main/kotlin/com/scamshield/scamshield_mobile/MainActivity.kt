@@ -41,7 +41,11 @@ class MainActivity : FlutterActivity() {
     private var pickerResult: MethodChannel.Result? = null
     private var folderPickerResult: MethodChannel.Result? = null
     private var callAnalysisEventSink: EventChannel.EventSink? = null
+    private var pendingOpenCallRecordId: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val storeChangeListener: () -> Unit = {
+        mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+    }
     private val pickerRequest = 4101
     private val folderPickerRequest = 4106
 
@@ -271,9 +275,7 @@ class MainActivity : FlutterActivity() {
                     }
                 },
             )
-        AnalyzedCallStore.onStoreChanged = {
-            mainHandler.post { callAnalysisEventSink?.success("records_changed") }
-        }
+        AnalyzedCallStore.addListener(storeChangeListener)
         AudioPlaybackPlayer.onStateChanged = {
             mainHandler.post { callAnalysisEventSink?.success("playback_changed") }
         }
@@ -434,6 +436,12 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    "consumePendingOpenCallId" -> {
+                        val pending = pendingOpenCallRecordId
+                        pendingOpenCallRecordId = null
+                        result.success(pending)
+                    }
+
                     "toggleBlacklistNumber" -> {
                         val args = call.arguments as? Map<*, *>
                         val raw = (args?.get("number") as? String)?.trim().orEmpty()
@@ -456,11 +464,12 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        handleNotificationIntent(intent)
         handleProtoVoipIntent(intent)
     }
 
     override fun onDestroy() {
-        AnalyzedCallStore.onStoreChanged = null
+        AnalyzedCallStore.removeListener(storeChangeListener)
         AudioPlaybackPlayer.onStateChanged = null
         AudioPlaybackPlayer.stop()
         super.onDestroy()
@@ -468,7 +477,22 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
         handleProtoVoipIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val recordId = intent?.getStringExtra(PostCallAnalysisClient.EXTRA_OPEN_CALL_RECORD_ID)
+            ?.trim()
+            .orEmpty()
+        if (recordId.isEmpty()) return
+        if (callAnalysisEventSink != null) {
+            pendingOpenCallRecordId = null
+            mainHandler.post { callAnalysisEventSink?.success("open_call_detail:$recordId") }
+        } else {
+            pendingOpenCallRecordId = recordId
+        }
     }
 
     private fun handleProtoVoipIntent(intent: Intent?) {

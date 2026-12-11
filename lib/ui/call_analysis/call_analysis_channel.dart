@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 
 import 'call_analysis_models.dart';
 
 abstract class CallAnalysisGateway {
   Stream<String> get events;
+
+  Future<String?> consumePendingOpenCallId();
 
   Future<CallAnalysisSnapshot> getStatus();
 
@@ -60,12 +64,72 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
 
   static const _channel = MethodChannel('scamshield/voip_shield');
   static const _events = EventChannel('scamshield/call_analysis_events');
+  static Stream<String>? _sharedEvents;
+
+  static Stream<String> _createSharedEventsStream() {
+    final methodChannel = MethodChannel(_events.name, _events.codec);
+    late StreamController<String> controller;
+    late final Stream<String> stream;
+    controller = StreamController<String>.broadcast(
+      onListen: () async {
+        _events.binaryMessenger.setMessageHandler(_events.name, (
+          ByteData? reply,
+        ) async {
+          if (reply == null) {
+            if (identical(_sharedEvents, stream)) {
+              _sharedEvents = null;
+            }
+            if (!controller.isClosed) {
+              await controller.close();
+            }
+          } else if (!controller.isClosed) {
+            try {
+              final decoded = _events.codec.decodeEnvelope(reply);
+              controller.add(decoded?.toString() ?? '');
+            } on PlatformException {
+              // Ignore platform stream error envelopes.
+            }
+          }
+          return null;
+        });
+        try {
+          await methodChannel.invokeMethod<void>('listen');
+        } on MissingPluginException {
+          // Ignored in non-Android test environments.
+        } on PlatformException {
+          // Ignored when native stream activation fails.
+        }
+      },
+      onCancel: () async {
+        _events.binaryMessenger.setMessageHandler(_events.name, null);
+        try {
+          await methodChannel.invokeMethod<void>('cancel');
+        } on MissingPluginException {
+          // Ignored in non-Android test environments.
+        } on PlatformException {
+          // Ignored when native stream cancellation fails.
+        }
+      },
+    );
+    stream = controller.stream.handleError((_) {});
+    return stream;
+  }
 
   @override
-  Stream<String> get events => _events
-      .receiveBroadcastStream()
-      .map((event) => event?.toString() ?? '')
-      .handleError((_) {});
+  Stream<String> get events => _sharedEvents ??= _createSharedEventsStream();
+
+  @override
+  Future<String?> consumePendingOpenCallId() async {
+    try {
+      final raw = await _channel.invokeMethod<String>(
+        'consumePendingOpenCallId',
+      );
+      final trimmed = raw?.trim();
+      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    } on MissingPluginException {
+      return null;
+    }
+  }
 
   Map<String, dynamic> _asMap(Object? raw) {
     if (raw is Map<Object?, Object?>) {

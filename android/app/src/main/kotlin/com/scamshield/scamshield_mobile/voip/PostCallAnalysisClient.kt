@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.scamshield.scamshield_mobile.MainActivity
+import com.scamshield.scamshield_mobile.R
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
@@ -21,10 +22,66 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 
+data class PostCallNotificationContent(
+    val title: String,
+    val body: String,
+    val accentColorArgb: Int,
+    val isAlert: Boolean,
+)
+
+object PostCallNotificationFormatter {
+    fun format(entry: AnalyzedCallRecord): PostCallNotificationContent {
+        val formattedPhone = formatPhoneOrNull(entry.callNumber)
+        val suffix = if (formattedPhone != null) ": $formattedPhone" else ""
+        return when (entry.verdict.trim().uppercase(Locale.ROOT)) {
+            "SCAM_RISK", "SCAM", "HIGH" -> PostCallNotificationContent(
+                title = "Cảnh báo cuộc gọi lừa đảo$suffix",
+                body = "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+                accentColorArgb = 0xFFBA1A1A.toInt(),
+                isAlert = true,
+            )
+
+            "LOW_RISK", "SAFE", "HAM" -> PostCallNotificationContent(
+                title = "Cuộc gọi an toàn$suffix",
+                body = "Đã phân tích xong cuộc gọi. Không phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết.",
+                accentColorArgb = 0xFF047857.toInt(),
+                isAlert = false,
+            )
+
+            else -> PostCallNotificationContent(
+                title = "Đã phân tích cuộc gọi$suffix",
+                body = "Đã phân tích xong cuộc gọi. Chạm để xem chi tiết kết quả.",
+                accentColorArgb = 0xFF008CC7.toInt(),
+                isAlert = false,
+            )
+        }
+    }
+
+    private fun formatPhoneOrNull(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.equals("Unknown", ignoreCase = true)) {
+            return null
+        }
+        val cleaned = trimmed.filter { it.isDigit() || it == '+' }
+        if (cleaned.startsWith("+84") && (cleaned.length == 12 || cleaned.length == 13)) {
+            return "+84 ${cleaned.substring(3, 6)} ${cleaned.substring(6, 9)} ${cleaned.substring(9)}"
+        }
+        val onlyDigits = cleaned.filter { it.isDigit() }
+        if ((onlyDigits.length == 10 || onlyDigits.length == 11) && onlyDigits.startsWith("0")) {
+            return "${onlyDigits.substring(0, 4)} ${onlyDigits.substring(4, 7)} ${onlyDigits.substring(7)}"
+        }
+        return trimmed
+    }
+}
+
 object PostCallAnalysisClient {
+    const val ACTION_OPEN_CALL_DETAIL = "com.scamshield.scamshield_mobile.OPEN_CALL_DETAIL"
+    const val EXTRA_OPEN_CALL_RECORD_ID = "open_call_record_id"
+
     private const val TAG = "ScamShieldPostCall"
     private const val CHANNEL_ID = "scamshield_postcall_alerts"
     private const val MAX_UPLOAD_BYTES = 100_000_000L
@@ -33,7 +90,7 @@ object PostCallAnalysisClient {
     fun scanAndAnalyzeAsync(
         context: Context,
         trigger: EndedCallTrigger?,
-        delayBeforeScanMs: Long = 3_000L,
+        delayBeforeScanMs: Long = 2_000L,
         onComplete: (() -> Unit)? = null,
     ) {
         val appContext = context.applicationContext
@@ -49,12 +106,12 @@ object PostCallAnalysisClient {
                 }
 
                 val scanStartElapsed = SystemClock.elapsedRealtime()
-                val (sourceMode, candidates) = RecordingFolderScanner.resolveCandidates(
+                var (sourceMode, candidates) = RecordingFolderScanner.resolveCandidates(
                     appContext,
                     config.recordingTreeUri,
                 )
-                val processed = AnalyzedCallStore.loadProcessedKeys(appContext)
-                val match = RecordingFolderScanner.selectMatchingRecording(
+                var processed = AnalyzedCallStore.loadProcessedKeys(appContext)
+                var match = RecordingFolderScanner.selectMatchingRecording(
                     candidates = candidates,
                     processedKeys = processed,
                     callStartMs = trigger?.callStartMs,
@@ -62,6 +119,24 @@ object PostCallAnalysisClient {
                     callNumber = trigger?.callNumber,
                     requireCallPath = (sourceMode == "MEDIA_STORE"),
                 )
+                if (match == null && trigger != null) {
+                    Thread.sleep(2_000L)
+                    val retryResolved = RecordingFolderScanner.resolveCandidates(
+                        appContext,
+                        config.recordingTreeUri,
+                    )
+                    sourceMode = retryResolved.first
+                    candidates = retryResolved.second
+                    processed = AnalyzedCallStore.loadProcessedKeys(appContext)
+                    match = RecordingFolderScanner.selectMatchingRecording(
+                        candidates = candidates,
+                        processedKeys = processed,
+                        callStartMs = trigger.callStartMs,
+                        callEndMs = trigger.callEndMs,
+                        callNumber = trigger.callNumber,
+                        requireCallPath = (sourceMode == "MEDIA_STORE"),
+                    )
+                }
                 val scanLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
 
                 if (match == null) {
@@ -259,8 +334,8 @@ object PostCallAnalysisClient {
                 "ANALYZED recordingId=${completed.serverRecordingId} verdict=${completed.verdict} tier=${completed.tierExecuted} stt_ms=${completed.sttLatencyMs} ai_ms=${completed.aiLatencyMs}",
             )
 
-            if (completed.verdict.equals("SCAM_RISK", ignoreCase = true)) {
-                showPostCallAlertNotification(appContext, completed)
+            if (completed.status == AnalyzedCallRecord.STATUS_COMPLETED) {
+                showPostCallResultNotification(appContext, completed)
             }
         } catch (error: Exception) {
             val message = error.message?.take(220) ?: "Không thể kết nối máy chủ ScamShield."
@@ -510,43 +585,48 @@ object PostCallAnalysisClient {
         }
     }
 
-    private fun showPostCallAlertNotification(context: Context, entry: AnalyzedCallRecord) {
+    private fun showPostCallResultNotification(context: Context, entry: AnalyzedCallRecord) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "ScamShield Cảnh báo cuộc gọi lừa đảo",
+                "ScamShield Kết quả phân tích cuộc gọi",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Cảnh báo phát hiện dấu hiệu lừa đảo từ bản ghi âm cuộc gọi"
+                description = "Thông báo kết quả phân tích bản ghi âm cuộc gọi"
             }
             manager.createNotificationChannel(channel)
         }
 
+        val content = PostCallNotificationFormatter.format(entry)
+        val notificationId = entry.id.hashCode()
         val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            action = ACTION_OPEN_CALL_DETAIL
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_CALL_RECORD_ID, entry.id)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            4107,
+            notificationId,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val preview = entry.transcript.take(140)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
-            .setContentTitle("Cảnh báo cuộc gọi lừa đảo: ${entry.callNumber}")
-            .setContentText(entry.summary.ifBlank { "Phát hiện dấu hiệu lừa đảo trong cuộc gọi." })
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText("${entry.summary}\nDấu hiệu: ${entry.evidence.joinToString(", ")}\nLời thoại: \"$preview\""),
+            .setSmallIcon(R.drawable.ic_stat_scamshield)
+            .setColor(content.accentColorArgb)
+            .setContentTitle(content.title)
+            .setContentText(content.body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(content.body))
+            .setPriority(
+                if (content.isAlert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
             )
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
 
-        manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
+        manager.notify(notificationId, notification)
     }
 }

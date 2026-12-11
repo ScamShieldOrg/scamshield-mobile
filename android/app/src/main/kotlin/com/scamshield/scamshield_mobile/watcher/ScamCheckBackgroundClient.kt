@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.scamshield.scamshield_mobile.MainActivity
+import com.scamshield.scamshield_mobile.R
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -225,7 +226,8 @@ object ScamCheckBackgroundClient {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setSmallIcon(R.drawable.ic_stat_scamshield)
+            .setColor(0xFFBA1A1A.toInt())
             .setContentTitle("Cảnh báo ${message.source.name}: $verdict")
             .setContentText("${message.sender}: $summary")
             .setStyle(NotificationCompat.BigTextStyle().bigText("${message.sender}\n$summary\n\nNội dung: ${message.body}"))

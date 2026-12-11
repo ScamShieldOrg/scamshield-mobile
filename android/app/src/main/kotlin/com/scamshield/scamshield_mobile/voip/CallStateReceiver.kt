@@ -50,7 +50,7 @@ class CallStateReceiver : BroadcastReceiver() {
                     PostCallAnalysisClient.scanAndAnalyzeAsync(
                         context = appContext,
                         trigger = endedTrigger,
-                        delayBeforeScanMs = 3_000L,
+                        delayBeforeScanMs = 2_000L,
                     ) {
                         pending.finish()
                     }

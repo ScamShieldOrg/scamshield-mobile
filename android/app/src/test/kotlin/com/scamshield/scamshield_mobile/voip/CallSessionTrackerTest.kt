@@ -1,6 +1,7 @@
 package com.scamshield.scamshield_mobile.voip
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -213,5 +214,148 @@ class CallSessionTrackerTest {
         assertEquals(0.0, applied.riskScore, 0.001)
         assertEquals("A: Xin chào\nB: Chào bạn", applied.transcript)
         assertTrue(applied.evidence.isEmpty())
+    }
+
+    @Test
+    fun postCallNotificationFormatterFormatsScamRiskAndNeverLeaksTranscriptOrSummary() {
+        val scamRecord = AnalyzedCallRecord(
+            id = "rec-scam-1",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 120_000L,
+            durationSec = 20L,
+            filename = "scam.m4a",
+            audioUri = "content://media/10",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            verdict = "SCAM_RISK",
+            riskScore = 0.94,
+            tierExecuted = 2,
+            summary = "Giả danh công an yêu cầu chuyển khoản",
+            transcript = "A: Chuyển tiền ngay vào tài khoản mật.",
+            evidence = listOf("Đe dọa bắt giữ", "Yêu cầu mã OTP"),
+        )
+
+        val formatted = PostCallNotificationFormatter.format(scamRecord)
+        assertEquals("Cảnh báo cuộc gọi lừa đảo: 0947 979 716", formatted.title)
+        assertEquals(
+            "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            formatted.body,
+        )
+        assertEquals(0xFFBA1A1A.toInt(), formatted.accentColorArgb)
+        assertTrue(formatted.isAlert)
+
+        val combined = "${formatted.title}\n${formatted.body}"
+        assertFalse(combined.contains("Chuyển tiền"))
+        assertFalse(combined.contains("Giả danh công an"))
+        assertFalse(combined.contains("Đe dọa bắt giữ"))
+        assertFalse(combined.contains("OTP"))
+        assertFalse(combined.contains("0.94"))
+
+        val plus84Formatted = PostCallNotificationFormatter.format(
+            scamRecord.copy(callNumber = "+84947979716", verdict = "high"),
+        )
+        assertEquals("Cảnh báo cuộc gọi lừa đảo: +84 947 979 716", plus84Formatted.title)
+        assertTrue(plus84Formatted.isAlert)
+    }
+
+    @Test
+    fun postCallNotificationFormatterFormatsLowRiskAndUnknownVerdicts() {
+        val base = AnalyzedCallRecord(
+            id = "rec-safe-1",
+            callNumber = "02812345678",
+            direction = AnalyzedCallRecord.DIRECTION_OUTGOING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 130_000L,
+            durationSec = 30L,
+            filename = "safe.m4a",
+            audioUri = "content://media/11",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            verdict = "LOW_RISK",
+            summary = "Cuộc gọi giao hàng bình thường",
+            transcript = "A: Anh ra nhận hàng nhé.",
+        )
+
+        val lowRisk = PostCallNotificationFormatter.format(base)
+        assertEquals("Cuộc gọi an toàn: 0281 234 5678", lowRisk.title)
+        assertEquals(
+            "Đã phân tích xong cuộc gọi. Không phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết.",
+            lowRisk.body,
+        )
+        assertEquals(0xFF047857.toInt(), lowRisk.accentColorArgb)
+        assertFalse(lowRisk.isAlert)
+        assertFalse(lowRisk.body.contains("giao hàng"))
+        assertFalse(lowRisk.body.contains("nhận hàng"))
+
+        val hamFormatted = PostCallNotificationFormatter.format(base.copy(verdict = "ham"))
+        assertEquals(lowRisk, hamFormatted)
+
+        val unknown = PostCallNotificationFormatter.format(
+            base.copy(callNumber = "0782513469", verdict = "UNKNOWN"),
+        )
+        assertEquals("Đã phân tích cuộc gọi: 0782 513 469", unknown.title)
+        assertEquals(
+            "Đã phân tích xong cuộc gọi. Chạm để xem chi tiết kết quả.",
+            unknown.body,
+        )
+        assertEquals(0xFF008CC7.toInt(), unknown.accentColorArgb)
+        assertFalse(unknown.isAlert)
+    }
+
+    @Test
+    fun postCallNotificationFormatterOmitsUnknownOrBlankPhoneFromTitle() {
+        val base = AnalyzedCallRecord(
+            id = "rec-anon-1",
+            callNumber = "Unknown",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 110_000L,
+            durationSec = 10L,
+            filename = "anon.m4a",
+            audioUri = "content://media/12",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            verdict = "SCAM_RISK",
+        )
+
+        assertEquals("Cảnh báo cuộc gọi lừa đảo", PostCallNotificationFormatter.format(base).title)
+        assertEquals(
+            "Cuộc gọi an toàn",
+            PostCallNotificationFormatter.format(base.copy(callNumber = "  ", verdict = "SAFE")).title,
+        )
+        assertEquals(
+            "Đã phân tích cuộc gọi",
+            PostCallNotificationFormatter.format(base.copy(callNumber = "", verdict = "UNKNOWN")).title,
+        )
+    }
+
+    @Test
+    fun analyzedCallStoreNotifiesMultipleListenersAndIsolatesRemoval() {
+        var firstCalls = 0
+        var secondCalls = 0
+        val firstListener: () -> Unit = { firstCalls += 1 }
+        val secondListener: () -> Unit = { secondCalls += 1 }
+
+        try {
+            AnalyzedCallStore.addListener(firstListener)
+            AnalyzedCallStore.addListener(firstListener)
+            AnalyzedCallStore.addListener(secondListener)
+
+            AnalyzedCallStore.notifyListeners()
+            assertEquals(1, firstCalls)
+            assertEquals(1, secondCalls)
+
+            AnalyzedCallStore.removeListener(firstListener)
+            AnalyzedCallStore.notifyListeners()
+            assertEquals(1, firstCalls)
+            assertEquals(2, secondCalls)
+
+            AnalyzedCallStore.removeListener(secondListener)
+            AnalyzedCallStore.notifyListeners()
+            assertEquals(1, firstCalls)
+            assertEquals(2, secondCalls)
+        } finally {
+            AnalyzedCallStore.removeListener(firstListener)
+            AnalyzedCallStore.removeListener(secondListener)
+        }
     }
 }

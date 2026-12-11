@@ -34,7 +34,8 @@ class CallAnalysisDetailScreen extends StatefulWidget {
       _CallAnalysisDetailScreenState();
 }
 
-class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
+class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
+    with WidgetsBindingObserver {
   static const _speeds = [1.0, 1.5, 2.0];
 
   late AnalyzedCallItem _record;
@@ -52,13 +53,14 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _record = widget.initialRecord;
     _isBlacklisted = widget.initialBlacklisted;
     _syncPlaybackState();
     _eventSub = widget.gateway.events.listen((event) {
       if (event == 'playback_changed') {
         _syncPlaybackState();
-      } else {
+      } else if (event == 'records_changed') {
         _reloadRecord();
       }
     });
@@ -66,7 +68,15 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _reloadRecord();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
     _playbackTimer?.cancel();
     _analyzingPollTimer?.cancel();
@@ -270,8 +280,17 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
               borderColor: borderColor,
               secondaryInk: secondaryInk,
             ),
+            if (_record.hasAudio) ...[
+              const SizedBox(height: 14),
+              _buildAudioRecordingCard(
+                context,
+                cardColor: cardColor,
+                borderColor: borderColor,
+                secondaryInk: secondaryInk,
+              ),
+            ],
             const SizedBox(height: 14),
-            _buildAnalysisAndAudioCard(
+            _buildAnalysisCard(
               context,
               cardColor: cardColor,
               borderColor: borderColor,
@@ -425,7 +444,81 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
     );
   }
 
-  Widget _buildAnalysisAndAudioCard(
+  Widget _buildAudioRecordingCard(
+    BuildContext context, {
+    required Color cardColor,
+    required Color borderColor,
+    required Color secondaryInk,
+  }) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final audioSurface = isDark
+        ? const Color(0xFF1F2A40)
+        : const Color(0xFFF3F6FB);
+
+    return Container(
+      key: const Key('call_audio_section_card'),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+            child: Row(
+              children: [
+                const Text(
+                  'Bản ghi âm cuộc gọi',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+                const Spacer(),
+                Icon(
+                  Icons.graphic_eq_rounded,
+                  size: 16,
+                  color: secondaryInk,
+                ),
+              ],
+            ),
+          ),
+          Divider(height: 1, color: borderColor),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildAudioPlayerStrip(
+                  context,
+                  audioSurface: audioSurface,
+                  borderColor: borderColor,
+                  secondaryInk: secondaryInk,
+                ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: _transcriptExpanded
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: _buildDialogueTranscript(
+                            context,
+                            surfaceColor: audioSurface,
+                            borderColor: borderColor,
+                            secondaryInk: secondaryInk,
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAnalysisCard(
     BuildContext context, {
     required Color cardColor,
     required Color borderColor,
@@ -433,11 +526,12 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final colors = Theme.of(context).colorScheme;
-    final audioSurface = isDark
+    final progressSurface = isDark
         ? const Color(0xFF1F2A40)
         : const Color(0xFFF3F6FB);
 
     return Container(
+      key: const Key('call_ai_analysis_card'),
       decoration: BoxDecoration(
         color: cardColor,
         borderRadius: BorderRadius.circular(18),
@@ -474,7 +568,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: audioSurface,
+                  color: progressSurface,
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Column(
@@ -615,31 +709,6 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
                   ],
                 ),
               ],
-            ],
-            if (_record.hasAudio) ...[
-              const SizedBox(height: 16),
-              _buildAudioPlayerStrip(
-                context,
-                audioSurface: audioSurface,
-                borderColor: borderColor,
-                secondaryInk: secondaryInk,
-              ),
-              AnimatedSize(
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.topCenter,
-                child: _transcriptExpanded
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: _buildDialogueTranscript(
-                          context,
-                          surfaceColor: audioSurface,
-                          borderColor: borderColor,
-                          secondaryInk: secondaryInk,
-                        ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
             ],
           ],
         ),

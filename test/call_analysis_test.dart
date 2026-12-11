@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scamshield_mobile/app/app.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
@@ -13,23 +15,33 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   _FakeCallAnalysisGateway({
     required List<AnalyzedCallItem> initialCalls,
     List<String> blacklist = const [],
+    this.pendingOpenCallId,
   }) : _calls = List<AnalyzedCallItem>.from(initialCalls),
        _blacklist = List<String>.from(blacklist);
 
   final _eventController = StreamController<String>.broadcast();
   final List<AnalyzedCallItem> _calls;
   final List<String> _blacklist;
+  String? pendingOpenCallId;
   AudioPlaybackState _playback = const AudioPlaybackState();
   String? lastRetriedId;
   String? lastDeletedId;
   String? lastAuthToken;
   String? lastSyncedApiBaseUrl;
 
-  void updateCalls(List<AnalyzedCallItem> next) {
+  void emitEvent(String event) {
+    _eventController.add(event);
+  }
+
+  void setCallsSilently(List<AnalyzedCallItem> next) {
     _calls
       ..clear()
       ..addAll(next);
-    _eventController.add('records_changed');
+  }
+
+  void updateCalls(List<AnalyzedCallItem> next) {
+    setCallsSilently(next);
+    emitEvent('records_changed');
   }
 
   void dispose() {
@@ -38,6 +50,13 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
 
   @override
   Stream<String> get events => _eventController.stream;
+
+  @override
+  Future<String?> consumePendingOpenCallId() async {
+    final next = pendingOpenCallId;
+    pendingOpenCallId = null;
+    return next;
+  }
 
   @override
   Future<CallAnalysisSnapshot> getStatus() async {
@@ -357,6 +376,41 @@ void main() {
       expect(find.text('Lịch sử cuộc gọi'), findsOneWidget);
       expect(find.text('18 giây'), findsOneWidget);
 
+      // Audio recording card is a separate card strictly ABOVE AI analysis card
+      final audioCard = find.byKey(const Key('call_audio_section_card'));
+      final aiCard = find.byKey(const Key('call_ai_analysis_card'));
+      expect(audioCard, findsOneWidget);
+      expect(aiCard, findsOneWidget);
+      expect(
+        find.descendant(
+          of: audioCard,
+          matching: find.text('Bản ghi âm cuộc gọi'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: aiCard, matching: find.text('Kết quả phân tích AI')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: audioCard,
+          matching: find.byKey(const Key('audio_play_pause_button')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: aiCard,
+          matching: find.byKey(const Key('audio_play_pause_button')),
+        ),
+        findsNothing,
+      );
+      final audioRect = tester.getRect(audioCard);
+      final aiRect = tester.getRect(aiCard);
+      expect(audioRect.top, lessThan(aiRect.top));
+      expect(audioRect.bottom, lessThanOrEqualTo(aiRect.top));
+
       // Transcript is collapsed by default
       expect(
         find.byKey(const Key('transcript_dialogue_container')),
@@ -373,11 +427,14 @@ void main() {
       await tester.pump();
       expect(find.text('1.5x'), findsOneWidget);
 
-      // Tap dropdown button at end of audio bar -> A/B transcript appears
+      // Tap dropdown button at end of audio bar -> A/B transcript appears inside audio card
       await tester.tap(find.byKey(const Key('transcript_dropdown_button')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const Key('transcript_dialogue_container')),
+        find.descendant(
+          of: audioCard,
+          matching: find.byKey(const Key('transcript_dialogue_container')),
+        ),
         findsOneWidget,
       );
       expect(find.text('A'), findsOneWidget);
@@ -389,6 +446,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      await tester.ensureVisible(
+        find.byKey(const Key('action_toggle_blacklist')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
       await tester.pumpAndSettle();
       expect(
@@ -463,6 +524,211 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    },
+  );
+
+  test(
+    'MethodChannelCallAnalysisGateway shares one EventChannel subscription across listeners and handles MissingPluginException',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const eventChannelName = 'scamshield/call_analysis_events';
+      const methodChannelName = 'scamshield/voip_shield';
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+      var listenCalls = 0;
+      var cancelCalls = 0;
+      messenger.setMockMethodCallHandler(const MethodChannel(eventChannelName), (
+        call,
+      ) async {
+        if (call.method == 'listen') listenCalls++;
+        if (call.method == 'cancel') cancelCalls++;
+        return null;
+      });
+      messenger.setMockMethodCallHandler(
+        const MethodChannel(methodChannelName),
+        (call) async {
+          if (call.method == 'consumePendingOpenCallId') return 'call-42';
+          return null;
+        },
+      );
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(
+          const MethodChannel(eventChannelName),
+          null,
+        );
+        messenger.setMockMethodCallHandler(
+          const MethodChannel(methodChannelName),
+          null,
+        );
+      });
+
+      const gateway = MethodChannelCallAnalysisGateway();
+      expect(await gateway.consumePendingOpenCallId(), 'call-42');
+
+      final listEvents = <String>[];
+      final detailEvents = <String>[];
+      final listSub = gateway.events.listen(listEvents.add);
+      final detailSub = gateway.events.listen(detailEvents.add);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(listenCalls, 1);
+      expect(cancelCalls, 0);
+
+      // Popping detail screen cancels only its subscription, keeping platform stream active
+      await detailSub.cancel();
+      await Future<void>.delayed(Duration.zero);
+      expect(cancelCalls, 0);
+
+      final envelope = const StandardMethodCodec().encodeSuccessEnvelope(
+        'records_changed',
+      );
+      await messenger.handlePlatformMessage(
+        eventChannelName,
+        envelope,
+        (_) {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(listEvents, ['records_changed']);
+      expect(detailEvents, isEmpty);
+
+      await listSub.cancel();
+      await Future<void>.delayed(Duration.zero);
+      expect(cancelCalls, 1);
+
+      // MissingPluginException returns null cleanly
+      messenger.setMockMethodCallHandler(
+        const MethodChannel(methodChannelName),
+        null,
+      );
+      expect(await gateway.consumePendingOpenCallId(), isNull);
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisScreen keeps receiving live updates after popping detail and refreshes on app resume',
+    (tester) async {
+      final first = _sampleItem(
+        id: 'c1',
+        number: '0947979716',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.lowRisk,
+      );
+      final gateway = _FakeCallAnalysisGateway(initialCalls: [first]);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('0947 979 716'), findsOneWidget);
+
+      // Open detail and pop back to list
+      await tester.tap(find.text('0947 979 716'));
+      await tester.pumpAndSettle();
+      expect(find.text('Chi tiết cuộc gọi'), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Phân tích cuộc gọi lừa đảo'), findsOneWidget);
+
+      // EventChannel push still updates list after popping detail
+      final second = _sampleItem(
+        id: 'c2',
+        number: '0901222333',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.scamRisk,
+      );
+      gateway.updateCalls([second, first]);
+      await tester.pumpAndSettle();
+      expect(find.text('0901 222 333'), findsOneWidget);
+
+      // AppLifecycleState.resumed triggers automatic refresh without manual reload or event push
+      final third = _sampleItem(
+        id: 'c3',
+        number: '0909888777',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.scamRisk,
+      );
+      gateway.setCallsSilently([third, second, first]);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(find.text('0909 888 777'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ScamShieldApp deep-links to CallAnalysisDetailScreen on open_call_detail stream event without duplicate push',
+    (tester) async {
+      final target = _sampleItem(
+        id: 'deep-1',
+        number: '0933444555',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.scamRisk,
+        transcript: 'A: Chuyển tiền ngay.\nB: Không.',
+        evidence: const ['Chuyển tiền'],
+      );
+      final gateway = _FakeCallAnalysisGateway(initialCalls: [target]);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          restoreSessionOnStart: false,
+          callAnalysisGateway: gateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Chi tiết cuộc gọi'), findsNothing);
+
+      gateway.emitEvent('open_call_detail:deep-1');
+      await tester.pumpAndSettle();
+      expect(find.text('Chi tiết cuộc gọi'), findsOneWidget);
+      expect(find.text('0933 444 555'), findsOneWidget);
+
+      // Duplicate event for already-open record does not push a second route
+      gateway.emitEvent('open_call_detail:deep-1');
+      await tester.pumpAndSettle();
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Chi tiết cuộc gọi'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'ScamShieldApp deep-links to CallAnalysisDetailScreen from cold-start consumePendingOpenCallId',
+    (tester) async {
+      final coldTarget = _sampleItem(
+        id: 'cold-1',
+        number: '0977888999',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.scamRisk,
+        transcript: 'A: Xác minh tài khoản ngân hàng.\nB: Để tôi kiểm tra.',
+      );
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: [coldTarget],
+        pendingOpenCallId: 'cold-1',
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          restoreSessionOnStart: false,
+          callAnalysisGateway: gateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Chi tiết cuộc gọi'), findsOneWidget);
+      expect(find.text('0977 888 999'), findsOneWidget);
     },
   );
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 
 data class CallHistoryEntry(
     val timestampMs: Long,
@@ -421,8 +422,21 @@ object AnalyzedCallStore {
     private const val KEY_MIGRATED = "migrated_from_v2"
     private const val MAX_ENTRIES = 60
 
-    @Volatile
-    var onStoreChanged: (() -> Unit)? = null
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun addListener(listener: () -> Unit) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
+    internal fun notifyListeners() {
+        for (listener in listeners) {
+            listener.invoke()
+        }
+    }
 
     fun upsertRecordList(existing: List<AnalyzedCallRecord>, incoming: AnalyzedCallRecord, maxEntries: Int = MAX_ENTRIES): List<AnalyzedCallRecord> {
         val mutable = existing.filterNot { it.id == incoming.id }.toMutableList()
@@ -441,7 +455,7 @@ object AnalyzedCallStore {
         val current = loadRecordsInternal(context)
         val updated = upsertRecordList(current, record)
         saveRecordsInternal(context, updated)
-        onStoreChanged?.invoke()
+        notifyListeners()
     }
 
     @Synchronized
@@ -463,7 +477,7 @@ object AnalyzedCallStore {
         val updated = deleteRecordFromList(current, id)
         if (updated.size == current.size) return false
         saveRecordsInternal(context, updated)
-        onStoreChanged?.invoke()
+        notifyListeners()
         return true
     }
 
@@ -491,7 +505,7 @@ object AnalyzedCallStore {
             .putStringSet(KEY_PROCESSED, emptySet())
             .putBoolean(KEY_MIGRATED, true)
             .apply()
-        onStoreChanged?.invoke()
+        notifyListeners()
     }
 
     private fun ensureMigrated(context: Context) {

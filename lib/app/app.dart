@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
@@ -9,9 +11,10 @@ import 'package:scamshield_mobile/data/repositories/dispute_repository.dart';
 import 'package:scamshield_mobile/data/repositories/my_reports_repository.dart';
 import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
 
-class ScamShieldApp extends StatelessWidget {
+class ScamShieldApp extends StatefulWidget {
   const ScamShieldApp({
     super.key,
     this.authRepository,
@@ -19,6 +22,7 @@ class ScamShieldApp extends StatelessWidget {
     this.disputeRepository,
     this.myReportsRepository,
     this.restoreSessionOnStart = true,
+    this.callAnalysisGateway = const MethodChannelCallAnalysisGateway(),
   });
 
   final AuthRepository? authRepository;
@@ -26,45 +30,138 @@ class ScamShieldApp extends StatelessWidget {
   final DisputeRepository? disputeRepository;
   final MyReportsRepository? myReportsRepository;
   final bool restoreSessionOnStart;
+  final CallAnalysisGateway callAnalysisGateway;
+
+  @override
+  State<ScamShieldApp> createState() => _ScamShieldAppState();
+}
+
+class _ScamShieldAppState extends State<ScamShieldApp> {
+  static const _openCallDetailPrefix = 'open_call_detail:';
+
+  final _navigatorKey = GlobalKey<NavigatorState>();
+  final Set<String> _activeCallDetailIds = <String>{};
+
+  late final AuthRepository _authRepository;
+  late final UserQuotaRepository _userQuotaRepository;
+  late final DisputeRepository _disputeRepository;
+  late final MyReportsRepository _myReportsRepository;
+  late final ValueNotifier<ThemeMode> _themeMode;
+  late final AuthState _authState;
+
+  StreamSubscription<String>? _callEventSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _authRepository = widget.authRepository ?? AuthRepository();
+    _userQuotaRepository = widget.userQuotaRepository ?? UserQuotaRepository();
+    _disputeRepository = widget.disputeRepository ?? DisputeRepository();
+    _myReportsRepository = widget.myReportsRepository ?? MyReportsRepository();
+    _themeMode = ValueNotifier(ThemeMode.light);
+    _authState = AuthState(authRepository: _authRepository);
+    if (widget.restoreSessionOnStart) {
+      _authState.initialize();
+    }
+
+    _subscribeCallEvents();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumePendingOpenCall();
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant ScamShieldApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.callAnalysisGateway != widget.callAnalysisGateway) {
+      _callEventSub?.cancel();
+      _subscribeCallEvents();
+    }
+  }
+
+  @override
+  void dispose() {
+    _callEventSub?.cancel();
+    _authState.dispose();
+    _themeMode.dispose();
+    super.dispose();
+  }
+
+  void _subscribeCallEvents() {
+    _callEventSub = widget.callAnalysisGateway.events.listen((event) {
+      if (!event.startsWith(_openCallDetailPrefix)) return;
+      final recordId = event.substring(_openCallDetailPrefix.length).trim();
+      if (recordId.isNotEmpty) {
+        _openCallDetailById(recordId);
+      }
+    });
+  }
+
+  Future<void> _consumePendingOpenCall() async {
+    if (!mounted) return;
+    try {
+      final pendingId =
+          await widget.callAnalysisGateway.consumePendingOpenCallId();
+      if (!mounted || pendingId == null || pendingId.trim().isEmpty) return;
+      await _openCallDetailById(pendingId.trim());
+    } catch (_) {
+      // Ignored when native platform channel is unavailable.
+    }
+  }
+
+  Future<void> _openCallDetailById(String recordId) async {
+    if (recordId.isEmpty || !_activeCallDetailIds.add(recordId)) {
+      return;
+    }
+    try {
+      final snapshot = await widget.callAnalysisGateway.getStatus();
+      if (!mounted) return;
+      final item = snapshot.analyzedCalls
+          .where((entry) => entry.id == recordId)
+          .firstOrNull;
+      final navigator = _navigatorKey.currentState;
+      if (item == null || navigator == null) return;
+
+      await navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => CallAnalysisDetailScreen(
+            initialRecord: item,
+            gateway: widget.callAnalysisGateway,
+            initialBlacklisted: snapshot.isNumberBlacklisted(item.callNumber),
+            accessToken: _authState.session?.accessToken,
+          ),
+        ),
+      );
+    } catch (_) {
+      // Ignored on MissingPluginException or channel failures.
+    } finally {
+      _activeCallDetailIds.remove(recordId);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final repository = authRepository ?? AuthRepository();
-    final quotaRepository = userQuotaRepository ?? UserQuotaRepository();
-    final disputes = disputeRepository ?? DisputeRepository();
-    final myReports = myReportsRepository ?? MyReportsRepository();
-
     return MultiProvider(
       providers: [
-        ListenableProvider<ValueNotifier<ThemeMode>>(
-          create: (_) => ValueNotifier(ThemeMode.light),
-          dispose: (_, mode) => mode.dispose(),
-        ),
-        Provider<AuthRepository>.value(value: repository),
-        Provider<UserQuotaRepository>.value(value: quotaRepository),
-        Provider<DisputeRepository>.value(value: disputes),
-        Provider<MyReportsRepository>.value(value: myReports),
-        ChangeNotifierProvider<AuthState>(
-          create: (_) {
-            final state = AuthState(authRepository: repository);
-            if (restoreSessionOnStart) {
-              state.initialize();
-            }
-            return state;
-          },
-        ),
+        ListenableProvider<ValueNotifier<ThemeMode>>.value(value: _themeMode),
+        Provider<AuthRepository>.value(value: _authRepository),
+        Provider<UserQuotaRepository>.value(value: _userQuotaRepository),
+        Provider<DisputeRepository>.value(value: _disputeRepository),
+        Provider<MyReportsRepository>.value(value: _myReportsRepository),
+        ChangeNotifierProvider<AuthState>.value(value: _authState),
         ChangeNotifierProxyProvider<AuthState, UserQuotaState>(
-          create: (_) => UserQuotaState(quotaRepository: quotaRepository),
+          create: (_) => UserQuotaState(quotaRepository: _userQuotaRepository),
           update: (_, authState, quotaState) {
             final state =
-                quotaState ?? UserQuotaState(quotaRepository: quotaRepository);
+                quotaState ??
+                UserQuotaState(quotaRepository: _userQuotaRepository);
             final token = authState.session?.accessToken;
             state.syncAccessToken(token);
             String? configuredApiBase;
             try {
               configuredApiBase = ApiConfig.baseUrl;
             } catch (_) {}
-            const MethodChannelCallAnalysisGateway().setAuthToken(
+            widget.callAnalysisGateway.setAuthToken(
               token,
               apiBaseUrl: configuredApiBase,
             );
@@ -74,6 +171,7 @@ class ScamShieldApp extends StatelessWidget {
       ],
       child: Consumer<ValueNotifier<ThemeMode>>(
         builder: (_, mode, _) => MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'ScamShield',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light,
