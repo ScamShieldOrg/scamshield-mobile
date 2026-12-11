@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
 import 'package:scamshield_mobile/app/user_quota_state.dart';
+import 'package:scamshield_mobile/core/config/api_config.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
 import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
 import 'package:scamshield_mobile/data/repositories/dispute_repository.dart';
@@ -59,7 +60,14 @@ class ScamShieldApp extends StatelessWidget {
                 quotaState ?? UserQuotaState(quotaRepository: quotaRepository);
             final token = authState.session?.accessToken;
             state.syncAccessToken(token);
-            const MethodChannelCallAnalysisGateway().setAuthToken(token);
+            String? configuredApiBase;
+            try {
+              configuredApiBase = ApiConfig.baseUrl;
+            } catch (_) {}
+            const MethodChannelCallAnalysisGateway().setAuthToken(
+              token,
+              apiBaseUrl: configuredApiBase,
+            );
             return state;
           },
         ),

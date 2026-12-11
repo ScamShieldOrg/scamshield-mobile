@@ -343,7 +343,12 @@ class MainActivity : FlutterActivity() {
                     "setAuthToken" -> {
                         val args = call.arguments as? Map<*, *>
                         val token = args?.get("token") as? String
+                        val apiBaseUrl = args?.get("apiBaseUrl") as? String
                         PostCallConfigStore.saveAuthToken(applicationContext, token)
+                        if (!apiBaseUrl.isNullOrBlank()) {
+                            PostCallConfigStore.saveDefaultApiBaseUrl(applicationContext, apiBaseUrl)
+                            WatcherStore.saveDefaultApiBaseUrl(applicationContext, apiBaseUrl)
+                        }
                         result.success(true)
                     }
 

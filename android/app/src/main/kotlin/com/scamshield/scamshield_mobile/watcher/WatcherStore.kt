@@ -30,6 +30,7 @@ object WatcherStore {
     private const val PREFS_NAME = "scamshield_watcher_proto"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_API_BASE_URL = "api_base_url"
+    private const val KEY_DEFAULT_API_BASE_URL = "default_api_base_url"
     private const val KEY_SMS_PREFIXES = "sms_prefixes"
     private const val KEY_ZALO_WHITELIST = "zalo_whitelist"
     private const val KEY_LOGS = "logs"
@@ -41,10 +42,12 @@ object WatcherStore {
     fun loadConfig(context: Context): WatcherConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val enabled = prefs.getBoolean(KEY_ENABLED, true)
-        val apiBaseUrl = prefs.getString(KEY_API_BASE_URL, DEFAULT_API_BASE_URL)
+        val syncedDefault = prefs.getString(KEY_DEFAULT_API_BASE_URL, null)?.trim().orEmpty()
+        val fallback = syncedDefault.ifEmpty { DEFAULT_API_BASE_URL }
+        val apiBaseUrl = prefs.getString(KEY_API_BASE_URL, null)
             ?.trim()
             .orEmpty()
-            .ifEmpty { DEFAULT_API_BASE_URL }
+            .ifEmpty { fallback }
         val smsRaw = prefs.getString(KEY_SMS_PREFIXES, "0987,0999") ?: ""
         val zaloRaw = prefs.getString(KEY_ZALO_WHITELIST, "Gia dinh,Me") ?: ""
         return WatcherConfig(
@@ -53,6 +56,16 @@ object WatcherStore {
             smsPrefixes = splitCsv(smsRaw),
             zaloWhitelist = splitCsv(zaloRaw),
         )
+    }
+
+    fun saveDefaultApiBaseUrl(context: Context, apiBaseUrl: String?) {
+        val cleaned = apiBaseUrl?.trim()?.trimEnd('/').orEmpty()
+        if (cleaned.isEmpty()) return
+        val normalized = if (cleaned.endsWith("/api", ignoreCase = true)) cleaned else "$cleaned/api"
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DEFAULT_API_BASE_URL, normalized)
+            .apply()
     }
 
     fun saveConfig(

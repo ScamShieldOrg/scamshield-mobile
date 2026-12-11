@@ -23,6 +23,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   String? lastRetriedId;
   String? lastDeletedId;
   String? lastAuthToken;
+  String? lastSyncedApiBaseUrl;
 
   void updateCalls(List<AnalyzedCallItem> next) {
     _calls
@@ -62,8 +63,9 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   }) async {}
 
   @override
-  Future<void> setAuthToken(String? token) async {
+  Future<void> setAuthToken(String? token, {String? apiBaseUrl}) async {
     lastAuthToken = token;
+    lastSyncedApiBaseUrl = apiBaseUrl;
   }
 
   @override
@@ -450,6 +452,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       expect(gateway.lastAuthToken, 'jwt-abc-123');
+      expect(gateway.lastSyncedApiBaseUrl, isNotNull);
       expect(find.text('Đang tải lên 45%'), findsOneWidget);
 
       await tester.tap(find.text('0988 111 222'));

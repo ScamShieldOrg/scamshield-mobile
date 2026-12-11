@@ -149,6 +149,22 @@ class CallSessionTrackerTest {
             "http://127.0.0.1:8080/api/audio/recordings/analyze",
             PostCallConfigStore.resolveAudioEndpoint("127.0.0.1:8080", "/api/audio/recordings/analyze"),
         )
+        assertEquals(
+            "https://example.ngrok-free.dev",
+            PostCallConfigStore.resolveEffectiveBaseUrl(
+                overrideUrl = null,
+                syncedDefaultUrl = "https://example.ngrok-free.dev/api",
+                fallbackUrl = "http://127.0.0.1:8080",
+            ),
+        )
+        assertEquals(
+            "http://172.16.1.50:8080",
+            PostCallConfigStore.resolveEffectiveBaseUrl(
+                overrideUrl = "http://172.16.1.50:8080/api",
+                syncedDefaultUrl = "https://example.ngrok-free.dev/api",
+                fallbackUrl = "http://127.0.0.1:8080",
+            ),
+        )
     }
 
     @Test

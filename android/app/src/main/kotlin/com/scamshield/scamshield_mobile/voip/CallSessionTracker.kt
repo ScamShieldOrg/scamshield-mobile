@@ -285,6 +285,7 @@ object PostCallConfigStore {
     private const val PREFS_NAME = "scamshield_postcall_config_v3"
     private const val KEY_AUTO_SYNC = "auto_sync_enabled"
     private const val KEY_API_BASE_URL = "api_base_url"
+    private const val KEY_DEFAULT_API_BASE_URL = "default_api_base_url"
     private const val KEY_TREE_URI = "recording_tree_uri"
     private const val KEY_LAST_STATUS = "last_scan_status"
     private const val KEY_ACCESS_TOKEN = "access_token"
@@ -315,26 +316,44 @@ object PostCallConfigStore {
         return if (isLocal) "http://$cleaned" else "https://$cleaned"
     }
 
-    fun resolveAudioEndpoint(baseUrl: String, suffix: String): String {
-        val normalized = normalizeBaseUrl(baseUrl).trimEnd('/')
-        val root = if (normalized.endsWith("/api", ignoreCase = true)) {
+    fun stripApiSuffix(raw: String): String {
+        val normalized = normalizeBaseUrl(raw).trimEnd('/')
+        return if (normalized.endsWith("/api", ignoreCase = true)) {
             normalized.substring(0, normalized.length - 4)
         } else {
             normalized
         }
+    }
+
+    fun resolveAudioEndpoint(baseUrl: String, suffix: String): String {
+        val root = stripApiSuffix(baseUrl)
         val cleanSuffix = if (suffix.startsWith("/")) suffix else "/$suffix"
         return "$root$cleanSuffix"
+    }
+
+    fun resolveEffectiveBaseUrl(
+        overrideUrl: String?,
+        syncedDefaultUrl: String?,
+        fallbackUrl: String,
+    ): String {
+        val explicit = overrideUrl?.trim().orEmpty()
+        if (explicit.isNotEmpty()) return stripApiSuffix(explicit)
+        val synced = syncedDefaultUrl?.trim().orEmpty()
+        if (synced.isNotEmpty()) return stripApiSuffix(synced)
+        return stripApiSuffix(fallbackUrl)
     }
 
     fun load(context: Context): PostCallConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val fallback = defaultApiBaseUrl()
+        val effectiveUrl = resolveEffectiveBaseUrl(
+            overrideUrl = prefs.getString(KEY_API_BASE_URL, null),
+            syncedDefaultUrl = prefs.getString(KEY_DEFAULT_API_BASE_URL, null),
+            fallbackUrl = fallback,
+        )
         return PostCallConfig(
             autoSyncEnabled = prefs.getBoolean(KEY_AUTO_SYNC, true),
-            apiBaseUrl = prefs.getString(KEY_API_BASE_URL, fallback)
-                ?.trim()
-                .orEmpty()
-                .ifEmpty { fallback },
+            apiBaseUrl = effectiveUrl,
             recordingTreeUri = prefs.getString(KEY_TREE_URI, "")?.trim().orEmpty(),
             lastScanStatus = prefs.getString(KEY_LAST_STATUS, "Chưa quét bản ghi âm nào.")?.trim().orEmpty(),
             accessToken = prefs.getString(KEY_ACCESS_TOKEN, "")?.trim().orEmpty(),
@@ -342,10 +361,29 @@ object PostCallConfigStore {
     }
 
     fun save(context: Context, autoSyncEnabled: Boolean, apiBaseUrl: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cleaned = apiBaseUrl.trim()
+        val syncedDefault = prefs.getString(KEY_DEFAULT_API_BASE_URL, "")?.trim().orEmpty()
+        val editor = prefs.edit().putBoolean(KEY_AUTO_SYNC, autoSyncEnabled)
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_API_BASE_URL)
+        } else {
+            val normalized = stripApiSuffix(cleaned)
+            if (syncedDefault.isNotEmpty() && normalized.equals(stripApiSuffix(syncedDefault), ignoreCase = true)) {
+                editor.remove(KEY_API_BASE_URL)
+            } else {
+                editor.putString(KEY_API_BASE_URL, normalized)
+            }
+        }
+        editor.apply()
+    }
+
+    fun saveDefaultApiBaseUrl(context: Context, apiBaseUrl: String?) {
+        val cleaned = apiBaseUrl?.trim().orEmpty()
+        if (cleaned.isEmpty()) return
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_AUTO_SYNC, autoSyncEnabled)
-            .putString(KEY_API_BASE_URL, normalizeBaseUrl(apiBaseUrl))
+            .putString(KEY_DEFAULT_API_BASE_URL, stripApiSuffix(cleaned))
             .apply()
     }
 

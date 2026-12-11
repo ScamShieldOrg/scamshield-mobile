@@ -12,7 +12,7 @@ abstract class CallAnalysisGateway {
     required String apiBaseUrl,
   });
 
-  Future<void> setAuthToken(String? token);
+  Future<void> setAuthToken(String? token, {String? apiBaseUrl});
 
   Future<void> uploadWithTranscript({
     required String id,
@@ -92,10 +92,12 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<void> setAuthToken(String? token) async {
+  Future<void> setAuthToken(String? token, {String? apiBaseUrl}) async {
     try {
       await _channel.invokeMethod<void>('setAuthToken', {
         'token': token ?? '',
+        if (apiBaseUrl != null && apiBaseUrl.trim().isNotEmpty)
+          'apiBaseUrl': apiBaseUrl.trim(),
       });
     } on MissingPluginException {
       // Ignored in non-Android test environments.

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
@@ -41,8 +42,16 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.accessToken != null && widget.accessToken!.isNotEmpty) {
-      widget.gateway.setAuthToken(widget.accessToken);
+    String? configuredApiBase;
+    try {
+      configuredApiBase = ApiConfig.baseUrl;
+    } catch (_) {}
+    if ((widget.accessToken != null && widget.accessToken!.isNotEmpty) ||
+        configuredApiBase != null) {
+      widget.gateway.setAuthToken(
+        widget.accessToken,
+        apiBaseUrl: configuredApiBase,
+      );
     }
     _refresh();
     _eventSub = widget.gateway.events.listen((event) {
