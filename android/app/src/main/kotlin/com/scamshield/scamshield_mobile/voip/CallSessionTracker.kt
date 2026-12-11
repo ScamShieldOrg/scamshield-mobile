@@ -187,16 +187,26 @@ object PostCallConfigStore {
     private const val KEY_API_BASE_URL = "api_base_url"
     private const val KEY_TREE_URI = "recording_tree_uri"
     private const val KEY_LAST_STATUS = "last_scan_status"
-    private const val DEFAULT_API_BASE_URL = "http://10.0.2.2:8090"
+
+    private fun defaultApiBaseUrl(): String {
+        val fp = android.os.Build.FINGERPRINT.lowercase()
+        val model = android.os.Build.MODEL.lowercase()
+        val hw = android.os.Build.HARDWARE.lowercase()
+        val isEmulator = fp.contains("generic") || fp.contains("emulator") ||
+            model.contains("sdk_gphone") || model.contains("emulator") ||
+            hw.contains("ranchu") || hw.contains("goldfish")
+        return if (isEmulator) "http://10.0.2.2:8090" else "http://127.0.0.1:8090"
+    }
 
     fun load(context: Context): PostCallConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val fallback = defaultApiBaseUrl()
         return PostCallConfig(
             autoSyncEnabled = prefs.getBoolean(KEY_AUTO_SYNC, true),
-            apiBaseUrl = prefs.getString(KEY_API_BASE_URL, DEFAULT_API_BASE_URL)
+            apiBaseUrl = prefs.getString(KEY_API_BASE_URL, fallback)
                 ?.trim()
                 .orEmpty()
-                .ifEmpty { DEFAULT_API_BASE_URL },
+                .ifEmpty { fallback },
             recordingTreeUri = prefs.getString(KEY_TREE_URI, "")?.trim().orEmpty(),
             lastScanStatus = prefs.getString(KEY_LAST_STATUS, "Chưa quét bản ghi âm nào.")?.trim().orEmpty(),
         )
@@ -206,7 +216,7 @@ object PostCallConfigStore {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_SYNC, autoSyncEnabled)
-            .putString(KEY_API_BASE_URL, apiBaseUrl.trim().ifEmpty { DEFAULT_API_BASE_URL })
+            .putString(KEY_API_BASE_URL, apiBaseUrl.trim().ifEmpty { defaultApiBaseUrl() })
             .apply()
     }
 
