@@ -20,6 +20,8 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.scamshield.scamshield_mobile.call.CallScreeningStore
+import com.scamshield.scamshield_mobile.voip.CallHistoryStore
+import com.scamshield.scamshield_mobile.voip.LiveMicSpeechStreamer
 import com.scamshield.scamshield_mobile.voip.ScamAlertOverlay
 import com.scamshield.scamshield_mobile.voip.VoiceStreamClient
 import com.scamshield.scamshield_mobile.watcher.IncomingMessage
@@ -256,7 +258,39 @@ class MainActivity : FlutterActivity() {
                     "getStatus" -> {
                         val base = VoiceStreamClient.status().toMutableMap()
                         base["overlayPermissionGranted"] = Settings.canDrawOverlays(this)
+                        base["micPermissionGranted"] = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        base["phoneStatePermissionGranted"] = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+                        base["callHistory"] = CallHistoryStore.readAll(this)
+                        base.putAll(LiveMicSpeechStreamer.status())
                         result.success(base)
+                    }
+
+                    "requestVoipPermissions" -> {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(
+                                Manifest.permission.RECORD_AUDIO,
+                                Manifest.permission.READ_PHONE_STATE,
+                                Manifest.permission.READ_CALL_LOG,
+                            ),
+                            4105,
+                        )
+                        result.success(true)
+                    }
+
+                    "startMicStt" -> {
+                        LiveMicSpeechStreamer.start(applicationContext)
+                        result.success(true)
+                    }
+
+                    "stopMicStt" -> {
+                        LiveMicSpeechStreamer.stop()
+                        result.success(true)
+                    }
+
+                    "clearCallHistory" -> {
+                        CallHistoryStore.clear(this)
+                        result.success(true)
                     }
 
                     "openOverlaySettings" -> {

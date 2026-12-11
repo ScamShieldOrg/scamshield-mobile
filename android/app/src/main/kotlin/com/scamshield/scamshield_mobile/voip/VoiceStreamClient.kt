@@ -72,6 +72,17 @@ object VoiceStreamClient {
                         "WS_EVENT type=${event.type} verdict=${event.verdict} tier1_ms=${event.tier1LatencyMs}",
                     )
                     if (event.type == "verdict" && event.isScamRisk()) {
+                        CallHistoryStore.append(
+                            appContext,
+                            CallHistoryEntry(
+                                timestampMs = System.currentTimeMillis(),
+                                number = event.callId.ifEmpty { "VoIP" },
+                                state = "ALERT",
+                                durationSec = 0L,
+                                transcriptPreview = event.evidence.joinToString(", "),
+                                verdict = event.verdict,
+                            ),
+                        )
                         ScamAlertOverlay.show(appContext, event, receivedElapsedMs) { renderMs ->
                             lastRenderLatencyMs = renderMs
                         }
@@ -119,6 +130,7 @@ object VoiceStreamClient {
             }
         }
         ScamAlertOverlay.dismiss(context)
+        LiveMicSpeechStreamer.stop()
     }
 
     fun status(): Map<String, Any?> = mapOf(
