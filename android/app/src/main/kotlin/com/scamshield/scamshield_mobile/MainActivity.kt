@@ -21,7 +21,9 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.scamshield.scamshield_mobile.call.CallScreeningStore
 import com.scamshield.scamshield_mobile.voip.CallHistoryStore
-import com.scamshield.scamshield_mobile.voip.LiveMicSpeechStreamer
+import com.scamshield.scamshield_mobile.voip.CallTranscriptStore
+import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
+import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
 import com.scamshield.scamshield_mobile.voip.ScamAlertOverlay
 import com.scamshield.scamshield_mobile.voip.VoiceStreamClient
 import com.scamshield.scamshield_mobile.watcher.IncomingMessage
@@ -36,7 +38,9 @@ import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
     private var pickerResult: MethodChannel.Result? = null
+    private var folderPickerResult: MethodChannel.Result? = null
     private val pickerRequest = 4101
+    private val folderPickerRequest = 4106
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -256,35 +260,64 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getStatus" -> {
-                        val base = VoiceStreamClient.status().toMutableMap()
-                        base["overlayPermissionGranted"] = Settings.canDrawOverlays(this)
-                        base["micPermissionGranted"] = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                        base["phoneStatePermissionGranted"] = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
-                        base["callHistory"] = CallHistoryStore.readAll(this)
-                        base.putAll(LiveMicSpeechStreamer.status())
-                        result.success(base)
-                    }
-
-                    "requestVoipPermissions" -> {
-                        ActivityCompat.requestPermissions(
-                            this,
-                            arrayOf(
-                                Manifest.permission.RECORD_AUDIO,
-                                Manifest.permission.READ_PHONE_STATE,
-                                Manifest.permission.READ_CALL_LOG,
+                        val config = PostCallConfigStore.load(this)
+                        result.success(
+                            mapOf(
+                                "autoSyncEnabled" to config.autoSyncEnabled,
+                                "apiBaseUrl" to config.apiBaseUrl,
+                                "recordingTreeUri" to config.recordingTreeUri,
+                                "lastScanStatus" to config.lastScanStatus,
+                                "phoneStatePermissionGranted" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED),
+                                "callLogPermissionGranted" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED),
+                                "notificationPermissionGranted" to hasNotificationPermission(),
+                                "callHistory" to CallHistoryStore.readAll(this),
+                                "transcripts" to CallTranscriptStore.readAll(this),
                             ),
-                            4105,
                         )
+                    }
+
+                    "saveConfig" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val enabled = args?.get("autoSyncEnabled") as? Boolean ?: true
+                        val apiBaseUrl = args?.get("apiBaseUrl") as? String ?: "http://10.0.2.2:8090"
+                        PostCallConfigStore.save(this, enabled, apiBaseUrl)
                         result.success(true)
                     }
 
-                    "startMicStt" -> {
-                        LiveMicSpeechStreamer.start(applicationContext)
+                    "requestPostCallPermissions" -> {
+                        val requested = mutableListOf(
+                            Manifest.permission.READ_PHONE_STATE,
+                            Manifest.permission.READ_CALL_LOG,
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            requested.add(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        ActivityCompat.requestPermissions(this, requested.toTypedArray(), 4105)
                         result.success(true)
                     }
 
-                    "stopMicStt" -> {
-                        LiveMicSpeechStreamer.stop()
+                    "pickRecordingFolder" -> {
+                        if (folderPickerResult != null) {
+                            result.error("busy", "Đang chọn thư mục.", null)
+                        } else {
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                                addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+                                )
+                            }
+                            folderPickerResult = result
+                            startActivityForResult(intent, folderPickerRequest)
+                        }
+                    }
+
+                    "scanLatestNow" -> {
+                        PostCallAnalysisClient.scanAndAnalyzeAsync(
+                            context = applicationContext,
+                            trigger = null,
+                            delayBeforeScanMs = 0L,
+                        )
                         result.success(true)
                     }
 
@@ -293,42 +326,8 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
-                    "openOverlaySettings" -> {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                            Uri.parse("package:$packageName"),
-                        )
-                        startActivity(intent)
-                        result.success(true)
-                    }
-
-                    "startSession" -> {
-                        val args = call.arguments as? Map<*, *>
-                        val wsUrl = args?.get("wsUrl") as? String ?: "ws://10.0.2.2:8090/ws/voice-stream"
-                        VoiceStreamClient.startSession(applicationContext, wsUrl)
-                        result.success(true)
-                    }
-
-                    "sendUtterance" -> {
-                        val args = call.arguments as? Map<*, *>
-                        val text = args?.get("text") as? String ?: ""
-                        val ts = (args?.get("tsSeconds") as? Number)?.toDouble() ?: 2.0
-                        VoiceStreamClient.sendAudioAndTranscript(text, ts)
-                        result.success(true)
-                    }
-
-                    "stopSession" -> {
-                        VoiceStreamClient.stopSession(applicationContext)
-                        result.success(true)
-                    }
-
-                    "dismissOverlay" -> {
-                        ScamAlertOverlay.dismiss(applicationContext)
-                        result.success(true)
-                    }
-
-                    "clearEvents" -> {
-                        VoiceStreamClient.clearEvents()
+                    "clearTranscripts" -> {
+                        CallTranscriptStore.clear(this)
                         result.success(true)
                     }
 
@@ -344,19 +343,25 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handleProtoVoipIntent(intent: Intent?) {
-        val action = intent?.getStringExtra("proto_p4_action") ?: return
-        val wsUrl = intent.getStringExtra("ws_url") ?: "ws://10.0.2.2:8090/ws/voice-stream"
+        val action = intent?.getStringExtra("proto_r2_action") ?: return
         when (action) {
-            "run_scam_test" -> {
-                VoiceStreamClient.startSession(applicationContext, wsUrl, "adb-p4-scam")
-                Handler(Looper.getMainLooper()).postDelayed({
-                    VoiceStreamClient.sendAudioAndTranscript(
-                        "Tôi gọi từ công an điều tra rửa tiền, yêu cầu chuyển tiền xác minh vào tài khoản tạm giữ và đọc mã OTP ngay.",
-                        2.5,
-                    )
-                }, 1200L)
+            "set_test_folder" -> {
+                val path = intent.getStringExtra("folder_path")
+                    ?: getExternalFilesDir("call_recordings")?.absolutePath
+                    ?: return
+                java.io.File(path).mkdirs()
+                PostCallConfigStore.saveRecordingTreeUri(applicationContext, path)
+                intent.getStringExtra("api_base_url")?.let { url ->
+                    PostCallConfigStore.save(applicationContext, true, url)
+                }
             }
-            "stop" -> VoiceStreamClient.stopSession(applicationContext)
+            "scan_now" -> {
+                PostCallAnalysisClient.scanAndAnalyzeAsync(
+                    context = applicationContext,
+                    trigger = null,
+                    delayBeforeScanMs = 0L,
+                )
+            }
         }
     }
 
@@ -430,6 +435,23 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == folderPickerRequest) {
+            val result = folderPickerResult ?: return
+            folderPickerResult = null
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) {
+                result.success(null)
+                return
+            }
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+            }
+            PostCallConfigStore.saveRecordingTreeUri(applicationContext, uri.toString())
+            PostCallConfigStore.updateLastStatus(applicationContext, "Đã gắn thư mục ghi âm cuộc gọi.")
+            result.success(uri.toString())
+            return
+        }
         if (requestCode != pickerRequest) return
         val result = pickerResult ?: return
         pickerResult = null

@@ -94,7 +94,7 @@ class HomeScreen extends StatelessWidget {
                           ),
                         ),
                         icon: const Icon(Icons.record_voice_over_outlined),
-                        label: const Text('Proto P4: VoIP Alert'),
+                        label: const Text('Proto R2: Hậu kiểm gọi'),
                       ),
                     ],
                   ),

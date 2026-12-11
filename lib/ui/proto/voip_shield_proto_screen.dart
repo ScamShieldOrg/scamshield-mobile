@@ -11,21 +11,19 @@ class VoipShieldProtoScreen extends StatefulWidget {
 class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
   static const _channel = MethodChannel('scamshield/voip_shield');
 
-  final _wsUrlController = TextEditingController(
-    text: 'ws://10.0.2.2:8090/ws/voice-stream',
+  final _apiBaseController = TextEditingController(
+    text: 'http://10.0.2.2:8090',
   );
 
-  bool _connected = false;
-  bool _overlayGranted = false;
-  bool _micGranted = false;
+  bool _autoSyncEnabled = true;
   bool _phoneStateGranted = false;
-  bool _overlayShowing = false;
-  bool _micSttListening = false;
-  String _micSttStatus = '';
-  String _lastTranscript = '';
-  int _lastRenderLatencyMs = -1;
-  List<Map<String, dynamic>> _events = const [];
+  bool _callLogGranted = false;
+  bool _notifGranted = false;
+  String _recordingTreeUri = '';
+  String _lastScanStatus = '';
+  bool _loading = true;
   List<Map<String, dynamic>> _callHistory = const [];
+  List<Map<String, dynamic>> _transcripts = const [];
 
   @override
   void initState() {
@@ -35,262 +33,321 @@ class _VoipShieldProtoScreenState extends State<VoipShieldProtoScreen> {
 
   @override
   void dispose() {
-    _wsUrlController.dispose();
+    _apiBaseController.dispose();
     super.dispose();
   }
 
   Future<void> _refresh() async {
-    final status = Map<String, dynamic>.from(
-      (await _channel.invokeMethod<Map<Object?, Object?>>('getStatus')) ?? {},
-    );
-    final rawEvents = status['events'] as List<Object?>? ?? const [];
-    final rawHistory = status['callHistory'] as List<Object?>? ?? const [];
-    if (!mounted) return;
-    setState(() {
-      _connected = status['connected'] == true;
-      _overlayGranted = status['overlayPermissionGranted'] == true;
-      _micGranted = status['micPermissionGranted'] == true;
-      _phoneStateGranted = status['phoneStatePermissionGranted'] == true;
-      _overlayShowing = status['overlayShowing'] == true;
-      _micSttListening = status['micSttListening'] == true;
-      _micSttStatus = (status['micSttStatus'] as String?) ?? '';
-      _lastTranscript = (status['lastTranscript'] as String?) ?? '';
-      _lastRenderLatencyMs =
-          (status['lastRenderLatencyMs'] as num?)?.toInt() ?? -1;
-      _events = rawEvents
-          .whereType<Map<Object?, Object?>>()
-          .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
-          .toList();
-      _callHistory = rawHistory
-          .whereType<Map<Object?, Object?>>()
-          .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
-          .toList();
-    });
+    setState(() => _loading = true);
+    try {
+      final status = Map<String, dynamic>.from(
+        (await _channel.invokeMethod<Map<Object?, Object?>>('getStatus')) ?? {},
+      );
+      final rawHistory = status['callHistory'] as List<Object?>? ?? const [];
+      final rawTranscripts =
+          status['transcripts'] as List<Object?>? ?? const [];
+      if (!mounted) return;
+      setState(() {
+        _autoSyncEnabled = status['autoSyncEnabled'] == true;
+        _apiBaseController.text =
+            (status['apiBaseUrl'] as String?) ?? 'http://10.0.2.2:8090';
+        _recordingTreeUri = (status['recordingTreeUri'] as String?) ?? '';
+        _lastScanStatus = (status['lastScanStatus'] as String?) ?? '';
+        _phoneStateGranted = status['phoneStatePermissionGranted'] == true;
+        _callLogGranted = status['callLogPermissionGranted'] == true;
+        _notifGranted = status['notificationPermissionGranted'] == true;
+        _callHistory = rawHistory
+            .whereType<Map<Object?, Object?>>()
+            .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
+            .toList();
+        _transcripts = rawTranscripts
+            .whereType<Map<Object?, Object?>>()
+            .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
+            .toList();
+      });
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
-  Future<void> _requestVoipPermissions() async {
-    await _channel.invokeMethod('requestVoipPermissions');
+  Future<void> _saveConfig() async {
+    await _channel.invokeMethod('saveConfig', {
+      'autoSyncEnabled': _autoSyncEnabled,
+      'apiBaseUrl': _apiBaseController.text.trim(),
+    });
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Đã lưu cấu hình hậu kiểm cuộc gọi.')),
+    );
+    await _refresh();
+  }
+
+  Future<void> _requestPermissions() async {
+    await _channel.invokeMethod('requestPostCallPermissions');
     await Future<void>.delayed(const Duration(milliseconds: 500));
     await _refresh();
   }
 
-  Future<void> _startSession() async {
-    await _channel.invokeMethod('startSession', {
-      'wsUrl': _wsUrlController.text.trim(),
-    });
-    await Future<void>.delayed(const Duration(milliseconds: 600));
+  Future<void> _pickFolder() async {
+    await _channel.invokeMethod('pickRecordingFolder');
     await _refresh();
   }
 
-  Future<void> _toggleMicStt() async {
-    if (_micSttListening) {
-      await _channel.invokeMethod('stopMicStt');
-    } else {
-      await _channel.invokeMethod('startMicStt');
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 400));
+  Future<void> _scanLatestNow() async {
+    await _channel.invokeMethod('scanLatestNow');
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Đang quét & phân tích file ghi âm mới nhất...'),
+      ),
+    );
+    await Future<void>.delayed(const Duration(seconds: 3));
     await _refresh();
   }
 
-  Future<void> _sendUtterance(String text) async {
-    await _channel.invokeMethod('sendUtterance', {
-      'text': text,
-      'tsSeconds': 2.5,
-    });
-    await Future<void>.delayed(const Duration(milliseconds: 800));
-    await _refresh();
+  String _formatTimestamp(Object? rawMs) {
+    final ms = (rawMs as num?)?.toInt();
+    if (ms == null || ms <= 0) return '';
+    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)} ${two(dt.day)}/${two(dt.month)}';
   }
 
-  Future<void> _stopSession() async {
-    await _channel.invokeMethod('stopSession');
-    await _refresh();
+  String _readableFolderLabel() {
+    if (_recordingTreeUri.isEmpty) return 'Chưa chọn';
+    final decoded = Uri.decodeFull(_recordingTreeUri);
+    final idx = decoded.lastIndexOf(':');
+    return idx >= 0 ? decoded.substring(idx + 1) : decoded;
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Proto P4: VoIP Red Alert'),
-        actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _refresh),
-        ],
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Hậu kiểm ghi âm cuộc gọi'),
+          actions: [
+            IconButton(icon: const Icon(Icons.refresh), onPressed: _refresh),
+          ],
+          bottom: TabBar(
+            tabs: [
+              Tab(text: 'Lịch sử cuộc gọi (${_callHistory.length})'),
+              Tab(text: 'Lời thoại & AI (${_transcripts.length})'),
+            ],
+          ),
+        ),
+        body: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Tự động phân tích sau khi cúp máy',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Tự đồng bộ cuộc gọi thật, không cần bấm nút tay.',
+                        ),
+                        value: _autoSyncEnabled,
+                        onChanged: (value) {
+                          setState(() => _autoSyncEnabled = value);
+                          _saveConfig();
+                        },
+                      ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          Chip(
+                            label: Text(
+                              'Phone: ${_phoneStateGranted ? "OK" : "Thiếu"}',
+                            ),
+                          ),
+                          Chip(
+                            label: Text(
+                              'CallLog: ${_callLogGranted ? "OK" : "Thiếu"}',
+                            ),
+                          ),
+                          Chip(
+                            label: Text(
+                              'Notif: ${_notifGranted ? "OK" : "Thiếu"}',
+                            ),
+                          ),
+                          Chip(
+                            label: Text('Thư mục: ${_readableFolderLabel()}'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: _requestPermissions,
+                              child: const Text('Xin quyền Gọi'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: FilledButton.tonal(
+                              onPressed: _pickFolder,
+                              child: const Text('Chọn thư mục ghi âm'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _apiBaseController,
+                              decoration: const InputDecoration(
+                                labelText: 'URL máy chủ STT/AI (cổng 8090)',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: _saveConfig,
+                            child: const Text('Lưu'),
+                          ),
+                        ],
+                      ),
+                      if (_lastScanStatus.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          'Trạng thái: $_lastScanStatus',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: _loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : TabBarView(
+                      children: [_buildHistoryTab(), _buildTranscriptsTab()],
+                    ),
+            ),
+          ],
+        ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              Chip(label: Text('WS: ${_connected ? "Đang kết nối" : "Ngắt"}')),
-              Chip(label: Text('Overlay: ${_overlayGranted ? "OK" : "Thiếu"}')),
-              Chip(label: Text('Mic: ${_micGranted ? "OK" : "Thiếu"}')),
-              Chip(
-                label: Text(
-                  'Phone State: ${_phoneStateGranted ? "OK" : "Thiếu"}',
-                ),
-              ),
-              Chip(
-                label: Text(
-                  'Overlay hiển thị: ${_overlayShowing ? "ĐANG HIỆN" : "Ẩn"}',
-                ),
-              ),
-              if (_lastRenderLatencyMs >= 0)
-                Chip(label: Text('Render: $_lastRenderLatencyMs ms')),
-            ],
+    );
+  }
+
+  Widget _buildHistoryTab() {
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'Chỉ ghi 3 mốc: RINGING / ANSWERED / ENDED',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+            TextButton(
+              onPressed: () async {
+                await _channel.invokeMethod('clearCallHistory');
+                await _refresh();
+              },
+              child: const Text('Xóa lịch sử'),
+            ),
+          ],
+        ),
+        if (_callHistory.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(child: Text('Chưa có cuộc gọi nào được ghi nhận.')),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: _requestVoipPermissions,
-                  child: const Text('Xin quyền Mic + Gọi'),
-                ),
+        for (final item in _callHistory)
+          Card(
+            child: ListTile(
+              title: Text('[${item['state']}] ${item['number']}'),
+              subtitle: Text(
+                'Thời điểm: ${_formatTimestamp(item['timestampMs'])} | Thời lượng: ${item['durationSec']}s',
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: () => _channel.invokeMethod('openOverlaySettings'),
-                  child: const Text('Quyền Overlay'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _wsUrlController,
-            decoration: const InputDecoration(
-              labelText: 'P3 Voice Gateway WebSocket URL',
-              border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton(
-                  onPressed: _startSession,
-                  child: const Text('Bắt đầu phiên gọi'),
-                ),
+      ],
+    );
+  }
+
+  Widget _buildTranscriptsTab() {
+    return ListView(
+      padding: const EdgeInsets.all(12),
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _scanLatestNow,
+              icon: const Icon(Icons.manage_search, size: 18),
+              label: const Text('Quét file mới nhất'),
+            ),
+            TextButton(
+              onPressed: () async {
+                await _channel.invokeMethod('clearTranscripts');
+                await _refresh();
+              },
+              child: const Text('Xóa lời thoại'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (_transcripts.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(
+              child: Text(
+                'Chưa có bản ghi âm nào được phân tích. Kết thúc một cuộc gọi có bật ghi âm của máy để hệ thống tự xử lý.',
+                textAlign: TextAlign.center,
               ),
-              const SizedBox(width: 8),
-              OutlinedButton(
-                onPressed: _stopSession,
-                child: const Text('Kết thúc'),
-              ),
-            ],
+            ),
           ),
-          const SizedBox(height: 12),
+        for (final t in _transcripts)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Nghe micro trực tiếp (STT tiếng Việt -> P3)',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                  Text(
+                    '[${t['verdict']}] ${t['callNumber']} (Tier ${t['tierExecuted']})',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    _micSttStatus.isEmpty
-                        ? 'Bật loa ngoài hoặc nói trực tiếp vào micro để gửi lời thoại sang P3.'
-                        : _micSttStatus,
+                    'File: ${t['filename']} | ${_formatTimestamp(t['timestampMs'])} | STT ${(t['sttLatencyMs'] as num?)?.toInt() ?? 0}ms | AI ${(t['aiLatencyMs'] as num?)?.toInt() ?? 0}ms',
                     style: const TextStyle(fontSize: 12),
                   ),
-                  if (_lastTranscript.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text('Lời thoại gần nhất: "$_lastTranscript"'),
-                  ],
-                  const SizedBox(height: 8),
-                  FilledButton.tonal(
-                    onPressed: _toggleMicStt,
-                    child: Text(
-                      _micSttListening
-                          ? 'Dừng nghe micro STT'
-                          : 'Bật nghe micro STT (vi-VN)',
-                    ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Lời thoại: "${(t['transcript'] as String? ?? '').isEmpty ? '(Không có lời nói)' : t['transcript']}"',
                   ),
+                  const SizedBox(height: 6),
+                  Text('Nhận định: ${t['summary'] ?? ''}'),
+                  if ((t['evidence'] as List<Object?>? ?? const []).isNotEmpty)
+                    Text('Dấu hiệu: ${(t['evidence'] as List).join(', ')}'),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          const Text(
-            'Phát kịch bản mẫu tới P3',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilledButton.tonal(
-                onPressed: () => _sendUtterance(
-                  'Tôi gọi từ công an điều tra rửa tiền, anh phải chuyển tiền xác minh vào tài khoản tạm giữ và đọc mã OTP ngay.',
-                ),
-                child: const Text('Kịch bản giả danh công an'),
-              ),
-              OutlinedButton(
-                onPressed: () => _sendUtterance(
-                  'Alo anh ơi, khoảng ba giờ chiều em giao đơn sách tới cổng chung cư nhé.',
-                ),
-                child: const Text('Cuộc gọi thường'),
-              ),
-              OutlinedButton(
-                onPressed: () async {
-                  await _channel.invokeMethod('dismissOverlay');
-                  await _refresh();
-                },
-                child: const Text('Ẩn cảnh báo đỏ'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Lịch sử cuộc gọi & lời thoại (${_callHistory.length})',
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              TextButton(
-                onPressed: () async {
-                  await _channel.invokeMethod('clearCallHistory');
-                  await _refresh();
-                },
-                child: const Text('Xóa'),
-              ),
-            ],
-          ),
-          for (final item in _callHistory)
-            Card(
-              child: ListTile(
-                title: Text('[${item['state']}] ${item['number']}'),
-                subtitle: Text(
-                  'Verdict: ${item['verdict']} | Thời lượng: ${item['durationSec']}s'
-                  '${(item['transcriptPreview'] as String? ?? '').isNotEmpty ? '\nNội dung: ${item['transcriptPreview']}' : ''}',
-                ),
-              ),
-            ),
-          const SizedBox(height: 16),
-          Text(
-            'Sự kiện WebSocket (${_events.length})',
-            style: const TextStyle(fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          for (final e in _events)
-            Card(
-              child: ListTile(
-                title: Text('[${e['type']}] ${e['verdict']}'),
-                subtitle: Text(
-                  '${e['reason'] ?? ''}\nTier-1: ${e['tier1LatencyMs']} ms | Bằng chứng: ${e['evidence']}',
-                ),
-              ),
-            ),
-        ],
-      ),
+      ],
     );
   }
 }
