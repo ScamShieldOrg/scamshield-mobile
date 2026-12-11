@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -755,16 +756,36 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen> {
               ),
             ),
           ),
-          IconButton(
-            key: const Key('transcript_dropdown_button'),
-            tooltip: _transcriptExpanded ? 'Ẩn lời thoại' : 'Xem lời thoại',
-            onPressed: () =>
-                setState(() => _transcriptExpanded = !_transcriptExpanded),
-            icon: AnimatedRotation(
-              turns: _transcriptExpanded ? 0.5 : 0.0,
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              child: const Icon(Icons.keyboard_arrow_down_rounded, size: 24),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: _transcriptExpanded ? 'Ẩn lời thoại' : 'Xem lời thoại',
+            child: InkWell(
+              key: const Key('transcript_dropdown_button'),
+              onTap: () =>
+                  setState(() => _transcriptExpanded = !_transcriptExpanded),
+              borderRadius: BorderRadius.circular(10),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: _transcriptExpanded
+                      ? colors.primary
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: _transcriptExpanded ? colors.primary : borderColor,
+                  ),
+                ),
+                child: _TranscriptMicIcon(
+                  size: 20,
+                  color: _transcriptExpanded
+                      ? colors.onPrimary
+                      : colors.onSurface,
+                ),
+              ),
             ),
           ),
         ],
@@ -1079,4 +1100,96 @@ class _HighlightedTranscriptText extends StatelessWidget {
 
     return SelectableText.rich(TextSpan(style: baseStyle, children: spans));
   }
+}
+
+class _TranscriptMicIcon extends StatelessWidget {
+  const _TranscriptMicIcon({required this.size, required this.color});
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _TranscriptMicPainter(color: color),
+    );
+  }
+}
+
+class _TranscriptMicPainter extends CustomPainter {
+  const _TranscriptMicPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width / 24.0;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.85 * s
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    // Document outline with folded bottom-left corner and clear gap for mic
+    final doc = Path()
+      ..moveTo(17.2 * s, 8.2 * s)
+      ..lineTo(17.2 * s, 3.8 * s)
+      ..quadraticBezierTo(17.2 * s, 2.4 * s, 15.8 * s, 2.4 * s)
+      ..lineTo(4.2 * s, 2.4 * s)
+      ..quadraticBezierTo(2.8 * s, 2.4 * s, 2.8 * s, 3.8 * s)
+      ..lineTo(2.8 * s, 17.2 * s)
+      ..lineTo(6.2 * s, 20.6 * s)
+      ..lineTo(12.8 * s, 20.6 * s);
+    canvas.drawPath(doc, stroke);
+
+    // Folded corner crease
+    final fold = Path()
+      ..moveTo(2.8 * s, 17.2 * s)
+      ..lineTo(6.2 * s, 17.2 * s)
+      ..lineTo(6.2 * s, 20.6 * s);
+    canvas.drawPath(fold, stroke);
+
+    // Transcript lines
+    canvas.drawLine(Offset(6.2 * s, 6.8 * s), Offset(13.8 * s, 6.8 * s), stroke);
+    canvas.drawLine(
+      Offset(6.2 * s, 10.6 * s),
+      Offset(13.0 * s, 10.6 * s),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(6.2 * s, 14.4 * s),
+      Offset(11.4 * s, 14.4 * s),
+      stroke,
+    );
+
+    // Microphone capsule (bottom-right)
+    final micCapsule = RRect.fromLTRBR(
+      15.8 * s,
+      10.2 * s,
+      20.4 * s,
+      16.6 * s,
+      Radius.circular(2.3 * s),
+    );
+    canvas.drawRRect(micCapsule, stroke);
+
+    // Microphone cradle arc, stem, and base
+    final arcRect = Rect.fromLTRB(13.9 * s, 11.4 * s, 22.3 * s, 18.8 * s);
+    canvas.drawArc(arcRect, 0, math.pi, false, stroke);
+    canvas.drawLine(
+      Offset(18.1 * s, 18.8 * s),
+      Offset(18.1 * s, 21.5 * s),
+      stroke,
+    );
+    canvas.drawLine(
+      Offset(15.8 * s, 21.5 * s),
+      Offset(20.4 * s, 21.5 * s),
+      stroke,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _TranscriptMicPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
