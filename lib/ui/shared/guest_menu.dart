@@ -16,7 +16,8 @@ import 'scamshield_navigation.dart';
 enum _GuestDestination {
   history('Lịch sử kiểm tra', Icons.history),
   myReports('Báo cáo của tôi', Icons.folder_shared_outlined),
-  myAppeals('Khiếu nại của tôi', Icons.gavel_outlined);
+  myAppeals('Khiếu nại của tôi', Icons.gavel_outlined),
+  rewards('Huy hiệu & Đổi thưởng', Icons.emoji_events_outlined);
 
   const _GuestDestination(this.title, this.icon);
 

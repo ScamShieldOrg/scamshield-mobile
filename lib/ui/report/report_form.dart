@@ -51,6 +51,7 @@ class ReportForm extends StatefulWidget {
     this.initialTarget,
     this.initialValue,
     this.initialDescription,
+    this.initialPhoneNumber,
     this.onShowPrivacyNotice,
   });
 
@@ -58,6 +59,7 @@ class ReportForm extends StatefulWidget {
   final ReportTargetType? initialTarget;
   final String? initialValue;
   final String? initialDescription;
+  final String? initialPhoneNumber;
   final VoidCallback? onShowPrivacyNotice;
 
   @override
@@ -109,9 +111,13 @@ class ReportFormState extends State<ReportForm>
       resolveToken: context.read<AuthState?>()?.resolveAccessToken,
     );
     final initialTarget = widget.initialTarget;
+    final prefillPhone = widget.initialPhoneNumber?.trim() ?? '';
     if (initialTarget != null) {
       _target = _ReportTarget.values.byName(initialTarget.name);
       _identifier.text = widget.initialValue ?? '';
+    } else if (prefillPhone.isNotEmpty) {
+      _target = _ReportTarget.phone;
+      _identifier.text = prefillPhone;
     }
     _description.text = widget.initialDescription ?? '';
     _identifierFocus.addListener(() {

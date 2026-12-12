@@ -7,6 +7,8 @@ import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
 import 'home_intro.dart';
+import '../proto/call_screening_proto_screen.dart';
+import '../proto/message_watcher_proto_screen.dart';
 import 'scam_check_card.dart';
 import 'scam_warnings.dart';
 
@@ -68,6 +70,31 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const HomeIntro(),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const MessageWatcherProtoScreen(),
+                          ),
+                        ),
+                        icon: const Icon(Icons.sms_outlined),
+                        label: const Text('Proto P1: SMS & Zalo'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const CallScreeningProtoScreen(),
+                          ),
+                        ),
+                        icon: const Icon(Icons.phone_locked_outlined),
+                        label: const Text('Proto P2: Call Screen'),
+                      ),
+                    ],
+                  ),
                   const SizedBox(height: 24),
                   ScamCheckCard(
                     accessToken: authState?.session?.accessToken,
