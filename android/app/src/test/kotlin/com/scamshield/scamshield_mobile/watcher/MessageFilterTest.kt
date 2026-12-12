@@ -1,8 +1,16 @@
 package com.scamshield.scamshield_mobile.watcher
 
+import com.scamshield.scamshield_mobile.network.AnalysisHttpException
+import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetSocketAddress
+import java.net.UnknownHostException
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class MessageFilterTest {
     private val defaultConfig = WatcherConfig(
@@ -221,5 +229,110 @@ class MessageFilterTest {
             receivedElapsedMs = 12_345L,
         )
         assertTrue(request.workSpec.input.getString("body")!!.toByteArray(Charsets.UTF_8).size <= 6_000)
+    }
+
+    @Test
+    fun backgroundClientRetriesEmpty502WithConnectionCloseAndBubbles401ForGuestRefresh() {
+        val scamCheckCalls = AtomicInteger(0)
+        val connectionHeaders = CopyOnWriteArrayList<String>()
+        val authCalls = AtomicInteger(0)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/scam-checks") { exchange ->
+            exchange.requestBody.readBytes()
+            connectionHeaders.add(exchange.requestHeaders.getFirst("Connection").orEmpty())
+            val attempt = scamCheckCalls.incrementAndGet()
+            if (attempt == 1) {
+                exchange.sendResponseHeaders(502, -1)
+                exchange.close()
+            } else {
+                val payload = """{"isSuccess":true,"data":{"verdict":"LOW_RISK"}}""".toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            }
+        }
+        server.createContext("/scam-checks-auth") { exchange ->
+            exchange.requestBody.readBytes()
+            authCalls.incrementAndGet()
+            val token = exchange.requestHeaders.getFirst("X-Guest-Session").orEmpty()
+            if (token == "expired-token") {
+                val payload = """{"isSuccess":false,"message":"Unauthorized"}""".toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(401, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            } else {
+                val payload = """{"isSuccess":true,"data":{"verdict":"SCAM_RISK"}}""".toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            }
+        }
+        server.start()
+        try {
+            val payload = org.json.JSONObject()
+                .put("inputType", "MESSAGE")
+                .put("content", "test message")
+            val retried = ScamCheckBackgroundClient.postJsonWithTransportRetry(
+                urlString = "http://127.0.0.1:${server.address.port}/scam-checks",
+                body = payload,
+                token = "guest-token",
+                timeoutMs = 3_000,
+                retryDelayMs = 0L,
+            )
+            assertEquals(2, scamCheckCalls.get())
+            assertEquals("close", connectionHeaders[1].lowercase(Locale.ROOT))
+            assertEquals("LOW_RISK", retried.getJSONObject("data").getString("verdict"))
+
+            var storedToken: String? = "expired-token"
+            var restores = 0
+            val refreshed = ScamCheckBackgroundClient.executeWithGuestSessionRetry(
+                readStoredToken = { storedToken },
+                writeStoredToken = { storedToken = it },
+                restoreSession = {
+                    restores += 1
+                    "fresh-token"
+                },
+                sendWithToken = { token ->
+                    ScamCheckBackgroundClient.postJsonWithTransportRetry(
+                        urlString = "http://127.0.0.1:${server.address.port}/scam-checks-auth",
+                        body = payload,
+                        token = token,
+                        timeoutMs = 3_000,
+                        retryDelayMs = 0L,
+                    )
+                },
+            )
+            assertEquals(1, restores)
+            assertEquals(2, authCalls.get())
+            assertEquals("fresh-token", storedToken)
+            assertEquals("SCAM_RISK", refreshed.getJSONObject("data").getString("verdict"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun backgroundClientFormatsCleanVietnameseFailureDetailsWithoutHostnameLeaks() {
+        val networkDetail = ScamCheckBackgroundClient.formatFailureDetail(
+            UnknownHostException(
+                """Unable to resolve host "scamshieldapp-production.up.railway.app": No address associated with hostname""",
+            ),
+        )
+        assertTrue(networkDetail.startsWith("Lỗi đường truyền: "))
+        val lowerNetwork = networkDetail.lowercase(Locale.ROOT)
+        assertFalse(lowerNetwork.contains("scamshieldapp"))
+        assertFalse(lowerNetwork.contains("railway"))
+        assertFalse(lowerNetwork.contains("hostname"))
+
+        val analysisDetail = ScamCheckBackgroundClient.formatFailureDetail(
+            AnalysisHttpException(
+                statusCode = 502,
+                serverMessage = "AI service error at scamshieldapp-production.up.railway.app",
+                isBackendJsonError = true,
+            ),
+        )
+        assertTrue(analysisDetail.startsWith("Lỗi phân tích: "))
+        assertFalse(analysisDetail.lowercase(Locale.ROOT).contains("railway"))
     }
 }

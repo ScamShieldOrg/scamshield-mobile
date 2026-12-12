@@ -2,6 +2,8 @@ package com.scamshield.scamshield_mobile.voip
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import com.scamshield.scamshield_mobile.call.CallScreeningRepository
+import com.scamshield.scamshield_mobile.call.db.CallScreeningSettingsEntity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -57,9 +59,12 @@ data class AnalyzedCallRecord(
     val summary: String = "",
     val transcript: String = "",
     val evidence: List<String> = emptyList(),
+    val aiDetailsJson: String = "",
     val sttLatencyMs: Double = 0.0,
     val aiLatencyMs: Double = 0.0,
     val errorMessage: String = "",
+    val errorType: String = "",
+    val retryAttempt: Int = 0,
     val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toMap(): Map<String, Any?> = mapOf(
@@ -82,9 +87,12 @@ data class AnalyzedCallRecord(
         "summary" to summary,
         "transcript" to transcript,
         "evidence" to evidence,
+        "aiDetailsJson" to aiDetailsJson,
         "sttLatencyMs" to sttLatencyMs,
         "aiLatencyMs" to aiLatencyMs,
         "errorMessage" to errorMessage,
+        "errorType" to errorType,
+        "retryAttempt" to retryAttempt,
         "updatedAtMs" to updatedAtMs,
     )
 
@@ -108,9 +116,12 @@ data class AnalyzedCallRecord(
         put("summary", summary)
         put("transcript", transcript)
         put("evidence", JSONArray(evidence))
+        put("aiDetailsJson", aiDetailsJson)
         put("sttLatencyMs", sttLatencyMs)
         put("aiLatencyMs", aiLatencyMs)
         put("errorMessage", errorMessage)
+        put("errorType", errorType)
+        put("retryAttempt", retryAttempt)
         put("updatedAtMs", updatedAtMs)
     }
 
@@ -121,6 +132,9 @@ data class AnalyzedCallRecord(
 
         const val DIRECTION_INCOMING = "INCOMING"
         const val DIRECTION_OUTGOING = "OUTGOING"
+
+        const val ERROR_TYPE_NETWORK = "NETWORK"
+        const val ERROR_TYPE_ANALYSIS = "ANALYSIS"
 
         fun fromJson(obj: JSONObject): AnalyzedCallRecord {
             val evArray = obj.optJSONArray("evidence")
@@ -155,9 +169,12 @@ data class AnalyzedCallRecord(
                 summary = obj.optString("summary", ""),
                 transcript = obj.optString("transcript", ""),
                 evidence = evidence,
+                aiDetailsJson = obj.optString("aiDetailsJson", ""),
                 sttLatencyMs = obj.optDouble("sttLatencyMs", 0.0),
                 aiLatencyMs = obj.optDouble("aiLatencyMs", 0.0),
                 errorMessage = obj.optString("errorMessage", ""),
+                errorType = if (obj.isNull("errorType")) "" else obj.optString("errorType", ""),
+                retryAttempt = obj.optInt("retryAttempt", 0),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L),
             )
         }
@@ -493,16 +510,22 @@ object CallHistoryStore {
 }
 
 object AnalyzedCallStore {
-    private const val PREFS_NAME = "scamshield_analyzed_calls_v3"
-    private const val LEGACY_PREFS_NAME = "scamshield_call_transcripts_v2"
-    private const val KEY_RECORDS = "records"
-    private const val KEY_PROCESSED = "processed_keys"
-    private const val KEY_MIGRATED = "migrated_from_v2"
-    private const val MAX_ENTRIES = 60
+    const val ACCOUNT_SWITCH_ABORT_MESSAGE =
+        "Quá trình phân tích đã dừng do đổi tài khoản hoặc đăng xuất. Chạm Thử lại để tiếp tục."
+    private const val MAX_ENTRIES = CallScreeningRepository.MAX_ANALYZED_CALLS
+
+    private data class AttemptKey(
+        val accountKey: String,
+        val recordId: String,
+    )
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
-    private val activeAttempts = HashMap<String, String>()
-    private var startupRecovered = false
+    private val stateLock = Any()
+    private val activeAttempts = HashMap<AttemptKey, String>()
+    private val recoveredAccounts = HashSet<String>()
+
+    @Volatile
+    private var repositoryOverride: CallScreeningRepository? = null
 
     fun addListener(listener: () -> Unit) {
         listeners.addIfAbsent(listener)
@@ -518,10 +541,36 @@ object AnalyzedCallStore {
         }
     }
 
-    fun upsertRecordList(existing: List<AnalyzedCallRecord>, incoming: AnalyzedCallRecord, maxEntries: Int = MAX_ENTRIES): List<AnalyzedCallRecord> {
+    internal fun setRepositoryForTesting(repository: CallScreeningRepository?) {
+        synchronized(stateLock) {
+            repositoryOverride = repository
+            activeAttempts.clear()
+            recoveredAccounts.clear()
+        }
+    }
+
+    private fun resolveRepository(context: Context): CallScreeningRepository {
+        return repositoryOverride ?: CallScreeningRepository.getInstance(context)
+    }
+
+    internal fun sortTimestampMs(record: AnalyzedCallRecord): Long =
+        if (record.answeredAtMs > 0L) record.answeredAtMs else record.updatedAtMs
+
+    internal fun retentionTimestampMs(record: AnalyzedCallRecord): Long =
+        when {
+            record.updatedAtMs > 0L -> record.updatedAtMs
+            record.endedAtMs > 0L -> record.endedAtMs
+            else -> record.answeredAtMs
+        }
+
+    fun upsertRecordList(
+        existing: List<AnalyzedCallRecord>,
+        incoming: AnalyzedCallRecord,
+        maxEntries: Int = MAX_ENTRIES,
+    ): List<AnalyzedCallRecord> {
         val mutable = existing.filterNot { it.id == incoming.id }.toMutableList()
         mutable.add(incoming)
-        mutable.sortByDescending { if (it.answeredAtMs > 0L) it.answeredAtMs else it.updatedAtMs }
+        mutable.sortByDescending { sortTimestampMs(it) }
         return if (mutable.size > maxEntries) mutable.take(maxEntries) else mutable
     }
 
@@ -562,6 +611,8 @@ object AnalyzedCallStore {
                     errorMessage = rec.errorMessage.ifBlank {
                         "Quá trình phân tích bị gián đoạn khi ứng dụng dừng. Chạm Thử lại để tiếp tục."
                     },
+                    errorType = rec.errorType.ifBlank { AnalyzedCallRecord.ERROR_TYPE_ANALYSIS },
+                    retryAttempt = 0,
                     updatedAtMs = nowMs,
                 )
             } else {
@@ -575,268 +626,249 @@ object AnalyzedCallStore {
         return existing.filterNot { it.id == id }
     }
 
-    @Synchronized
+    fun pruneExpiredRecords(
+        existing: List<AnalyzedCallRecord>,
+        ttlDays: Int,
+        activeRecordIds: Set<String> = emptySet(),
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<AnalyzedCallRecord> {
+        val clamped = CallScreeningSettingsEntity.clampHistoryTtlDays(ttlDays)
+        val cutoffMs = nowMs - clamped.toLong() * CallScreeningRepository.MILLIS_PER_DAY
+        return existing.filter { rec ->
+            rec.status == AnalyzedCallRecord.STATUS_ANALYZING ||
+                rec.id in activeRecordIds ||
+                retentionTimestampMs(rec) >= cutoffMs
+        }
+    }
+
+    internal fun activeRecordIdsForAccount(accountKey: String): Set<String> {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return emptySet()
+        return synchronized(stateLock) {
+            activeRecordIdsForAccountLocked(key)
+        }
+    }
+
+    internal fun revokeActiveAttemptsForAccount(accountKey: String?) {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return
+        synchronized(stateLock) {
+            activeAttempts.keys.removeAll { it.accountKey == key }
+        }
+    }
+
+    fun onActiveAccountChanged(
+        context: Context,
+        previousAccountKey: String?,
+        newAccountKey: String?,
+        repository: CallScreeningRepository? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val prev = CallScreeningRepository.normalizeAccountKey(previousAccountKey)
+        val next = CallScreeningRepository.normalizeAccountKey(newAccountKey)
+        if (prev == null || prev == next) return
+        val repo = synchronized(stateLock) {
+            activeAttempts.keys.removeAll { it.accountKey == prev }
+            repository ?: resolveRepository(context)
+        }
+        repo.recoverInterruptedAnalyzedCalls(
+            accountKey = prev,
+            activeRecordIds = emptySet(),
+            errorMessage = ACCOUNT_SWITCH_ABORT_MESSAGE,
+            nowMs = nowMs,
+        )
+    }
+
     fun admitForAnalysis(
         context: Context,
+        accountKey: String,
         record: AnalyzedCallRecord,
         processedKey: String,
         attemptId: String,
     ): Boolean {
-        ensureInitialized(context)
-        val current = loadRecordsInternal(context)
-        val (updated, retained) = admitRecordToList(current, record)
-        if (!retained) {
-            return false
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return false
+        val admitted = synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            if (repo.getActiveAccountKey() != key) return false
+            ensureAccountRecoveredLocked(repo, key)
+            val stored = repo.admitAnalyzedCall(
+                accountKey = key,
+                record = record,
+                processedKey = processedKey,
+                activeRecordIds = activeRecordIdsForAccountLocked(key),
+            )
+            if (!stored) return false
+            activeAttempts[AttemptKey(key, record.id)] = attemptId
+            true
         }
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val processed = LinkedHashSet(prefs.getStringSet(KEY_PROCESSED, emptySet()) ?: emptySet())
-        processed.add(processedKey)
-        val arr = JSONArray()
-        for (rec in updated.take(MAX_ENTRIES)) {
-            arr.put(rec.toJson())
+        if (admitted) {
+            notifyListeners()
         }
-        prefs.edit()
-            .putString(KEY_RECORDS, arr.toString())
-            .putStringSet(KEY_PROCESSED, processed)
-            .apply()
-        activeAttempts[record.id] = attemptId
-        notifyListeners()
-        return true
+        return admitted
     }
 
-    @Synchronized
     fun startAttemptForExisting(
         context: Context,
+        accountKey: String,
         record: AnalyzedCallRecord,
         attemptId: String,
     ): Boolean {
-        ensureInitialized(context)
-        val current = loadRecordsInternal(context)
-        val (updated, present) = updateRecordInListIfPresent(current, record)
-        if (!present) {
-            return false
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return false
+        val started = synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            if (repo.getActiveAccountKey() != key) return false
+            ensureAccountRecoveredLocked(repo, key)
+            val updated = repo.updateAnalyzedCallIfPresent(key, record)
+            if (!updated) return false
+            activeAttempts[AttemptKey(key, record.id)] = attemptId
+            true
         }
-        saveRecordsInternal(context, updated)
-        activeAttempts[record.id] = attemptId
-        notifyListeners()
-        return true
+        if (started) {
+            notifyListeners()
+        }
+        return started
     }
 
-    @Synchronized
     fun updateIfOwned(
         context: Context,
+        accountKey: String,
         record: AnalyzedCallRecord,
         attemptId: String,
     ): Boolean {
-        ensureInitialized(context)
-        if (activeAttempts[record.id] != attemptId) {
-            return false
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return false
+        val updated = synchronized(stateLock) {
+            val attemptKey = AttemptKey(key, record.id)
+            if (activeAttempts[attemptKey] != attemptId) return false
+            val repo = resolveRepository(context)
+            val ok = repo.updateAnalyzedCallIfPresent(key, record)
+            if (!ok) {
+                activeAttempts.remove(attemptKey)
+                return false
+            }
+            true
         }
-        val current = loadRecordsInternal(context)
-        val (updated, present) = updateRecordInListIfPresent(current, record)
-        if (!present) {
-            activeAttempts.remove(record.id)
-            return false
+        if (updated) {
+            notifyListeners()
         }
-        saveRecordsInternal(context, updated)
-        notifyListeners()
-        return true
+        return updated
     }
 
-    @Synchronized
     fun completeIfOwned(
         context: Context,
+        accountKey: String,
         record: AnalyzedCallRecord,
         attemptId: String,
     ): Boolean {
-        ensureInitialized(context)
-        if (activeAttempts[record.id] != attemptId) {
-            return false
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return false
+        val updated = synchronized(stateLock) {
+            val attemptKey = AttemptKey(key, record.id)
+            if (activeAttempts[attemptKey] != attemptId) return false
+            activeAttempts.remove(attemptKey)
+            val repo = resolveRepository(context)
+            repo.updateAnalyzedCallIfPresent(key, record)
         }
-        activeAttempts.remove(record.id)
-        val current = loadRecordsInternal(context)
-        val (updated, present) = updateRecordInListIfPresent(current, record)
-        if (!present) {
-            return false
+        if (updated) {
+            notifyListeners()
         }
-        saveRecordsInternal(context, updated)
+        return updated
+    }
+
+    fun clearAttemptIfMatches(accountKey: String, recordId: String, attemptId: String) {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return
+        synchronized(stateLock) {
+            val attemptKey = AttemptKey(key, recordId)
+            if (activeAttempts[attemptKey] == attemptId) {
+                activeAttempts.remove(attemptKey)
+            }
+        }
+    }
+
+    fun isAttemptOwned(accountKey: String, recordId: String, attemptId: String): Boolean {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return false
+        return synchronized(stateLock) {
+            activeAttempts[AttemptKey(key, recordId)] == attemptId
+        }
+    }
+
+    fun upsert(context: Context, accountKey: String, record: AnalyzedCallRecord) {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return
+        synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            ensureAccountRecoveredLocked(repo, key)
+            repo.upsertAnalyzedCall(key, record)
+        }
         notifyListeners()
-        return true
     }
 
-    @Synchronized
-    fun clearAttemptIfMatches(recordId: String, attemptId: String) {
-        if (activeAttempts[recordId] == attemptId) {
-            activeAttempts.remove(recordId)
+    fun findById(context: Context, accountKey: String, id: String): AnalyzedCallRecord? {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return null
+        return synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            ensureAccountRecoveredLocked(repo, key)
+            repo.findAnalyzedCallById(key, id, activeRecordIdsForAccountLocked(key))
         }
     }
 
-    @Synchronized
-    fun isAttemptOwned(recordId: String, attemptId: String): Boolean {
-        return activeAttempts[recordId] == attemptId
+    fun readAll(context: Context, accountKey: String?): List<Map<String, Any?>> {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return emptyList()
+        return synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            ensureAccountRecoveredLocked(repo, key)
+            repo.readAnalyzedCalls(key, activeRecordIdsForAccountLocked(key)).map { it.toMap() }
+        }
     }
 
-    @Synchronized
-    fun upsert(context: Context, record: AnalyzedCallRecord) {
-        ensureInitialized(context)
-        val current = loadRecordsInternal(context)
-        val updated = upsertRecordList(current, record)
-        saveRecordsInternal(context, updated)
-        notifyListeners()
-    }
-
-    @Synchronized
-    fun findById(context: Context, id: String): AnalyzedCallRecord? {
-        ensureInitialized(context)
-        return loadRecordsInternal(context).firstOrNull { it.id == id }
-    }
-
-    @Synchronized
     fun readAll(context: Context): List<Map<String, Any?>> {
-        ensureInitialized(context)
-        return loadRecordsInternal(context).map { it.toMap() }
+        val repo = resolveRepository(context)
+        return readAll(context, repo.getActiveAccountKey())
     }
 
-    @Synchronized
     fun deleteById(context: Context, id: String): Boolean {
-        ensureInitialized(context)
-        activeAttempts.remove(id)
-        val current = loadRecordsInternal(context)
-        val updated = deleteRecordFromList(current, id)
-        if (updated.size == current.size) return false
-        saveRecordsInternal(context, updated)
-        notifyListeners()
-        return true
+        val deleted = synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            val key = repo.getActiveAccountKey() ?: return false
+            ensureAccountRecoveredLocked(repo, key)
+            activeAttempts.remove(AttemptKey(key, id))
+            repo.deleteAnalyzedCallById(key, id)
+        }
+        if (deleted) {
+            notifyListeners()
+        }
+        return deleted
     }
 
-    @Synchronized
-    fun loadProcessedKeys(context: Context): Set<String> {
-        ensureInitialized(context)
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getStringSet(KEY_PROCESSED, emptySet())?.toSet() ?: emptySet()
-    }
-
-    @Synchronized
-    fun markProcessed(context: Context, key: String) {
-        ensureInitialized(context)
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val updated = LinkedHashSet(prefs.getStringSet(KEY_PROCESSED, emptySet()) ?: emptySet())
-        updated.add(key)
-        prefs.edit().putStringSet(KEY_PROCESSED, updated).apply()
-    }
-
-    @Synchronized
-    fun clear(context: Context) {
-        activeAttempts.clear()
-        startupRecovered = true
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_RECORDS, "[]")
-            .putStringSet(KEY_PROCESSED, emptySet())
-            .putBoolean(KEY_MIGRATED, true)
-            .apply()
-        notifyListeners()
-    }
-
-    private fun ensureInitialized(context: Context) {
-        ensureMigrated(context)
-        if (!startupRecovered) {
-            startupRecovered = true
-            val current = loadRecordsInternal(context)
-            val (recovered, changed) = recoverInterruptedRecords(current, activeAttempts.keys)
-            if (changed) {
-                saveRecordsInternal(context, recovered)
-            }
+    fun loadProcessedKeys(context: Context, accountKey: String): Set<String> {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return emptySet()
+        return synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            ensureAccountRecoveredLocked(repo, key)
+            repo.loadProcessedRecordingKeys(key)
         }
     }
 
-    private fun ensureMigrated(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_MIGRATED, false)) return
-
-        val legacyPrefs = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-        val legacyRaw = legacyPrefs.getString("transcripts", "[]") ?: "[]"
-        val legacyProcessed = legacyPrefs.getStringSet("processed_keys", emptySet())?.toSet() ?: emptySet()
-        val migrated = ArrayList<AnalyzedCallRecord>()
-        try {
-            val arr = JSONArray(legacyRaw)
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val ts = obj.optLong("timestampMs", System.currentTimeMillis())
-                val dur = obj.optLong("durationSec", 0L)
-                val fname = obj.optString("filename", "recording_$i.m4a")
-                val evArray = obj.optJSONArray("evidence")
-                val evidence = ArrayList<String>()
-                if (evArray != null) {
-                    for (j in 0 until evArray.length()) {
-                        val item = evArray.optString(j, "").trim()
-                        if (item.isNotEmpty()) evidence.add(item)
-                    }
-                }
-                val answeredAt = if (dur > 0L && ts > dur * 1000L) ts - dur * 1000L else ts
-                migrated.add(
-                    AnalyzedCallRecord(
-                        id = "legacy|$fname|$ts",
-                        clientRecordingId = UUID.randomUUID().toString(),
-                        callNumber = obj.optString("callNumber", "Unknown"),
-                        direction = AnalyzedCallRecord.DIRECTION_INCOMING,
-                        answeredAtMs = answeredAt,
-                        endedAtMs = ts,
-                        durationSec = dur,
-                        filename = fname,
-                        audioUri = obj.optString("audioUri", ""),
-                        status = AnalyzedCallRecord.STATUS_COMPLETED,
-                        uploadProgress = 1.0,
-                        verdict = obj.optString("verdict", "UNKNOWN"),
-                        riskScore = obj.optDouble("riskScore", 0.0),
-                        tierExecuted = obj.optInt("tierExecuted", 1),
-                        scamType = obj.optString("scamType", ""),
-                        summary = obj.optString("summary", ""),
-                        transcript = obj.optString("transcript", ""),
-                        evidence = evidence,
-                        sttLatencyMs = obj.optDouble("sttLatencyMs", 0.0),
-                        aiLatencyMs = obj.optDouble("aiLatencyMs", 0.0),
-                        updatedAtMs = ts,
-                    ),
-                )
-            }
-        } catch (_: Exception) {
+    fun clear(context: Context): Boolean {
+        val cleared = synchronized(stateLock) {
+            val repo = resolveRepository(context)
+            val key = repo.getActiveAccountKey() ?: return false
+            activeAttempts.keys.removeAll { it.accountKey == key }
+            recoveredAccounts.add(key)
+            repo.clearAnalyzedCalls(key)
         }
-
-        val arrOut = JSONArray()
-        for (rec in migrated.take(MAX_ENTRIES)) {
-            arrOut.put(rec.toJson())
+        if (cleared) {
+            notifyListeners()
         }
-        prefs.edit()
-            .putString(KEY_RECORDS, arrOut.toString())
-            .putStringSet(KEY_PROCESSED, legacyProcessed)
-            .putBoolean(KEY_MIGRATED, true)
-            .apply()
+        return cleared
     }
 
-    private fun loadRecordsInternal(context: Context): List<AnalyzedCallRecord> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val array = try {
-            JSONArray(prefs.getString(KEY_RECORDS, "[]") ?: "[]")
-        } catch (_: Exception) {
-            return emptyList()
-        }
-        val out = ArrayList<AnalyzedCallRecord>(array.length())
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: continue
-            out.add(AnalyzedCallRecord.fromJson(obj))
-        }
-        return out
+    private fun activeRecordIdsForAccountLocked(key: String): Set<String> {
+        return activeAttempts.keys
+            .asSequence()
+            .filter { it.accountKey == key }
+            .map { it.recordId }
+            .toSet()
     }
 
-    private fun saveRecordsInternal(context: Context, records: List<AnalyzedCallRecord>) {
-        val arr = JSONArray()
-        for (rec in records.take(MAX_ENTRIES)) {
-            arr.put(rec.toJson())
+    private fun ensureAccountRecoveredLocked(repo: CallScreeningRepository, accountKey: String) {
+        if (recoveredAccounts.add(accountKey)) {
+            repo.recoverInterruptedAnalyzedCalls(accountKey, activeRecordIdsForAccountLocked(accountKey))
         }
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_RECORDS, arr.toString())
-            .apply()
     }
 }

@@ -1,22 +1,22 @@
 package com.scamshield.scamshield_mobile.voip
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import com.scamshield.scamshield_mobile.MainActivity
-import com.scamshield.scamshield_mobile.R
+import com.scamshield.scamshield_mobile.call.CallScreeningRepository
+import com.scamshield.scamshield_mobile.network.AnalysisAttemptAbortedException
+import com.scamshield.scamshield_mobile.network.AnalysisFailureKind
+import com.scamshield.scamshield_mobile.network.AnalysisHttpException
+import com.scamshield.scamshield_mobile.network.AnalysisTransportRetry
+import com.scamshield.scamshield_mobile.network.LocalAudioAccessException
+import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -30,6 +30,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 object StagedAnalysisProgress {
     val STAGES_PERCENT = intArrayOf(23, 52, 87, 100)
@@ -100,7 +101,6 @@ object PostCallAnalysisClient {
     const val EXTRA_OPEN_CALL_RECORD_ID = "open_call_record_id"
 
     private const val TAG = "ScamShieldPostCall"
-    private const val CHANNEL_ID = "scamshield_postcall_alerts"
     private const val MAX_UPLOAD_BYTES = 100_000_000L
     private val executor = Executors.newSingleThreadExecutor()
     private val progressScheduler = Executors.newSingleThreadScheduledExecutor()
@@ -137,6 +137,13 @@ object PostCallAnalysisClient {
         delayBeforeScanMs: Long = 2_000L,
     ) {
         try {
+            val repository = CallScreeningRepository.getInstance(appContext)
+            val accountKey = repository.getActiveAccountKey()
+            if (accountKey == null) {
+                Log.i(TAG, "SKIP_NO_ACTIVE_ACCOUNT")
+                return
+            }
+
             val initialConfig = PostCallConfigStore.load(appContext)
             if (trigger != null && !initialConfig.autoSyncEnabled) {
                 Log.i(TAG, "SKIP_AUTO_SYNC disabled")
@@ -145,13 +152,17 @@ object PostCallAnalysisClient {
             if (delayBeforeScanMs > 0L) {
                 Thread.sleep(delayBeforeScanMs)
             }
+            if (repository.getActiveAccountKey() != accountKey) {
+                Log.i(TAG, "SKIP_ACCOUNT_CHANGED_BEFORE_SCAN")
+                return
+            }
 
             val isAutomatic = trigger != null
             val scanStartElapsed = SystemClock.elapsedRealtime()
             var selection = RecordingFolderScanner.findBestRecording(
                 context = appContext,
                 safTreeUriOrPath = initialConfig.recordingTreeUri,
-                processedKeys = AnalyzedCallStore.loadProcessedKeys(appContext),
+                processedKeys = AnalyzedCallStore.loadProcessedKeys(appContext, accountKey),
                 callStartMs = trigger?.callStartMs,
                 callEndMs = trigger?.callEndMs,
                 callNumber = trigger?.callNumber,
@@ -164,10 +175,14 @@ object PostCallAnalysisClient {
                     return
                 }
                 Thread.sleep(2_000L)
+                if (repository.getActiveAccountKey() != accountKey) {
+                    Log.i(TAG, "SKIP_ACCOUNT_CHANGED_BEFORE_RETRY")
+                    return
+                }
                 selection = RecordingFolderScanner.findBestRecording(
                     context = appContext,
                     safTreeUriOrPath = midConfig.recordingTreeUri,
-                    processedKeys = AnalyzedCallStore.loadProcessedKeys(appContext),
+                    processedKeys = AnalyzedCallStore.loadProcessedKeys(appContext, accountKey),
                     callStartMs = trigger.callStartMs,
                     callEndMs = trigger.callEndMs,
                     callNumber = trigger.callNumber,
@@ -184,7 +199,11 @@ object PostCallAnalysisClient {
                 return
             }
 
-            // Recheck current settings right at upload admission so disabling auto-sync during the delay stops automatic uploads.
+            if (repository.getActiveAccountKey() != accountKey) {
+                Log.i(TAG, "SKIP_ACCOUNT_CHANGED_AT_ADMISSION")
+                return
+            }
+
             val admissionConfig = PostCallConfigStore.load(appContext)
             if (trigger != null && !admissionConfig.autoSyncEnabled) {
                 Log.i(TAG, "SKIP_AUTO_SYNC disabled_at_admission")
@@ -208,7 +227,6 @@ object PostCallAnalysisClient {
             val direction = trigger?.direction ?: AnalyzedCallRecord.DIRECTION_INCOMING
             val recordId = match.dedupKey()
 
-            // Fresh stable clientRecordingId per call; retained across retries for backend idempotency.
             val analyzingRecord = AnalyzedCallRecord(
                 id = recordId,
                 clientRecordingId = UUID.randomUUID().toString(),
@@ -226,6 +244,7 @@ object PostCallAnalysisClient {
             val attemptId = UUID.randomUUID().toString()
             val admitted = AnalyzedCallStore.admitForAnalysis(
                 context = appContext,
+                accountKey = accountKey,
                 record = analyzingRecord,
                 processedKey = recordId,
                 attemptId = attemptId,
@@ -239,6 +258,7 @@ object PostCallAnalysisClient {
 
             analyzeExistingRecord(
                 appContext = appContext,
+                accountKey = accountKey,
                 config = admissionConfig,
                 record = analyzingRecord,
                 attemptId = attemptId,
@@ -251,8 +271,8 @@ object PostCallAnalysisClient {
             Thread.currentThread().interrupt()
             Log.w(TAG, "SCAN_INTERRUPTED: ${error.message}")
         } catch (error: Exception) {
-            val msg = "Lỗi quét ghi âm: ${error.message}"
-            PostCallConfigStore.updateLastStatus(appContext, msg)
+            val classified = AnalysisTransportRetry.classify(error)
+            PostCallConfigStore.updateLastStatus(appContext, "Lỗi quét ghi âm: ${classified.userMessage}")
             Log.e(TAG, "ERROR: ${error.message}", error)
         }
     }
@@ -265,21 +285,26 @@ object PostCallAnalysisClient {
         val appContext = context.applicationContext
         executor.execute {
             try {
-                val existing = AnalyzedCallStore.findById(appContext, recordId) ?: return@execute
+                val accountKey = CallScreeningRepository.getInstance(appContext).getActiveAccountKey()
+                    ?: return@execute
+                val existing = AnalyzedCallStore.findById(appContext, accountKey, recordId)
+                    ?: return@execute
                 val config = PostCallConfigStore.load(appContext)
-                // Retain exact same clientRecordingId on retry to prevent duplicate S3/PostgreSQL rows.
                 val retrying = existing.copy(
                     status = AnalyzedCallRecord.STATUS_ANALYZING,
                     uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
                     errorMessage = "",
+                    errorType = "",
+                    retryAttempt = 0,
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 val attemptId = UUID.randomUUID().toString()
-                if (!AnalyzedCallStore.startAttemptForExisting(appContext, retrying, attemptId)) {
+                if (!AnalyzedCallStore.startAttemptForExisting(appContext, accountKey, retrying, attemptId)) {
                     return@execute
                 }
                 analyzeExistingRecord(
                     appContext = appContext,
+                    accountKey = accountKey,
                     config = config,
                     record = retrying,
                     attemptId = attemptId,
@@ -305,20 +330,26 @@ object PostCallAnalysisClient {
         val appContext = context.applicationContext
         executor.execute {
             try {
-                val existing = AnalyzedCallStore.findById(appContext, recordId) ?: return@execute
+                val accountKey = CallScreeningRepository.getInstance(appContext).getActiveAccountKey()
+                    ?: return@execute
+                val existing = AnalyzedCallStore.findById(appContext, accountKey, recordId)
+                    ?: return@execute
                 val config = PostCallConfigStore.load(appContext)
                 val uploading = existing.copy(
                     status = AnalyzedCallRecord.STATUS_ANALYZING,
                     uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
                     errorMessage = "",
+                    errorType = "",
+                    retryAttempt = 0,
                     updatedAtMs = System.currentTimeMillis(),
                 )
                 val attemptId = UUID.randomUUID().toString()
-                if (!AnalyzedCallStore.startAttemptForExisting(appContext, uploading, attemptId)) {
+                if (!AnalyzedCallStore.startAttemptForExisting(appContext, accountKey, uploading, attemptId)) {
                     return@execute
                 }
                 analyzeExistingRecord(
                     appContext = appContext,
+                    accountKey = accountKey,
                     config = config,
                     record = uploading,
                     attemptId = attemptId,
@@ -337,6 +368,7 @@ object PostCallAnalysisClient {
 
     private fun analyzeExistingRecord(
         appContext: Context,
+        accountKey: String,
         config: PostCallConfig,
         record: AnalyzedCallRecord,
         attemptId: String,
@@ -345,15 +377,16 @@ object PostCallAnalysisClient {
         relativePath: String,
         existingTranscript: String?,
     ) {
+        val currentRetryAttempt = AtomicInteger(0)
         try {
-            if (!AnalyzedCallStore.isAttemptOwned(record.id, attemptId)) {
+            if (!AnalyzedCallStore.isAttemptOwned(accountKey, record.id, attemptId)) {
                 return
             }
             if (config.accessToken.isBlank()) {
                 throw IllegalStateException("Cần đăng nhập tài khoản ScamShield để tải lên và phân tích cuộc gọi.")
             }
             val resolvedUri = resolveReadableUri(appContext, record.audioUri, record.filename)
-                ?: throw IllegalStateException("Không tìm thấy file ghi âm gốc trên máy.")
+                ?: throw LocalAudioAccessException("Không tìm thấy file ghi âm gốc trên máy.")
             val rawEndpoint = if (existingTranscript != null) {
                 PostCallConfigStore.resolveAudioEndpoint(config.apiBaseUrl, "/api/audio/recordings")
             } else {
@@ -378,14 +411,27 @@ object PostCallAnalysisClient {
             val finished = AtomicBoolean(false)
             val scheduledTicks = ArrayList<ScheduledFuture<*>>()
 
-            fun publishStage(percent: Int): Boolean {
+            fun cancelScheduledTicksLocked() {
+                for (tick in scheduledTicks) {
+                    tick.cancel(false)
+                }
+                scheduledTicks.clear()
+            }
+
+            fun publishStage(percent: Int, expectedAttempt: Int = currentRetryAttempt.get()): Boolean {
                 synchronized(progressLock) {
-                    if (finished.get()) return false
+                    if (finished.get() || currentRetryAttempt.get() != expectedAttempt) {
+                        return false
+                    }
                     return AnalyzedCallStore.updateIfOwned(
                         context = appContext,
+                        accountKey = accountKey,
                         record = record.copy(
                             status = AnalyzedCallRecord.STATUS_ANALYZING,
                             uploadProgress = percent / 100.0,
+                            errorMessage = "",
+                            errorType = "",
+                            retryAttempt = currentRetryAttempt.get(),
                             updatedAtMs = System.currentTimeMillis(),
                         ),
                         attemptId = attemptId,
@@ -393,48 +439,81 @@ object PostCallAnalysisClient {
                 }
             }
 
-            if (!publishStage(StagedAnalysisProgress.STAGES_PERCENT[0])) {
+            fun scheduleProgressTicks(attempt: Int) {
+                synchronized(progressLock) {
+                    cancelScheduledTicksLocked()
+                    if (finished.get()) return
+                    scheduledTicks.add(
+                        progressScheduler.schedule(
+                            { publishStage(StagedAnalysisProgress.STAGES_PERCENT[1], attempt) },
+                            StagedAnalysisProgress.STAGE_INTERVAL_MS,
+                            TimeUnit.MILLISECONDS,
+                        ),
+                    )
+                    scheduledTicks.add(
+                        progressScheduler.schedule(
+                            { publishStage(StagedAnalysisProgress.STAGES_PERCENT[2], attempt) },
+                            StagedAnalysisProgress.STAGE_INTERVAL_MS * 2L,
+                            TimeUnit.MILLISECONDS,
+                        ),
+                    )
+                }
+            }
+
+            if (!publishStage(StagedAnalysisProgress.STAGES_PERCENT[0], 0)) {
                 return
             }
-            scheduledTicks.add(
-                progressScheduler.schedule(
-                    { publishStage(StagedAnalysisProgress.STAGES_PERCENT[1]) },
-                    StagedAnalysisProgress.STAGE_INTERVAL_MS,
-                    TimeUnit.MILLISECONDS,
-                ),
-            )
-            scheduledTicks.add(
-                progressScheduler.schedule(
-                    { publishStage(StagedAnalysisProgress.STAGES_PERCENT[2]) },
-                    StagedAnalysisProgress.STAGE_INTERVAL_MS * 2L,
-                    TimeUnit.MILLISECONDS,
-                ),
-            )
+            scheduleProgressTicks(0)
 
             val responseRoot = try {
-                uploadMultipartToCore(
-                    context = appContext,
-                    endpointUrl = endpoint,
-                    accessToken = config.accessToken,
-                    audioUri = resolvedUri,
-                    record = record,
-                    existingTranscript = existingTranscript,
-                )
+                AnalysisTransportRetry.executeWithSingleRetry(
+                    shouldContinue = { AnalyzedCallStore.isAttemptOwned(accountKey, record.id, attemptId) },
+                    onRetryScheduled = { nextAttempt, classified, cause ->
+                        Log.w(
+                            TAG,
+                            "UPLOAD_RETRY_SCHEDULED attempt=${nextAttempt + 1} id=${record.id} clientRecordingId=${record.clientRecordingId} kind=${classified.kind.wireValue} cause=${cause.javaClass.simpleName}: ${cause.message}",
+                        )
+                        synchronized(progressLock) {
+                            currentRetryAttempt.set(nextAttempt)
+                            cancelScheduledTicksLocked()
+                        }
+                        publishStage(StagedAnalysisProgress.STAGES_PERCENT[0], nextAttempt)
+                        PostCallConfigStore.updateLastStatus(
+                            appContext,
+                            "Mất kết nối tạm thời khi phân tích ${record.filename}. Đang tự động thử kết nối lại...",
+                        )
+                    },
+                ) { attemptIndex ->
+                    if (attemptIndex > 0) {
+                        scheduleProgressTicks(attemptIndex)
+                    }
+                    uploadMultipartToCore(
+                        context = appContext,
+                        endpointUrl = endpoint,
+                        accessToken = config.accessToken,
+                        audioUri = resolvedUri,
+                        record = record,
+                        existingTranscript = existingTranscript,
+                        attemptIndex = attemptIndex,
+                    )
+                }
             } finally {
                 synchronized(progressLock) {
                     finished.set(true)
-                    for (tick in scheduledTicks) {
-                        tick.cancel(false)
-                    }
+                    cancelScheduledTicksLocked()
                 }
             }
 
             if (
                 AnalyzedCallStore.updateIfOwned(
                     context = appContext,
+                    accountKey = accountKey,
                     record = record.copy(
                         status = AnalyzedCallRecord.STATUS_ANALYZING,
                         uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[3] / 100.0,
+                        errorMessage = "",
+                        errorType = "",
+                        retryAttempt = currentRetryAttempt.get(),
                         updatedAtMs = System.currentTimeMillis(),
                     ),
                     attemptId = attemptId,
@@ -452,7 +531,7 @@ object PostCallAnalysisClient {
 
             val data = responseRoot.optJSONObject("data") ?: responseRoot
             val completed = applyCoreResponse(record, data, resolvedUri, existingTranscript)
-            val persisted = AnalyzedCallStore.completeIfOwned(appContext, completed, attemptId)
+            val persisted = AnalyzedCallStore.completeIfOwned(appContext, accountKey, completed, attemptId)
             if (!persisted) {
                 Log.i(TAG, "SKIP_DELETED_RECORD_NOTIFICATION id=${record.id}")
                 return
@@ -465,24 +544,58 @@ object PostCallAnalysisClient {
                 "ANALYZED recordingId=${completed.serverRecordingId} verdict=${completed.verdict} tier=${completed.tierExecuted} stt_ms=${completed.sttLatencyMs} ai_ms=${completed.aiLatencyMs}",
             )
 
-            if (completed.status == AnalyzedCallRecord.STATUS_COMPLETED) {
-                showPostCallResultNotification(appContext, completed)
+            if (completed.status == AnalyzedCallRecord.STATUS_COMPLETED &&
+                CallScreeningRepository.getInstance(appContext).getActiveAccountKey() == accountKey
+            ) {
+                ScamShieldNotificationPublisher.postPostCallResult(
+                    context = appContext,
+                    recordId = completed.id,
+                    content = PostCallNotificationFormatter.format(completed),
+                )
             }
+        } catch (_: AnalysisAttemptAbortedException) {
+            Log.i(TAG, "UPLOAD_ABORTED id=${record.id}")
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            val interrupted = record.copy(
+                status = AnalyzedCallRecord.STATUS_FAILED,
+                uploadProgress = 0.0,
+                errorMessage = "Quá trình phân tích bị gián đoạn. Chạm Thử lại để tiếp tục.",
+                errorType = AnalyzedCallRecord.ERROR_TYPE_ANALYSIS,
+                retryAttempt = currentRetryAttempt.get(),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            AnalyzedCallStore.completeIfOwned(appContext, accountKey, interrupted, attemptId)
+            Log.w(TAG, "UPLOAD_INTERRUPTED id=${record.id}: ${error.message}")
         } catch (error: Exception) {
-            val message = error.message?.take(220) ?: "Không thể kết nối máy chủ ScamShield."
+            val classified = AnalysisTransportRetry.classify(error)
             val failed = record.copy(
                 status = AnalyzedCallRecord.STATUS_FAILED,
                 uploadProgress = 0.0,
-                errorMessage = message,
+                errorMessage = classified.userMessage,
+                errorType = classified.kind.wireValue,
+                retryAttempt = currentRetryAttempt.get(),
                 updatedAtMs = System.currentTimeMillis(),
             )
-            val persisted = AnalyzedCallStore.completeIfOwned(appContext, failed, attemptId)
+            val persisted = AnalyzedCallStore.completeIfOwned(appContext, accountKey, failed, attemptId)
             if (persisted) {
-                PostCallConfigStore.updateLastStatus(appContext, "Lỗi phân tích ${record.filename}: $message")
+                val statusPrefix = if (classified.kind == AnalysisFailureKind.NETWORK) {
+                    "Lỗi đường truyền"
+                } else {
+                    "Lỗi phân tích"
+                }
+                PostCallConfigStore.updateLastStatus(
+                    appContext,
+                    "$statusPrefix ${record.filename}: ${classified.userMessage}",
+                )
             }
-            Log.e(TAG, "ERROR: $message", error)
+            Log.e(
+                TAG,
+                "ERROR id=${record.id} kind=${classified.kind.wireValue} retryAttempt=${currentRetryAttempt.get()}: ${error.message}",
+                error,
+            )
         } finally {
-            AnalyzedCallStore.clearAttemptIfMatches(record.id, attemptId)
+            AnalyzedCallStore.clearAttemptIfMatches(accountKey, record.id, attemptId)
         }
     }
 
@@ -502,6 +615,8 @@ object PostCallAnalysisClient {
                 if (item.isNotEmpty()) evidence.add(item)
             }
         }
+        val aiDetailsObj = if (data.isNull("aiDetails")) null else data.optJSONObject("aiDetails")
+        val aiDetailsJson = aiDetailsObj?.toString() ?: record.aiDetailsJson
         return record.copy(
             serverRecordingId = data.optNonNullString("recordingId", record.serverRecordingId),
             callNumber = data.optNonNullString("callerNumber", record.callNumber).ifBlank { record.callNumber },
@@ -518,9 +633,12 @@ object PostCallAnalysisClient {
             summary = data.optNonNullString("summary", record.summary),
             transcript = data.optNonNullString("transcript", existingTranscript ?: record.transcript),
             evidence = evidence,
+            aiDetailsJson = aiDetailsJson,
             sttLatencyMs = data.optNonNullDouble("sttLatencyMs", 0.0),
             aiLatencyMs = data.optNonNullDouble("aiLatencyMs", 0.0),
             errorMessage = "",
+            errorType = "",
+            retryAttempt = 0,
             updatedAtMs = nowMs,
         )
     }
@@ -548,7 +666,35 @@ object PostCallAnalysisClient {
         audioUri: String,
         record: AnalyzedCallRecord,
         existingTranscript: String?,
+        attemptIndex: Int = 0,
     ): JSONObject {
+        val audioSize = queryAudioSize(context, audioUri)
+        return uploadMultipartStream(
+            endpointUrl = endpointUrl,
+            accessToken = accessToken,
+            record = record,
+            existingTranscript = existingTranscript,
+            audioSize = audioSize,
+            attemptIndex = attemptIndex,
+            openAudioStream = { openRecordingStream(context, audioUri) },
+        )
+    }
+
+    internal fun uploadMultipartStream(
+        endpointUrl: String,
+        accessToken: String,
+        record: AnalyzedCallRecord,
+        existingTranscript: String?,
+        audioSize: Long,
+        attemptIndex: Int = 0,
+        openAudioStream: () -> InputStream,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 120_000,
+    ): JSONObject {
+        if (audioSize > MAX_UPLOAD_BYTES) {
+            throw IllegalStateException("File ghi âm vượt quá giới hạn 100 MB (100,000,000 bytes)")
+        }
+
         val boundary = "----ScamShieldAudio${UUID.randomUUID().toString().replace("-", "")}"
         val crlf = "\r\n"
 
@@ -589,15 +735,20 @@ object PostCallAnalysisClient {
         }.toByteArray()
         val closing = "$crlf--$boundary--$crlf".toByteArray(Charsets.UTF_8)
 
-        val audioSize = queryAudioSize(context, audioUri)
-        if (audioSize > MAX_UPLOAD_BYTES) {
-            throw IllegalStateException("File ghi âm vượt quá giới hạn 100 MB (100,000,000 bytes)")
+        val audioInput = try {
+            openAudioStream()
+        } catch (ex: LocalAudioAccessException) {
+            throw ex
+        } catch (ex: IOException) {
+            throw LocalAudioAccessException("Không đọc được file ghi âm gốc trên máy.", ex)
+        } catch (ex: SecurityException) {
+            throw LocalAudioAccessException("Không có quyền đọc file ghi âm gốc trên máy.", ex)
         }
 
         val connection = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 15_000
-            readTimeout = 120_000
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
             doOutput = true
             if (audioSize > 0L) {
                 setFixedLengthStreamingMode(preamble.size.toLong() + audioSize + closing.size.toLong())
@@ -608,16 +759,23 @@ object PostCallAnalysisClient {
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("ngrok-skip-browser-warning", "true")
+            if (attemptIndex > 0) {
+                setRequestProperty("Connection", "close")
+            }
         }
 
         try {
-            connection.outputStream.use { out ->
-                out.write(preamble)
-                openRecordingStream(context, audioUri).use { input ->
+            try {
+                connection.outputStream.use { out ->
+                    out.write(preamble)
                     val buffer = ByteArray(16 * 1024)
                     var uploaded = 0L
                     while (true) {
-                        val read = input.read(buffer)
+                        val read = try {
+                            audioInput.read(buffer)
+                        } catch (ex: IOException) {
+                            throw LocalAudioAccessException("Không đọc được file ghi âm gốc trên máy.", ex)
+                        }
                         if (read < 0) break
                         uploaded += read
                         if (uploaded > MAX_UPLOAD_BYTES) {
@@ -625,9 +783,14 @@ object PostCallAnalysisClient {
                         }
                         out.write(buffer, 0, read)
                     }
+                    out.write(closing)
+                    out.flush()
                 }
-                out.write(closing)
-                out.flush()
+            } finally {
+                try {
+                    audioInput.close()
+                } catch (_: IOException) {
+                }
             }
 
             val code = connection.responseCode
@@ -636,17 +799,13 @@ object PostCallAnalysisClient {
                 BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
             } ?: ""
 
-            if (code == 401) {
-                throw IllegalStateException("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.")
-            }
             if (code !in 200..299) {
-                val serverMessage = try {
-                    JSONObject(body).optString("message", "")
-                } catch (_: Exception) {
-                    ""
-                }
-                val detail = serverMessage.ifBlank { body.take(180) }
-                throw IllegalStateException("HTTP $code: $detail")
+                val (isBackendJsonError, serverMessage) = AnalysisTransportRetry.parseBackendJsonError(body)
+                throw AnalysisHttpException(
+                    statusCode = code,
+                    serverMessage = serverMessage,
+                    isBackendJsonError = isBackendJsonError,
+                )
             }
             return JSONObject(body)
         } finally {
@@ -660,7 +819,7 @@ object PostCallAnalysisClient {
             File(uri.path ?: "").inputStream()
         } else {
             context.contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("Không mở được file ghi âm")
+                ?: throw LocalAudioAccessException("Không đọc được file ghi âm gốc trên máy.")
         }
     }
 
@@ -713,50 +872,5 @@ object PostCallAnalysisClient {
             } catch (_: Exception) {
             }
         }
-    }
-
-    private fun showPostCallResultNotification(context: Context, entry: AnalyzedCallRecord) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "ScamShield Kết quả phân tích cuộc gọi",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "Thông báo kết quả phân tích bản ghi âm cuộc gọi"
-            }
-            manager.createNotificationChannel(channel)
-        }
-
-        val content = PostCallNotificationFormatter.format(entry)
-        val notificationId = entry.id.hashCode()
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            action = ACTION_OPEN_CALL_DETAIL
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_OPEN_CALL_RECORD_ID, entry.id)
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            notificationId,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_scamshield)
-            .setColor(content.accentColorArgb)
-            .setContentTitle(content.title)
-            .setContentText(content.body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content.body))
-            .setPriority(
-                if (content.isAlert) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT,
-            )
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        manager.notify(notificationId, notification)
     }
 }

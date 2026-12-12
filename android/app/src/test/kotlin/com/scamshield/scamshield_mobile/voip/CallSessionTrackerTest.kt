@@ -609,4 +609,209 @@ class CallSessionTrackerTest {
         assertEquals("SAF", safPriority.sourceMode)
         assertEquals(processedSaf, safPriority.candidate)
     }
+
+    @Test
+    fun analyzedCallRecordRoundTripsAiDetailsJsonAndDefaultsLegacyJsonToEmpty() {
+        val rawAiDetails = """{"tierExecuted":2,"councilAudit":{"consensusRatio":"3/3","leadModel":"ForensicCouncil-v1.1"}}"""
+        val original = AnalyzedCallRecord(
+            id = "rec-ai-1",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 120_000L,
+            durationSec = 20L,
+            filename = "call_ai.m4a",
+            audioUri = "content://media/50",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            verdict = "SCAM_RISK",
+            tierExecuted = 2,
+            aiDetailsJson = rawAiDetails,
+        )
+
+        val map = original.toMap()
+        assertEquals(rawAiDetails, map["aiDetailsJson"])
+
+        val restored = AnalyzedCallRecord.fromJson(original.toJson())
+        assertEquals(rawAiDetails, restored.aiDetailsJson)
+
+        val legacyJson = original.toJson().apply { remove("aiDetailsJson") }
+        val restoredLegacy = AnalyzedCallRecord.fromJson(legacyJson)
+        assertEquals("", restoredLegacy.aiDetailsJson)
+    }
+
+    @Test
+    fun applyCoreResponseCapturesAiDetailsJsonAndPreservesExistingWhenNull() {
+        val base = AnalyzedCallRecord(
+            id = "rec-ai-2",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 115_000L,
+            durationSec = 15L,
+            filename = "call_ai_2.m4a",
+            audioUri = "content://media/51",
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+        )
+        val aiDetails = org.json.JSONObject()
+            .put("tierExecuted", 2)
+            .put(
+                "councilAudit",
+                org.json.JSONObject()
+                    .put("consensusRatio", "3/3")
+                    .put("leadModel", "ForensicCouncil-v1.1"),
+            )
+        val analyzeResponse = org.json.JSONObject()
+            .put("recordingId", "srv-ai-1")
+            .put("verdict", "SCAM_RISK")
+            .put("tierExecuted", 2)
+            .put("riskScore", 92.5)
+            .put("summary", "Cảnh báo giả danh công an.")
+            .put("aiDetails", aiDetails)
+
+        val applied = PostCallAnalysisClient.applyCoreResponse(
+            record = base,
+            data = analyzeResponse,
+            resolvedUri = "content://media/51",
+            existingTranscript = null,
+            nowMs = 120_000L,
+        )
+        val parsedDetails = org.json.JSONObject(applied.aiDetailsJson)
+        assertEquals(2, parsedDetails.getInt("tierExecuted"))
+        assertEquals("3/3", parsedDetails.getJSONObject("councilAudit").getString("consensusRatio"))
+
+        val nullDetailsResponse = org.json.JSONObject()
+            .put("recordingId", "srv-ai-1")
+            .put("verdict", "SCAM_RISK")
+            .put("aiDetails", org.json.JSONObject.NULL)
+        val preserved = PostCallAnalysisClient.applyCoreResponse(
+            record = applied,
+            data = nullDetailsResponse,
+            resolvedUri = "content://media/51",
+            existingTranscript = null,
+            nowMs = 125_000L,
+        )
+        assertEquals(applied.aiDetailsJson, preserved.aiDetailsJson)
+    }
+
+    @Test
+    fun analyzedCallRecordRoundTripsErrorTypeAndRetryAttemptAndResetsOnCompletion() {
+        val failedRecord = AnalyzedCallRecord(
+            id = "rec-err-1",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 120_000L,
+            durationSec = 20L,
+            filename = "call_err.m4a",
+            audioUri = "content://media/60",
+            status = AnalyzedCallRecord.STATUS_FAILED,
+            errorMessage = "Lỗi đường truyền tới máy chủ phân tích sau khi đã tự động thử lại.",
+            errorType = AnalyzedCallRecord.ERROR_TYPE_NETWORK,
+            retryAttempt = 1,
+        )
+
+        val map = failedRecord.toMap()
+        assertEquals(AnalyzedCallRecord.ERROR_TYPE_NETWORK, map["errorType"])
+        assertEquals(1, map["retryAttempt"])
+
+        val restored = AnalyzedCallRecord.fromJson(failedRecord.toJson())
+        assertEquals(AnalyzedCallRecord.ERROR_TYPE_NETWORK, restored.errorType)
+        assertEquals(1, restored.retryAttempt)
+
+        val legacyJson = failedRecord.toJson().apply {
+            remove("errorType")
+            remove("retryAttempt")
+        }
+        val restoredLegacy = AnalyzedCallRecord.fromJson(legacyJson)
+        assertEquals("", restoredLegacy.errorType)
+        assertEquals(0, restoredLegacy.retryAttempt)
+
+        val completed = PostCallAnalysisClient.applyCoreResponse(
+            record = failedRecord,
+            data = org.json.JSONObject()
+                .put("recordingId", "srv-recovered-1")
+                .put("verdict", "LOW_RISK"),
+            resolvedUri = "content://media/60",
+            existingTranscript = null,
+            nowMs = 130_000L,
+        )
+        assertEquals(AnalyzedCallRecord.STATUS_COMPLETED, completed.status)
+        assertEquals("", completed.errorMessage)
+        assertEquals("", completed.errorType)
+        assertEquals(0, completed.retryAttempt)
+    }
+
+    @Test
+    fun recoverInterruptedRecordsDefaultsErrorTypeToAnalysisAndResetsRetryAttempt() {
+        val orphan = AnalyzedCallRecord(
+            id = "rec-orphan-retry",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 120_000L,
+            durationSec = 20L,
+            filename = "orphan_retry.m4a",
+            audioUri = "content://media/61",
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+            uploadProgress = 0.23,
+            errorType = "",
+            retryAttempt = 1,
+        )
+
+        val (recovered, changed) = AnalyzedCallStore.recoverInterruptedRecords(
+            existing = listOf(orphan),
+            activeRecordIds = emptySet(),
+            nowMs = 200_000L,
+        )
+        assertTrue(changed)
+        val item = recovered.single()
+        assertEquals(AnalyzedCallRecord.STATUS_FAILED, item.status)
+        assertEquals(AnalyzedCallRecord.ERROR_TYPE_ANALYSIS, item.errorType)
+        assertEquals(0, item.retryAttempt)
+    }
+
+    @Test
+    fun pruneExpiredRecordsRetainsRecentAndAnalyzingRowsAndClampsTtl() {
+        val now = 1_750_000_000_000L
+        val dayMs = 86_400_000L
+        val fresh = AnalyzedCallRecord(
+            id = "fresh",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = now - 2L * dayMs,
+            endedAtMs = now - 2L * dayMs,
+            durationSec = 10L,
+            filename = "fresh.m4a",
+            audioUri = "content://media/1",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            updatedAtMs = now - 2L * dayMs,
+        )
+        val expired = fresh.copy(
+            id = "expired",
+            answeredAtMs = now - 11L * dayMs,
+            endedAtMs = now - 11L * dayMs,
+            updatedAtMs = now - 11L * dayMs,
+        )
+        val analyzing = fresh.copy(
+            id = "analyzing",
+            answeredAtMs = now - 20L * dayMs,
+            endedAtMs = now - 20L * dayMs,
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+            updatedAtMs = now - 20L * dayMs,
+        )
+
+        val kept = AnalyzedCallStore.pruneExpiredRecords(
+            existing = listOf(fresh, expired, analyzing),
+            ttlDays = 10,
+            nowMs = now,
+        )
+        assertEquals(listOf("fresh", "analyzing"), kept.map { it.id })
+
+        val keptAtMin = AnalyzedCallStore.pruneExpiredRecords(
+            existing = listOf(fresh, expired, analyzing),
+            ttlDays = 0,
+            nowMs = now,
+        )
+        assertEquals(listOf("analyzing"), keptAtMin.map { it.id })
+    }
 }

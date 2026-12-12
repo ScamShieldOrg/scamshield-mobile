@@ -23,8 +23,28 @@ class LoginScreen extends StatelessWidget {
   }
 }
 
-class _LoginView extends StatelessWidget {
+class _LoginView extends StatefulWidget {
   const _LoginView();
+
+  @override
+  State<_LoginView> createState() => _LoginViewState();
+}
+
+class _LoginViewState extends State<_LoginView> {
+  AuthState? _authState;
+
+  @override
+  void initState() {
+    super.initState();
+    _authState = context.read<AuthState?>();
+    _authState?.setLoginScreenOpen(true);
+  }
+
+  @override
+  void dispose() {
+    _authState?.setLoginScreenOpen(false);
+    super.dispose();
+  }
 
   void _showInfoMessage(BuildContext context, String message) {
     ScaffoldMessenger.of(context)

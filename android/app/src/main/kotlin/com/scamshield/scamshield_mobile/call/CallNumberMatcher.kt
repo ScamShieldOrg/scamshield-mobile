@@ -5,6 +5,15 @@ data class CallScreenConfig(
     val blacklist: List<String>,
 )
 
+data class CallLogEntry(
+    val timestampMs: Long,
+    val rawNumber: String,
+    val normalizedNumber: String,
+    val action: String,
+    val reason: String,
+    val latencyMs: Long,
+)
+
 sealed class CallScreenDecision {
     abstract val normalizedNumber: String
     abstract val reason: String
@@ -23,25 +32,39 @@ sealed class CallScreenDecision {
 object CallNumberMatcher {
     fun normalize(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
-        val trimmed = raw.trim()
-        val digits = trimmed.filter { it.isDigit() }
+        var value = raw.trim()
+        if (value.startsWith("tel:", ignoreCase = true) ||
+            value.startsWith("sip:", ignoreCase = true)
+        ) {
+            value = value.substring(4)
+        }
+        value = value.substringBefore(';').substringBefore('?').substringBefore('@')
+        val digits = value.filter { it in '0'..'9' }
         if (digits.isEmpty()) return ""
+        if (digits.startsWith("0084") && digits.length >= 12) {
+            val subscriber = digits.substring(4).removePrefix("0")
+            return "0$subscriber"
+        }
         if (digits.startsWith("84") && digits.length >= 10) {
-            return "0" + digits.substring(2)
+            val subscriber = digits.substring(2).removePrefix("0")
+            return "0$subscriber"
         }
         return digits
     }
 
-    fun toggleBlacklist(current: List<String>, rawNumber: String): Pair<List<String>, Boolean> {
+    fun setBlocked(
+        current: List<String>,
+        rawNumber: String,
+        blocked: Boolean,
+    ): Pair<List<String>, Boolean> {
         val canonical = normalize(rawNumber)
         if (canonical.isEmpty()) return current to false
-        val exists = current.any { normalize(it) == canonical }
-        val updated = if (exists) {
-            current.filterNot { normalize(it) == canonical }
+        val withoutTarget = current.filterNot { normalize(it) == canonical }
+        return if (blocked) {
+            (withoutTarget + canonical) to true
         } else {
-            current + canonical
+            withoutTarget to false
         }
-        return updated to !exists
     }
 
     fun evaluate(rawNumber: String?, config: CallScreenConfig): CallScreenDecision {

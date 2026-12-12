@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
 import 'package:scamshield_mobile/app/user_quota_state.dart';
 import 'package:scamshield_mobile/core/config/api_config.dart';
@@ -10,9 +11,13 @@ import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
 import 'package:scamshield_mobile/data/repositories/dispute_repository.dart';
 import 'package:scamshield_mobile/data/repositories/my_reports_repository.dart';
 import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
+import 'package:scamshield_mobile/ui/auth/login_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
+import 'package:scamshield_mobile/ui/onboarding/terms_consent_screen.dart';
 import '../data/services/dispute_api_service.dart';
 import '../data/services/my_reports_api_service.dart';
 import '../data/services/user_quota_api_service.dart';
@@ -26,6 +31,7 @@ class ScamShieldApp extends StatefulWidget {
     this.myReportsRepository,
     this.restoreSessionOnStart = true,
     this.callAnalysisGateway = const MethodChannelCallAnalysisGateway(),
+    this.permissionGateway = const MethodChannelAndroidPermissionGateway(),
   });
 
   final AuthRepository? authRepository;
@@ -34,13 +40,16 @@ class ScamShieldApp extends StatefulWidget {
   final MyReportsRepository? myReportsRepository;
   final bool restoreSessionOnStart;
   final CallAnalysisGateway callAnalysisGateway;
+  final AndroidPermissionGateway permissionGateway;
 
   @override
   State<ScamShieldApp> createState() => _ScamShieldAppState();
 }
 
-class _ScamShieldAppState extends State<ScamShieldApp> {
+class _ScamShieldAppState extends State<ScamShieldApp>
+    with WidgetsBindingObserver {
   static const _openCallDetailPrefix = 'open_call_detail:';
+  static const _openBlockedHistoryPrefix = 'open_blocked_history:';
 
   final _navigatorKey = GlobalKey<NavigatorState>();
   final Set<String> _activeCallDetailIds = <String>{};
@@ -51,14 +60,32 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
   late final MyReportsRepository _myReportsRepository;
   late final ValueNotifier<ThemeMode> _themeMode;
   late final AuthState _authState;
+  late AndroidPermissionController _permissionController;
 
   StreamSubscription<String>? _callEventSub;
+  String? _deferredOpenCallRecordId;
+  PendingBlockedHistoryRequest? _deferredOpenBlockedHistory;
+  Future<void>? _authInitFuture;
+  bool _redirectingToLogin = false;
+  bool _openingDeferredCallDetail = false;
+  bool _openingDeferredBlockedHistory = false;
+  bool _openingBlockedHistory = false;
+  bool _hasSyncedCallAuth = false;
+  String? _lastSyncedAccountKey;
+  String? _lastSyncedAccessToken;
+  String? _lastSyncedApiBase;
+
+  bool get _isPermissionGateBlocking =>
+      !_permissionController.initialized ||
+      _permissionController.requiresTermsGate;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _authRepository = widget.authRepository ?? AuthRepository();
     _authState = AuthState(authRepository: _authRepository);
+    _authState.addListener(_onAuthStateChanged);
     _userQuotaRepository =
         widget.userQuotaRepository ??
         UserQuotaRepository(
@@ -81,8 +108,13 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
           ),
         );
     _themeMode = ValueNotifier(ThemeMode.light);
+    _permissionController = AndroidPermissionController(
+      gateway: widget.permissionGateway,
+    );
+    _permissionController.addListener(_onPermissionStateChanged);
+    _permissionController.initialize();
     if (widget.restoreSessionOnStart) {
-      _authState.initialize();
+      _authInitFuture = _authState.initialize();
     }
 
     _subscribeCallEvents();
@@ -95,25 +127,136 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
   void didUpdateWidget(covariant ScamShieldApp oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.callAnalysisGateway != widget.callAnalysisGateway) {
+      _hasSyncedCallAuth = false;
+      _lastSyncedAccountKey = null;
+      _lastSyncedAccessToken = null;
+      _lastSyncedApiBase = null;
       _callEventSub?.cancel();
       _subscribeCallEvents();
+      _syncNativeCallAuth(_authState);
+    }
+    if (oldWidget.permissionGateway != widget.permissionGateway) {
+      _permissionController.removeListener(_onPermissionStateChanged);
+      _permissionController.dispose();
+      _permissionController = AndroidPermissionController(
+        gateway: widget.permissionGateway,
+      );
+      _permissionController.addListener(_onPermissionStateChanged);
+      _permissionController.initialize();
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _permissionController.refresh();
+    }
+  }
+
+  @override
+  Future<bool> didPopRoute() async {
+    if (_isPermissionGateBlocking) {
+      return true;
+    }
+    return super.didPopRoute();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _callEventSub?.cancel();
+    _permissionController.removeListener(_onPermissionStateChanged);
+    _permissionController.dispose();
+    _authState.removeListener(_onAuthStateChanged);
     _authState.dispose();
     _themeMode.dispose();
     super.dispose();
   }
 
+  void _onPermissionStateChanged() {
+    if (_isPermissionGateBlocking) return;
+    final pendingCallId = _deferredOpenCallRecordId;
+    if (pendingCallId != null && pendingCallId.isNotEmpty) {
+      _deferredOpenCallRecordId = null;
+      _openingDeferredCallDetail = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        try {
+          if (mounted) {
+            await _openCallDetailById(pendingCallId);
+          }
+        } finally {
+          _openingDeferredCallDetail = false;
+        }
+      });
+      return;
+    }
+    final pendingBlocked = _deferredOpenBlockedHistory;
+    if (pendingBlocked == null) return;
+    _deferredOpenBlockedHistory = null;
+    _openingDeferredBlockedHistory = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        if (mounted) {
+          await _openBlockedCallHistory(pendingBlocked);
+        }
+      } finally {
+        _openingDeferredBlockedHistory = false;
+      }
+    });
+  }
+
+  Future<void> _handleTermsConfirmed() async {
+    if (_redirectingToLogin) return;
+    _redirectingToLogin = true;
+    try {
+      final authInit = _authInitFuture;
+      if (authInit != null) {
+        try {
+          await authInit;
+        } catch (_) {}
+      }
+      if (!mounted ||
+          _isPermissionGateBlocking ||
+          _authState.isAuthenticated ||
+          _authState.isLoginScreenOpen) {
+        return;
+      }
+      if ((_deferredOpenCallRecordId != null &&
+              _deferredOpenCallRecordId!.isNotEmpty) ||
+          _openingDeferredCallDetail ||
+          _deferredOpenBlockedHistory != null ||
+          _openingDeferredBlockedHistory) {
+        return;
+      }
+      final navigator = _navigatorKey.currentState;
+      if (navigator == null) return;
+      await navigator.push<bool>(
+        MaterialPageRoute<bool>(
+          settings: const RouteSettings(name: '/login'),
+          builder: (_) => const LoginScreen(),
+        ),
+      );
+    } finally {
+      _redirectingToLogin = false;
+    }
+  }
+
   void _subscribeCallEvents() {
     _callEventSub = widget.callAnalysisGateway.events.listen((event) {
-      if (!event.startsWith(_openCallDetailPrefix)) return;
-      final recordId = event.substring(_openCallDetailPrefix.length).trim();
-      if (recordId.isNotEmpty) {
-        _openCallDetailById(recordId);
+      if (event.startsWith(_openCallDetailPrefix)) {
+        final recordId = event.substring(_openCallDetailPrefix.length).trim();
+        if (recordId.isNotEmpty) {
+          _openCallDetailById(recordId);
+        }
+        return;
+      }
+      if (event.startsWith(_openBlockedHistoryPrefix)) {
+        final number = event.substring(_openBlockedHistoryPrefix.length).trim();
+        _openBlockedCallHistory(
+          PendingBlockedHistoryRequest(
+            expandedNumber: number.isEmpty ? null : number,
+          ),
+        );
       }
     });
   }
@@ -121,17 +264,65 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
   Future<void> _consumePendingOpenCall() async {
     if (!mounted) return;
     try {
-      final pendingId =
-          await widget.callAnalysisGateway.consumePendingOpenCallId();
-      if (!mounted || pendingId == null || pendingId.trim().isEmpty) return;
-      await _openCallDetailById(pendingId.trim());
+      final pendingId = await widget.callAnalysisGateway
+          .consumePendingOpenCallId();
+      if (!mounted) return;
+      if (pendingId != null && pendingId.trim().isNotEmpty) {
+        await _openCallDetailById(pendingId.trim());
+        return;
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    try {
+      final pendingBlocked = await widget.callAnalysisGateway
+          .consumePendingOpenBlockedHistory();
+      if (!mounted || pendingBlocked == null) return;
+      await _openBlockedCallHistory(pendingBlocked);
     } catch (_) {
-      // Ignored when native platform channel is unavailable.
+      return;
+    }
+  }
+
+  Future<void> _openBlockedCallHistory(
+    PendingBlockedHistoryRequest request,
+  ) async {
+    if (_isPermissionGateBlocking) {
+      _deferredOpenBlockedHistory = request;
+      return;
+    }
+    if (_openingBlockedHistory) {
+      return;
+    }
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null) return;
+    _openingBlockedHistory = true;
+    try {
+      await navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => CallAnalysisScreen(
+            gateway: widget.callAnalysisGateway,
+            accessToken: _authState.session?.accessToken,
+            initialOpenBlockedHistory: true,
+            initialExpandedBlockedNumber: request.expandedNumber,
+          ),
+        ),
+      );
+    } catch (_) {
+      return;
+    } finally {
+      _openingBlockedHistory = false;
     }
   }
 
   Future<void> _openCallDetailById(String recordId) async {
-    if (recordId.isEmpty || !_activeCallDetailIds.add(recordId)) {
+    if (recordId.isEmpty) {
+      return;
+    }
+    if (_isPermissionGateBlocking) {
+      _deferredOpenCallRecordId = recordId;
+      return;
+    }
+    if (!_activeCallDetailIds.add(recordId)) {
       return;
     }
     try {
@@ -149,15 +340,76 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
             initialRecord: item,
             gateway: widget.callAnalysisGateway,
             initialBlacklisted: snapshot.isNumberBlacklisted(item.callNumber),
+            initialCallScreeningRoleAvailable:
+                snapshot.callScreeningRoleAvailable,
             initialCallScreeningRoleHeld: snapshot.callScreeningRoleHeld,
+            initialCallScreeningEnabled: snapshot.callScreeningEnabled,
+            initialContactsPermissionGranted:
+                snapshot.contactsPermissionGranted,
             accessToken: _authState.session?.accessToken,
           ),
         ),
       );
     } catch (_) {
-      // Ignored on MissingPluginException or channel failures.
+      return;
     } finally {
       _activeCallDetailIds.remove(recordId);
+    }
+  }
+
+  void _onAuthStateChanged() {
+    _syncNativeCallAuth(_authState);
+  }
+
+  void _syncNativeCallAuth(AuthState authState) {
+    if (authState.status == AuthStatus.initial) {
+      return;
+    }
+    final isAuthenticated = authState.status == AuthStatus.authenticated;
+    final accountKey = isAuthenticated
+        ? resolveCallAccountKey(authState.user)
+        : null;
+    final token = isAuthenticated ? authState.session?.accessToken : null;
+    String? configuredApiBase;
+    try {
+      configuredApiBase = ApiConfig.baseUrl;
+    } catch (_) {}
+
+    final accountChanged =
+        !_hasSyncedCallAuth || _lastSyncedAccountKey != accountKey;
+    final tokenChanged =
+        !_hasSyncedCallAuth ||
+        _lastSyncedAccessToken != token ||
+        _lastSyncedApiBase != configuredApiBase;
+
+    _hasSyncedCallAuth = true;
+    _lastSyncedAccountKey = accountKey;
+    _lastSyncedAccessToken = token;
+    _lastSyncedApiBase = configuredApiBase;
+
+    if (accountChanged) {
+      unawaited(
+        widget.callAnalysisGateway.setActiveAccount(accountKey).catchError((_) {
+          if (_lastSyncedAccountKey == accountKey) {
+            _hasSyncedCallAuth = false;
+            _lastSyncedAccountKey = null;
+          }
+        }),
+      );
+    }
+    if (tokenChanged) {
+      unawaited(
+        widget.callAnalysisGateway
+            .setAuthToken(token, apiBaseUrl: configuredApiBase)
+            .catchError((_) {
+              if (_lastSyncedAccessToken == token &&
+                  _lastSyncedApiBase == configuredApiBase) {
+                _hasSyncedCallAuth = false;
+                _lastSyncedAccessToken = null;
+                _lastSyncedApiBase = null;
+              }
+            }),
+      );
     }
   }
 
@@ -171,6 +423,9 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
         Provider<DisputeRepository>.value(value: _disputeRepository),
         Provider<MyReportsRepository>.value(value: _myReportsRepository),
         ChangeNotifierProvider<AuthState>.value(value: _authState),
+        ChangeNotifierProvider<AndroidPermissionController>.value(
+          value: _permissionController,
+        ),
         ChangeNotifierProxyProvider<AuthState, UserQuotaState>(
           create: (_) => UserQuotaState(quotaRepository: _userQuotaRepository),
           update: (_, authState, quotaState) {
@@ -179,14 +434,6 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
                 UserQuotaState(quotaRepository: _userQuotaRepository);
             final token = authState.session?.accessToken;
             state.syncAccessToken(token);
-            String? configuredApiBase;
-            try {
-              configuredApiBase = ApiConfig.baseUrl;
-            } catch (_) {}
-            widget.callAnalysisGateway.setAuthToken(
-              token,
-              apiBaseUrl: configuredApiBase,
-            );
             return state;
           },
         ),
@@ -200,6 +447,37 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
           darkTheme: AppTheme.dark,
           themeMode: mode.value,
           home: const HomeScreen(),
+          builder: (context, child) {
+            final base = child ?? const SizedBox.shrink();
+            return AnimatedBuilder(
+              animation: _permissionController,
+              builder: (context, _) {
+                final blocked = _isPermissionGateBlocking;
+                if (!blocked) {
+                  return base;
+                }
+                return Stack(
+                  children: [
+                    ExcludeFocus(
+                      child: ExcludeSemantics(
+                        child: AbsorbPointer(child: base),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: _permissionController.initialized
+                          ? TermsConsentScreen(
+                              controller: _permissionController,
+                              onConfirmed: _handleTermsConfirmed,
+                            )
+                          : const Scaffold(
+                              body: Center(child: CircularProgressIndicator()),
+                            ),
+                    ),
+                  ],
+                );
+              },
+            );
+          },
         ),
       ),
     );
