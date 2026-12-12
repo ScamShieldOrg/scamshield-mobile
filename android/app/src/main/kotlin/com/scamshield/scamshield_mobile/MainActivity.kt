@@ -465,7 +465,6 @@ class MainActivity : FlutterActivity() {
                 }
             }
         handleNotificationIntent(intent)
-        handleProtoVoipIntent(intent)
     }
 
     override fun onDestroy() {
@@ -479,7 +478,6 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNotificationIntent(intent)
-        handleProtoVoipIntent(intent)
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
@@ -492,55 +490,6 @@ class MainActivity : FlutterActivity() {
             mainHandler.post { callAnalysisEventSink?.success("open_call_detail:$recordId") }
         } else {
             pendingOpenCallRecordId = recordId
-        }
-    }
-
-    private fun handleProtoVoipIntent(intent: Intent?) {
-        val action = intent?.getStringExtra("proto_r2_action") ?: return
-        when (action) {
-            "set_test_folder" -> {
-                val path = intent.getStringExtra("folder_path")
-                    ?: getExternalFilesDir("call_recordings")?.absolutePath
-                    ?: return
-                java.io.File(path).mkdirs()
-                PostCallConfigStore.saveRecordingTreeUri(applicationContext, path)
-                intent.getStringExtra("api_base_url")?.let { url ->
-                    PostCallConfigStore.save(applicationContext, true, url)
-                }
-            }
-            "scan_now" -> {
-                PostCallAnalysisClient.scanAndAnalyzeAsync(
-                    context = applicationContext,
-                    trigger = null,
-                    delayBeforeScanMs = 0L,
-                )
-            }
-            "auto_scan_test" -> {
-                PostCallConfigStore.saveRecordingTreeUri(applicationContext, "")
-                intent.getStringExtra("api_base_url")?.let { url ->
-                    PostCallConfigStore.save(applicationContext, true, url)
-                }
-                PostCallAnalysisClient.scanAndAnalyzeAsync(
-                    context = applicationContext,
-                    trigger = null,
-                    delayBeforeScanMs = 0L,
-                )
-            }
-            "set_api_url" -> {
-                intent.getStringExtra("api_base_url")?.let { url ->
-                    val current = PostCallConfigStore.load(applicationContext)
-                    PostCallConfigStore.save(applicationContext, current.autoSyncEnabled, url)
-                    PostCallConfigStore.updateLastStatus(applicationContext, "Đã cập nhật URL máy chủ: $url")
-                }
-            }
-            "retry_latest_failed" -> {
-                val latestFailed = AnalyzedCallStore.readAll(applicationContext)
-                    .firstOrNull { it["status"] == "FAILED" }
-                    ?.get("id") as? String
-                if (!latestFailed.isNullOrBlank()) {
-                    PostCallAnalysisClient.retryAnalysisAsync(applicationContext, latestFailed)
-                }
-            }
         }
     }
 
