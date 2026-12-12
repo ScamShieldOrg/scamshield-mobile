@@ -119,74 +119,76 @@ class CallScreeningRepository internal constructor(
             var previousKey: String? = null
             var changed = false
 
-            database.runInTransaction {
-                val state = dao.getDeviceState() ?: DeviceCallScreeningStateEntity()
-                previousKey = normalizeAccountKey(state.activeAccountKey)
-                val unassigned = CallScreeningDatabase.UNASSIGNED_ACCOUNT_KEY
-                if (previousKey != null && previousKey != targetKey) {
-                    AnalyzedCallStore.revokeActiveAttemptsForAccount(previousKey)
-                }
-
-                var nextScreeningClaimed = state.unassignedScreeningClaimed
-                var nextAnalyzedClaimed = state.unassignedAnalyzedClaimed
-                var claimedAny = false
-
-                if (targetKey != null) {
-                    if (!nextScreeningClaimed) {
-                        dao.copyBlockedNumbers(unassigned, targetKey)
-                        dao.deleteAllBlockedNumbers(unassigned)
-                        dao.copySettings(unassigned, targetKey)
-                        dao.deleteSettings(unassigned)
-                        dao.reassignLogs(unassigned, targetKey)
-                        dao.trimBlockedLogs(targetKey, MAX_BLOCKED_LOGS)
-                        dao.trimNonBlockedLogs(targetKey, MAX_LOGS)
-                        nextScreeningClaimed = true
-                        claimedAny = true
+            AnalyzedCallStore.withStateLock {
+                database.runInTransaction {
+                    val state = dao.getDeviceState() ?: DeviceCallScreeningStateEntity()
+                    previousKey = normalizeAccountKey(state.activeAccountKey)
+                    val unassigned = CallScreeningDatabase.UNASSIGNED_ACCOUNT_KEY
+                    if (previousKey != null && previousKey != targetKey) {
+                        AnalyzedCallStore.revokeActiveAttemptsForAccountLocked(previousKey)
                     }
-                    if (!nextAnalyzedClaimed) {
-                        dao.copyAnalyzedCalls(unassigned, targetKey)
-                        dao.clearAnalyzedCalls(unassigned)
-                        dao.trimAnalyzedCalls(targetKey, MAX_ANALYZED_CALLS)
-                        dao.copyProcessedKeys(unassigned, targetKey)
-                        dao.clearProcessedKeys(unassigned)
-                        nextAnalyzedClaimed = true
-                        claimedAny = true
+
+                    var nextScreeningClaimed = state.unassignedScreeningClaimed
+                    var nextAnalyzedClaimed = state.unassignedAnalyzedClaimed
+                    var claimedAny = false
+
+                    if (targetKey != null) {
+                        if (!nextScreeningClaimed) {
+                            dao.copyBlockedNumbers(unassigned, targetKey)
+                            dao.deleteAllBlockedNumbers(unassigned)
+                            dao.copySettings(unassigned, targetKey)
+                            dao.deleteSettings(unassigned)
+                            dao.reassignLogs(unassigned, targetKey)
+                            dao.trimBlockedLogs(targetKey, MAX_BLOCKED_LOGS)
+                            dao.trimNonBlockedLogs(targetKey, MAX_LOGS)
+                            nextScreeningClaimed = true
+                            claimedAny = true
+                        }
+                        if (!nextAnalyzedClaimed) {
+                            dao.copyAnalyzedCalls(unassigned, targetKey)
+                            dao.clearAnalyzedCalls(unassigned)
+                            dao.trimAnalyzedCalls(targetKey, MAX_ANALYZED_CALLS)
+                            dao.copyProcessedKeys(unassigned, targetKey)
+                            dao.clearProcessedKeys(unassigned)
+                            nextAnalyzedClaimed = true
+                            claimedAny = true
+                        }
+                        val existingSettings = dao.getSettings(targetKey)
+                        val ttlDays = if (existingSettings == null) {
+                            dao.upsertSettings(
+                                CallScreeningSettingsEntity(
+                                    accountKey = targetKey,
+                                    enabled = true,
+                                    analyzedHistoryTtlDays = CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
+                                    updatedAtMs = now,
+                                ),
+                            )
+                            CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS
+                        } else {
+                            CallScreeningSettingsEntity.clampHistoryTtlDays(existingSettings.analyzedHistoryTtlDays)
+                        }
+                        val activeIds = if (previousKey == targetKey) {
+                            AnalyzedCallStore.activeRecordIdsForAccountLocked(targetKey)
+                        } else {
+                            emptySet()
+                        }
+                        pruneExpiredAnalyzedCallsLocked(targetKey, ttlDays, activeIds, now)
                     }
-                    val existingSettings = dao.getSettings(targetKey)
-                    val ttlDays = if (existingSettings == null) {
-                        dao.upsertSettings(
-                            CallScreeningSettingsEntity(
-                                accountKey = targetKey,
-                                enabled = true,
-                                analyzedHistoryTtlDays = CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
+
+                    changed = previousKey != targetKey || claimedAny
+                    if (previousKey != targetKey ||
+                        nextScreeningClaimed != state.unassignedScreeningClaimed ||
+                        nextAnalyzedClaimed != state.unassignedAnalyzedClaimed
+                    ) {
+                        dao.upsertDeviceState(
+                            state.copy(
+                                activeAccountKey = targetKey,
+                                unassignedScreeningClaimed = nextScreeningClaimed,
+                                unassignedAnalyzedClaimed = nextAnalyzedClaimed,
                                 updatedAtMs = now,
                             ),
                         )
-                        CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS
-                    } else {
-                        CallScreeningSettingsEntity.clampHistoryTtlDays(existingSettings.analyzedHistoryTtlDays)
                     }
-                    val activeIds = if (previousKey == targetKey) {
-                        AnalyzedCallStore.activeRecordIdsForAccount(targetKey)
-                    } else {
-                        emptySet()
-                    }
-                    pruneExpiredAnalyzedCallsLocked(targetKey, ttlDays, activeIds, now)
-                }
-
-                changed = previousKey != targetKey || claimedAny
-                if (previousKey != targetKey ||
-                    nextScreeningClaimed != state.unassignedScreeningClaimed ||
-                    nextAnalyzedClaimed != state.unassignedAnalyzedClaimed
-                ) {
-                    dao.upsertDeviceState(
-                        state.copy(
-                            activeAccountKey = targetKey,
-                            unassignedScreeningClaimed = nextScreeningClaimed,
-                            unassignedAnalyzedClaimed = nextAnalyzedClaimed,
-                            updatedAtMs = now,
-                        ),
-                    )
                 }
             }
 
@@ -245,18 +247,20 @@ class CallScreeningRepository internal constructor(
             val key = normalizeAccountKey(accountKey) ?: return false
             val clamped = CallScreeningSettingsEntity.clampHistoryTtlDays(days)
             val now = clock()
-            val activeIds = AnalyzedCallStore.activeRecordIdsForAccount(key)
-            database.runInTransaction {
-                val existingSettings = dao.getSettings(key)
-                dao.upsertSettings(
-                    CallScreeningSettingsEntity(
-                        accountKey = key,
-                        enabled = existingSettings?.enabled ?: true,
-                        analyzedHistoryTtlDays = clamped,
-                        updatedAtMs = now,
-                    ),
-                )
-                pruneExpiredAnalyzedCallsLocked(key, clamped, activeIds, now)
+            AnalyzedCallStore.withStateLock {
+                val activeIds = AnalyzedCallStore.activeRecordIdsForAccountLocked(key)
+                database.runInTransaction {
+                    val existingSettings = dao.getSettings(key)
+                    dao.upsertSettings(
+                        CallScreeningSettingsEntity(
+                            accountKey = key,
+                            enabled = existingSettings?.enabled ?: true,
+                            analyzedHistoryTtlDays = clamped,
+                            updatedAtMs = now,
+                        ),
+                    )
+                    pruneExpiredAnalyzedCallsLocked(key, clamped, activeIds, now)
+                }
             }
             notifyListeners()
             true

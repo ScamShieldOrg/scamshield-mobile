@@ -205,17 +205,11 @@ object ScamCheckBackgroundClient {
             writeStoredToken = { WatcherStore.writeGuestToken(context, it) },
             restoreSession = { restoreGuestSession(base) },
             sendWithToken = { token ->
-                postJsonWithTransportRetry(
+                postScamCheckJson(
                     urlString = "$base/scam-checks",
                     body = payload,
                     token = token,
                     timeoutMs = 90_000,
-                    onRetryScheduled = { nextAttempt, classified, cause ->
-                        Log.w(
-                            TAG,
-                            "RETRY_SCHEDULED attempt=${nextAttempt + 1} path=/scam-checks kind=${classified.kind.wireValue} cause=${cause.javaClass.simpleName}: ${cause.message}",
-                        )
-                    },
                 )
             },
         )
@@ -264,6 +258,34 @@ object ScamCheckBackgroundClient {
             "Lỗi phân tích"
         }
         return "$prefix: ${classified.userMessage}"
+    }
+
+    internal fun postScamCheckJson(
+        urlString: String,
+        body: JSONObject,
+        token: String?,
+        timeoutMs: Int,
+    ): JSONObject {
+        return try {
+            postJson(
+                urlString = urlString,
+                body = body,
+                token = token,
+                timeoutMs = timeoutMs,
+                attemptIndex = 0,
+            )
+        } catch (error: Throwable) {
+            if (error is InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw error
+            }
+            val classified = AnalysisTransportRetry.classify(error, retried = false)
+            val httpCause = error as? AnalysisHttpException
+            if (httpCause?.statusCode == 401) {
+                throw HttpStatusException(401, classified.userMessage)
+            }
+            throw ClassifiedAnalysisException(classified, error)
+        }
     }
 
     internal fun postJsonWithTransportRetry(

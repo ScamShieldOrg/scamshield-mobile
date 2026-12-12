@@ -216,8 +216,8 @@ object AnalysisTransportRetry {
             408, 502, 503, 504 -> if (error.isBackendJsonError) {
                 ClassifiedAnalysisError(
                     kind = AnalysisFailureKind.ANALYSIS,
-                    retryable = true,
-                    userMessage = "Không thể hoàn tất phân tích AI trên máy chủ$retrySuffix. Vui lòng thử lại sau.",
+                    retryable = false,
+                    userMessage = "Không thể hoàn tất phân tích AI trên máy chủ. Vui lòng thử lại sau.",
                 )
             } else {
                 ClassifiedAnalysisError(

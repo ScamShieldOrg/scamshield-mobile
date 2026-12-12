@@ -641,6 +641,10 @@ object AnalyzedCallStore {
         }
     }
 
+    internal fun <T> withStateLock(block: () -> T): T = synchronized(stateLock) {
+        block()
+    }
+
     internal fun activeRecordIdsForAccount(accountKey: String): Set<String> {
         val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return emptySet()
         return synchronized(stateLock) {
@@ -649,10 +653,14 @@ object AnalyzedCallStore {
     }
 
     internal fun revokeActiveAttemptsForAccount(accountKey: String?) {
-        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return
         synchronized(stateLock) {
-            activeAttempts.keys.removeAll { it.accountKey == key }
+            revokeActiveAttemptsForAccountLocked(accountKey)
         }
+    }
+
+    internal fun revokeActiveAttemptsForAccountLocked(accountKey: String?) {
+        val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return
+        activeAttempts.keys.removeAll { it.accountKey == key }
     }
 
     fun onActiveAccountChanged(
@@ -858,7 +866,7 @@ object AnalyzedCallStore {
         return cleared
     }
 
-    private fun activeRecordIdsForAccountLocked(key: String): Set<String> {
+    internal fun activeRecordIdsForAccountLocked(key: String): Set<String> {
         return activeAttempts.keys
             .asSequence()
             .filter { it.accountKey == key }

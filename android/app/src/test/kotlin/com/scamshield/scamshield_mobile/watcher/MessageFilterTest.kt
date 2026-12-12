@@ -1,6 +1,8 @@
 package com.scamshield.scamshield_mobile.watcher
 
+import com.scamshield.scamshield_mobile.network.AnalysisFailureKind
 import com.scamshield.scamshield_mobile.network.AnalysisHttpException
+import com.scamshield.scamshield_mobile.network.ClassifiedAnalysisException
 import com.sun.net.httpserver.HttpServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -334,5 +336,131 @@ class MessageFilterTest {
         )
         assertTrue(analysisDetail.startsWith("Lỗi phân tích: "))
         assertFalse(analysisDetail.lowercase(Locale.ROOT).contains("railway"))
+    }
+
+    @Test
+    fun postScamCheckJsonDoesNotAutoRetryOnGatewayOrTimeoutErrorsAndBubbles401() {
+        val plain502Calls = AtomicInteger(0)
+        val json502Calls = AtomicInteger(0)
+        val timeoutCalls = AtomicInteger(0)
+        val authCalls = AtomicInteger(0)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/plain-502") { exchange ->
+            exchange.requestBody.readBytes()
+            plain502Calls.incrementAndGet()
+            exchange.sendResponseHeaders(502, -1)
+            exchange.close()
+        }
+        server.createContext("/json-502") { exchange ->
+            exchange.requestBody.readBytes()
+            json502Calls.incrementAndGet()
+            val payload = """{"isSuccess":false,"message":"AI service failed"}""".toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(502, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.createContext("/timeout") { exchange ->
+            exchange.requestBody.readBytes()
+            timeoutCalls.incrementAndGet()
+            try {
+                Thread.sleep(600)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            exchange.close()
+        }
+        server.createContext("/auth-401") { exchange ->
+            exchange.requestBody.readBytes()
+            authCalls.incrementAndGet()
+            val token = exchange.requestHeaders.getFirst("X-Guest-Session").orEmpty()
+            if (token == "expired-token") {
+                val payload = """{"isSuccess":false,"message":"Unauthorized"}""".toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(401, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            } else {
+                val payload = """{"isSuccess":true,"data":{"verdict":"LOW_RISK"}}""".toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            }
+        }
+        server.start()
+        try {
+            val payload = org.json.JSONObject()
+                .put("inputType", "MESSAGE")
+                .put("content", "test message")
+            val base = "http://127.0.0.1:${server.address.port}"
+
+            var plain502Error: ClassifiedAnalysisException? = null
+            try {
+                ScamCheckBackgroundClient.postScamCheckJson(
+                    urlString = "$base/plain-502",
+                    body = payload,
+                    token = "guest-token",
+                    timeoutMs = 2_000,
+                )
+            } catch (error: ClassifiedAnalysisException) {
+                plain502Error = error
+            }
+            assertEquals(1, plain502Calls.get())
+            assertEquals(AnalysisFailureKind.NETWORK, plain502Error?.classified?.kind)
+            assertFalse(plain502Error?.classified?.userMessage.orEmpty().contains("tự động thử lại"))
+
+            var json502Error: ClassifiedAnalysisException? = null
+            try {
+                ScamCheckBackgroundClient.postScamCheckJson(
+                    urlString = "$base/json-502",
+                    body = payload,
+                    token = "guest-token",
+                    timeoutMs = 2_000,
+                )
+            } catch (error: ClassifiedAnalysisException) {
+                json502Error = error
+            }
+            assertEquals(1, json502Calls.get())
+            assertEquals(AnalysisFailureKind.ANALYSIS, json502Error?.classified?.kind)
+
+            var timeoutError: ClassifiedAnalysisException? = null
+            try {
+                ScamCheckBackgroundClient.postScamCheckJson(
+                    urlString = "$base/timeout",
+                    body = payload,
+                    token = "guest-token",
+                    timeoutMs = 150,
+                )
+            } catch (error: ClassifiedAnalysisException) {
+                timeoutError = error
+            }
+            assertEquals(1, timeoutCalls.get())
+            assertEquals(AnalysisFailureKind.NETWORK, timeoutError?.classified?.kind)
+            assertFalse(timeoutError?.classified?.userMessage.orEmpty().contains("tự động thử lại"))
+
+            var storedToken: String? = "expired-token"
+            var restores = 0
+            val refreshed = ScamCheckBackgroundClient.executeWithGuestSessionRetry(
+                readStoredToken = { storedToken },
+                writeStoredToken = { storedToken = it },
+                restoreSession = {
+                    restores += 1
+                    "fresh-token"
+                },
+                sendWithToken = { token ->
+                    ScamCheckBackgroundClient.postScamCheckJson(
+                        urlString = "$base/auth-401",
+                        body = payload,
+                        token = token,
+                        timeoutMs = 2_000,
+                    )
+                },
+            )
+            assertEquals(1, restores)
+            assertEquals(2, authCalls.get())
+            assertEquals("fresh-token", storedToken)
+            assertEquals("LOW_RISK", refreshed.getJSONObject("data").getString("verdict"))
+        } finally {
+            server.stop(0)
+        }
     }
 }

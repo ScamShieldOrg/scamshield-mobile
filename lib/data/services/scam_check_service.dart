@@ -94,7 +94,8 @@ class ScamCheckService {
       authenticated: authenticated,
       body: {'inputType': type, 'content': content},
       timeout: const Duration(seconds: 90),
-      retryOnTransportFailure: true,
+      retryOnTransportFailure: false,
+      isAnalysisRequest: true,
     );
     timer.stop();
     final ai = data['aiDetails'];
@@ -232,6 +233,7 @@ class ScamCheckService {
     Map<String, Object?>? body,
     Duration timeout = const Duration(seconds: 20),
     bool retryOnTransportFailure = false,
+    bool isAnalysisRequest = false,
   }) async {
     final maxAttempts = retryOnTransportFailure ? 2 : 1;
     late final Uri uri;
@@ -289,17 +291,19 @@ class ScamCheckService {
           );
         }
         if (_transientGatewayStatusCodes.contains(status)) {
-          if (!canRetry) {
-            if (_hasStructuredFailureEnvelope(response.bodyBytes)) {
-              throw ScamCheckApiException(
-                'Lỗi phân tích: Chưa thể hoàn tất phân tích AI. Vui lòng thử lại sau.',
-                status,
-                ScamCheckFailureKind.analysis,
-              );
-            }
+          if (_hasStructuredFailureEnvelope(response.bodyBytes)) {
             throw ScamCheckApiException(
-              retryOnTransportFailure
-                  ? 'Lỗi đường truyền: Mất kết nối tới máy chủ phân tích sau khi đã tự động thử lại. Vui lòng kiểm tra mạng và thử lại.'
+              'Lỗi phân tích: Chưa thể hoàn tất phân tích AI. Vui lòng thử lại sau.',
+              status,
+              ScamCheckFailureKind.analysis,
+            );
+          }
+          if (!canRetry) {
+            throw ScamCheckApiException(
+              isAnalysisRequest
+                  ? (attempt > 0
+                        ? 'Lỗi đường truyền: Mất kết nối tới máy chủ phân tích sau khi đã tự động thử lại. Vui lòng kiểm tra mạng và thử lại.'
+                        : 'Lỗi đường truyền: Mất kết nối tới máy chủ phân tích. Vui lòng kiểm tra mạng và thử lại.')
                   : 'Không kết nối được máy chủ. Vui lòng thử lại.',
               status,
               ScamCheckFailureKind.network,
@@ -317,7 +321,7 @@ class ScamCheckService {
             }
           }
           throw ScamCheckApiException(
-            retryOnTransportFailure
+            isAnalysisRequest
                 ? 'Lỗi phân tích: Chưa thể hoàn tất phân tích AI. Vui lòng thử lại.'
                 : 'Chưa thể xử lý yêu cầu kiểm tra.',
             status,
@@ -343,8 +347,10 @@ class ScamCheckService {
       } on http.ClientException {
         if (!canRetry) {
           throw ScamCheckApiException(
-            retryOnTransportFailure
-                ? 'Lỗi đường truyền: Không thể kết nối máy chủ sau khi đã tự động thử lại. Vui lòng kiểm tra mạng và thử lại.'
+            isAnalysisRequest
+                ? (attempt > 0
+                      ? 'Lỗi đường truyền: Không thể kết nối máy chủ sau khi đã tự động thử lại. Vui lòng kiểm tra mạng và thử lại.'
+                      : 'Lỗi đường truyền: Không thể kết nối máy chủ phân tích. Vui lòng kiểm tra mạng và thử lại.')
                 : 'Không kết nối được máy chủ. Vui lòng thử lại.',
             null,
             ScamCheckFailureKind.network,
@@ -352,7 +358,7 @@ class ScamCheckService {
         }
       } on FormatException {
         throw ScamCheckApiException(
-          retryOnTransportFailure
+          isAnalysisRequest
               ? 'Lỗi phân tích: Chưa thể hoàn tất phân tích AI. Vui lòng thử lại.'
               : 'Chưa thể xử lý yêu cầu kiểm tra.',
           responseStatus,
