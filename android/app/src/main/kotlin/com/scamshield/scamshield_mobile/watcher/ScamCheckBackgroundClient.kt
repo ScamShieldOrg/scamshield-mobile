@@ -1,21 +1,18 @@
 package com.scamshield.scamshield_mobile.watcher
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.os.Build
 import android.os.SystemClock
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import com.scamshield.scamshield_mobile.MainActivity
-import com.scamshield.scamshield_mobile.R
+import com.scamshield.scamshield_mobile.network.AnalysisFailureKind
+import com.scamshield.scamshield_mobile.network.AnalysisHttpException
+import com.scamshield.scamshield_mobile.network.AnalysisTransportRetry
+import com.scamshield.scamshield_mobile.network.ClassifiedAnalysisError
+import com.scamshield.scamshield_mobile.network.ClassifiedAnalysisException
+import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -28,7 +25,6 @@ internal class HttpStatusException(
 
 object ScamCheckBackgroundClient {
     private const val TAG = "ScamShieldWatcher"
-    private const val CHANNEL_ID = "scamshield_watcher_alerts"
     private val executor = Executors.newSingleThreadExecutor()
 
     fun processIncoming(
@@ -115,13 +111,26 @@ object ScamCheckBackgroundClient {
                         "VERDICT source=${message.source} sender=${message.sender} verdict=${result.verdict} local_latency_ms=$localLatencyMs",
                     )
                     if (isHighRisk(result.verdict)) {
-                        showAlertNotification(appContext, message, result.verdict, result.summary)
+                        ScamShieldNotificationPublisher.postWatcherAlert(
+                            context = appContext,
+                            sourceName = message.source.name,
+                            sender = message.sender,
+                            verdict = result.verdict,
+                            summary = result.summary,
+                            body = message.body,
+                        )
                     }
                 }
             }
         } catch (error: Exception) {
             val localLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - receivedElapsedMs)
-            Log.e(TAG, "ERROR source=${message.source} sender=${message.sender}: ${error.message}", error)
+            val classified = AnalysisTransportRetry.classify(error)
+            val detail = formatFailureDetail(classified)
+            Log.e(
+                TAG,
+                "ERROR source=${message.source} sender=${message.sender} kind=${classified.kind.wireValue}: ${error.message}",
+                error,
+            )
             WatcherStore.appendLog(
                 appContext,
                 WatcherLogEntry(
@@ -131,7 +140,7 @@ object ScamCheckBackgroundClient {
                     bodyPreview = message.body,
                     action = "ERROR",
                     verdict = "ERROR",
-                    detail = error.message ?: "Network error",
+                    detail = detail,
                     localLatencyMs = localLatencyMs,
                 ),
             )
@@ -184,7 +193,7 @@ object ScamCheckBackgroundClient {
     ): ApiVerdict {
         val base = apiBaseUrl.trim().trimEnd('/')
         if (!isDebuggable(context) && !base.lowercase(Locale.ROOT).startsWith("https://")) {
-            throw IllegalStateException("Release builds require HTTPS for watcher API requests.")
+            throw IllegalStateException("Phiên bản phát hành yêu cầu kết nối HTTPS an toàn.")
         }
 
         val payload = JSONObject().apply {
@@ -195,10 +204,23 @@ object ScamCheckBackgroundClient {
             readStoredToken = { WatcherStore.readGuestToken(context) },
             writeStoredToken = { WatcherStore.writeGuestToken(context, it) },
             restoreSession = { restoreGuestSession(base) },
-            sendWithToken = { token -> postJson("$base/scam-checks", payload, token, timeoutMs = 90_000) },
+            sendWithToken = { token ->
+                postJsonWithTransportRetry(
+                    urlString = "$base/scam-checks",
+                    body = payload,
+                    token = token,
+                    timeoutMs = 90_000,
+                    onRetryScheduled = { nextAttempt, classified, cause ->
+                        Log.w(
+                            TAG,
+                            "RETRY_SCHEDULED attempt=${nextAttempt + 1} path=/scam-checks kind=${classified.kind.wireValue} cause=${cause.javaClass.simpleName}: ${cause.message}",
+                        )
+                    },
+                )
+            },
         )
         val data = response.optJSONObject("data")
-            ?: throw IllegalStateException("Missing data in /scam-checks response")
+            ?: throw IllegalStateException("Máy chủ trả về dữ liệu phân tích không hợp lệ.")
         val aiDetails = data.optJSONObject("aiDetails")
         val aiVerdict = aiDetails?.optJSONObject("verdict")
         val verdict = aiVerdict?.optString("riskLevel")?.takeIf { it.isNotBlank() }
@@ -212,12 +234,66 @@ object ScamCheckBackgroundClient {
 
     private fun restoreGuestSession(base: String): String {
         val payload = JSONObject().apply { put("sessionToken", JSONObject.NULL) }
-        val response = postJson("$base/guest/sessions", payload, token = null, timeoutMs = 15_000)
+        val response = postJsonWithTransportRetry(
+            urlString = "$base/guest/sessions",
+            body = payload,
+            token = null,
+            timeoutMs = 15_000,
+            onRetryScheduled = { nextAttempt, classified, cause ->
+                Log.w(
+                    TAG,
+                    "RETRY_SCHEDULED attempt=${nextAttempt + 1} path=/guest/sessions kind=${classified.kind.wireValue} cause=${cause.javaClass.simpleName}: ${cause.message}",
+                )
+            },
+        )
         val token = response.optJSONObject("data")?.optString("sessionToken")
         if (token.isNullOrBlank()) {
-            throw IllegalStateException("Guest session token missing")
+            throw IllegalStateException("Không thể khởi tạo phiên phân tích khách trên máy chủ.")
         }
         return token
+    }
+
+    internal fun formatFailureDetail(error: Throwable): String {
+        return formatFailureDetail(AnalysisTransportRetry.classify(error))
+    }
+
+    private fun formatFailureDetail(classified: ClassifiedAnalysisError): String {
+        val prefix = if (classified.kind == AnalysisFailureKind.NETWORK) {
+            "Lỗi đường truyền"
+        } else {
+            "Lỗi phân tích"
+        }
+        return "$prefix: ${classified.userMessage}"
+    }
+
+    internal fun postJsonWithTransportRetry(
+        urlString: String,
+        body: JSONObject,
+        token: String?,
+        timeoutMs: Int,
+        retryDelayMs: Long = AnalysisTransportRetry.DEFAULT_RETRY_DELAY_MS,
+        onRetryScheduled: (nextAttemptIndex: Int, classified: ClassifiedAnalysisError, cause: Throwable) -> Unit = { _, _, _ -> },
+    ): JSONObject {
+        return try {
+            AnalysisTransportRetry.executeWithSingleRetry(
+                retryDelayMs = retryDelayMs,
+                onRetryScheduled = onRetryScheduled,
+            ) { attemptIndex ->
+                postJson(
+                    urlString = urlString,
+                    body = body,
+                    token = token,
+                    timeoutMs = timeoutMs,
+                    attemptIndex = attemptIndex,
+                )
+            }
+        } catch (error: ClassifiedAnalysisException) {
+            val httpCause = error.cause as? AnalysisHttpException
+            if (httpCause?.statusCode == 401) {
+                throw HttpStatusException(401, error.classified.userMessage)
+            }
+            throw error
+        }
     }
 
     private fun postJson(
@@ -225,21 +301,28 @@ object ScamCheckBackgroundClient {
         body: JSONObject,
         token: String?,
         timeoutMs: Int,
+        attemptIndex: Int = 0,
     ): JSONObject {
+        val payloadBytes = body.toString().toByteArray(Charsets.UTF_8)
         val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
             readTimeout = timeoutMs
             doOutput = true
+            setFixedLengthStreamingMode(payloadBytes.size)
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Content-Type", "application/json")
             if (!token.isNullOrBlank()) {
                 setRequestProperty("X-Guest-Session", token)
             }
+            if (attemptIndex > 0) {
+                setRequestProperty("Connection", "close")
+            }
         }
         try {
-            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(body.toString())
+            connection.outputStream.use { out ->
+                out.write(payloadBytes)
+                out.flush()
             }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
@@ -247,7 +330,12 @@ object ScamCheckBackgroundClient {
                 BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
             } ?: ""
             if (code !in 200..299) {
-                throw HttpStatusException(code, "HTTP $code: $text")
+                val (isBackendJsonError, serverMessage) = AnalysisTransportRetry.parseBackendJsonError(text)
+                throw AnalysisHttpException(
+                    statusCode = code,
+                    serverMessage = serverMessage,
+                    isBackendJsonError = isBackendJsonError,
+                )
             }
             return JSONObject(text)
         } finally {
@@ -258,47 +346,5 @@ object ScamCheckBackgroundClient {
     private fun isHighRisk(verdict: String): Boolean {
         val normalized = verdict.uppercase()
         return normalized == "SCAM_RISK" || normalized == "HIGH" || normalized == "SCAM" || normalized == "SUSPICIOUS"
-    }
-
-    private fun showAlertNotification(
-        context: Context,
-        message: IncomingMessage,
-        verdict: String,
-        summary: String,
-    ) {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "ScamShield Canh bao tin nhan",
-                NotificationManager.IMPORTANCE_HIGH,
-            ).apply {
-                description = "Canh bao SMS va Zalo nghi ngo lua dao"
-            }
-            manager.createNotificationChannel(channel)
-        }
-
-        val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            context,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_scamshield)
-            .setColor(0xFFBA1A1A.toInt())
-            .setContentTitle("Cảnh báo ${message.source.name}: $verdict")
-            .setContentText("${message.sender}: $summary")
-            .setStyle(NotificationCompat.BigTextStyle().bigText("${message.sender}\n$summary\n\nNội dung: ${message.body}"))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .build()
-
-        manager.notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
     }
 }

@@ -19,12 +19,22 @@ class AuthState extends ChangeNotifier {
   bool _isInitializing = false;
   bool _isSigningOut = false;
   int _sessionGeneration = 0;
+  int _activeLoginScreenCount = 0;
 
   AuthStatus get status => _status;
   AuthSession? get session => _session;
   AuthUser? get user => _session?.user;
   bool get isAuthenticated => _session != null;
   bool get isBusy => _isInitializing || _isSigningOut;
+  bool get isLoginScreenOpen => _activeLoginScreenCount > 0;
+
+  void setLoginScreenOpen(bool active) {
+    if (active) {
+      _activeLoginScreenCount++;
+    } else if (_activeLoginScreenCount > 0) {
+      _activeLoginScreenCount--;
+    }
+  }
 
   final _previousTokens = <String>{};
   Future<AuthSession?>? _renewal;

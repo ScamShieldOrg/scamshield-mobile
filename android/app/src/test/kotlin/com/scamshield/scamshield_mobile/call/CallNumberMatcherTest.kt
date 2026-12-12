@@ -1,6 +1,7 @@
 package com.scamshield.scamshield_mobile.call
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -18,11 +19,34 @@ class CallNumberMatcherTest {
     }
 
     @Test
+    fun normalizesVolteImsUrisInternationalPrefixesAndUnknown() {
+        assertEquals(
+            "0947979716",
+            CallNumberMatcher.normalize("tel:+84947979716;phone-context=+84"),
+        )
+        assertEquals(
+            "0947979716",
+            CallNumberMatcher.normalize("SIP:+84947979716@ims.example.com;user=phone"),
+        )
+        assertEquals(
+            "0947979716",
+            CallNumberMatcher.normalize("tel:+84947979716?cpc=ordinary"),
+        )
+        assertEquals("0947979716", CallNumberMatcher.normalize("0084947979716"))
+        assertEquals("0947979716", CallNumberMatcher.normalize("00840947979716"))
+        assertEquals("0947979716", CallNumberMatcher.normalize("+840947979716"))
+        assertEquals("", CallNumberMatcher.normalize("Unknown"))
+        assertEquals("", CallNumberMatcher.normalize("   "))
+    }
+
+    @Test
     fun blocksBlacklistedNumbersAcrossFormats() {
         val decision1 = CallNumberMatcher.evaluate("+84999888777", config)
         val decision2 = CallNumberMatcher.evaluate("0999111222", config)
+        val decision3 = CallNumberMatcher.evaluate("tel:+84999888777;phone-context=+84", config)
         assertTrue(decision1 is CallScreenDecision.Block)
         assertTrue(decision2 is CallScreenDecision.Block)
+        assertTrue(decision3 is CallScreenDecision.Block)
     }
 
     @Test
@@ -34,15 +58,37 @@ class CallNumberMatcherTest {
     }
 
     @Test
-    fun toggleBlacklistUsesCanonicalIdentityAndRemovesAllEquivalentEntriesOnUnblock() {
-        val (addedList, added) = CallNumberMatcher.toggleBlacklist(listOf("0999888777"), "+84 901-234-567")
-        assertTrue(added)
-        assertEquals(listOf("0999888777", "0901234567"), addedList)
+    fun setBlockedIsIdempotentAndDeduplicatesMixedFormats() {
+        val (firstAdd, blocked1) = CallNumberMatcher.setBlocked(
+            listOf("0999888777"),
+            "+84 901-234-567",
+            blocked = true,
+        )
+        assertTrue(blocked1)
+        assertEquals(listOf("0999888777", "0901234567"), firstAdd)
 
-        // Toggling with +84 when domestic + international duplicates exist removes every equivalent entry
-        val legacyDuplicates = listOf("0901234567", "+84901234567", "0999888777")
-        val (removedList, stillAdded) = CallNumberMatcher.toggleBlacklist(legacyDuplicates, "+84 901 234 567")
-        assertEquals(false, stillAdded)
-        assertEquals(listOf("0999888777"), removedList)
+        val (secondAdd, blocked2) = CallNumberMatcher.setBlocked(
+            listOf("0999888777", "+84901234567", "0901234567"),
+            "0901 234 567",
+            blocked = true,
+        )
+        assertTrue(blocked2)
+        assertEquals(listOf("0999888777", "0901234567"), secondAdd)
+
+        val (afterUnblock, blocked3) = CallNumberMatcher.setBlocked(
+            listOf("0901234567", "+84901234567", "0999888777"),
+            "0084901234567",
+            blocked = false,
+        )
+        assertFalse(blocked3)
+        assertEquals(listOf("0999888777"), afterUnblock)
+
+        val (afterInvalidAdd, invalidAddResult) = CallNumberMatcher.setBlocked(
+            afterUnblock,
+            "Unknown",
+            blocked = true,
+        )
+        assertFalse(invalidAddResult)
+        assertEquals(afterUnblock, afterInvalidAdd)
     }
 }

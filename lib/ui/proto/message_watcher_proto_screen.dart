@@ -1,20 +1,31 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
+
+import '../../app/android_permissions.dart';
+import '../../core/theme/app_theme.dart';
 
 class MessageWatcherProtoScreen extends StatefulWidget {
-  const MessageWatcherProtoScreen({super.key});
+  const MessageWatcherProtoScreen({super.key, this.permissionGateway});
+
+  final AndroidPermissionGateway? permissionGateway;
 
   @override
   State<MessageWatcherProtoScreen> createState() =>
       _MessageWatcherProtoScreenState();
 }
 
-class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen> {
+class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen>
+    with WidgetsBindingObserver {
   static const _channel = MethodChannel('scamshield/message_watcher');
 
   final _apiBaseController = TextEditingController();
   final _prefixesController = TextEditingController();
   final _whitelistController = TextEditingController();
+
+  late AndroidPermissionController _permissionController;
+  AndroidPermissionController? _ownedPermissionController;
+  bool _didAutoRequestOnEntry = false;
 
   bool _enabled = true;
   bool _smsGranted = false;
@@ -26,25 +37,74 @@ class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _attachPermissionController();
     _refresh();
+    _autoRequestPermissions();
+  }
+
+  void _attachPermissionController() {
+    if (widget.permissionGateway != null) {
+      _ownedPermissionController = AndroidPermissionController(
+        gateway: widget.permissionGateway!,
+      );
+      _permissionController = _ownedPermissionController!;
+    } else {
+      final provided = context.read<AndroidPermissionController?>();
+      if (provided != null) {
+        _permissionController = provided;
+      } else {
+        _ownedPermissionController = AndroidPermissionController();
+        _permissionController = _ownedPermissionController!;
+      }
+    }
+    _permissionController.addListener(_onPermissionChanged);
+  }
+
+  void _onPermissionChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _autoRequestPermissions() async {
+    if (_didAutoRequestOnEntry) return;
+    _didAutoRequestOnEntry = true;
+    await _permissionController.ensureMessageWatcherPermissions();
+    if (!mounted) return;
+    await _refresh(showLoader: false);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _permissionController.refresh();
+      _refresh(showLoader: false);
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _permissionController.removeListener(_onPermissionChanged);
+    _ownedPermissionController?.dispose();
     _apiBaseController.dispose();
     _prefixesController.dispose();
     _whitelistController.dispose();
     super.dispose();
   }
 
-  Future<void> _refresh() async {
-    setState(() => _loading = true);
+  Future<void> _refresh({bool showLoader = true}) async {
+    if (showLoader && mounted) {
+      setState(() => _loading = true);
+    }
     try {
       final status = Map<String, dynamic>.from(
         (await _channel.invokeMethod<Map<Object?, Object?>>('getStatus')) ?? {},
       );
       final rawLogs =
           (await _channel.invokeMethod<List<Object?>>('getLogs')) ?? const [];
+      if (!mounted) return;
       setState(() {
         _enabled = status['enabled'] == true;
         _apiBaseController.text =
@@ -66,10 +126,14 @@ class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen> {
             .map((entry) => entry.map((k, v) => MapEntry(k.toString(), v)))
             .toList();
       });
-    } catch (error) {
+    } on MissingPluginException {
+      return;
+    } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Lỗi đọc trạng thái watcher: $error')),
+          const SnackBar(
+            content: Text('Không đọc được trạng thái bộ theo dõi tin nhắn.'),
+          ),
         );
       }
     } finally {
@@ -101,16 +165,6 @@ class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen> {
     await _refresh();
   }
 
-  Future<void> _requestRuntimePermissions() async {
-    await _channel.invokeMethod('requestRuntimePermissions');
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    await _refresh();
-  }
-
-  Future<void> _openListenerSettings() async {
-    await _channel.invokeMethod('openNotificationListenerSettings');
-  }
-
   Future<void> _simulateZalo(String sender, String body) async {
     await _channel.invokeMethod('simulateIncoming', {
       'source': 'ZALO',
@@ -129,11 +183,32 @@ class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final permSnapshot = _permissionController.snapshot;
+    final usePermSnapshot = permSnapshot != null && permSnapshot.supported;
+    final smsOk = usePermSnapshot ? permSnapshot.sms.isGranted : _smsGranted;
+    final notifOk = usePermSnapshot
+        ? permSnapshot.notifications.isGranted
+        : _notifGranted;
+    final listenerOk = usePermSnapshot
+        ? permSnapshot.notificationListener.isGranted
+        : _listenerEnabled;
+    final missingLabels = [
+      if (!smsOk) 'Tin nhắn SMS',
+      if (!notifOk) 'Thông báo',
+      if (!listenerOk) 'Truy cập thông báo',
+    ];
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Proto P1: SMS & Zalo Watcher'),
         actions: [
-          IconButton(icon: const Icon(Icons.refresh), onPressed: _refresh),
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: () {
+              _permissionController.refresh();
+              _refresh();
+            },
+          ),
         ],
       ),
       body: _loading
@@ -151,39 +226,23 @@ class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    Chip(
-                      label: Text('SMS: ${_smsGranted ? "OK" : "Chưa cấp"}'),
-                    ),
-                    Chip(
-                      label: Text(
-                        'Notif: ${_notifGranted ? "OK" : "Chưa cấp"}',
-                      ),
-                    ),
-                    Chip(
-                      label: Text(
-                        'Listener: ${_listenerEnabled ? "OK" : "Chưa bật"}',
-                      ),
-                    ),
+                    _ProtoStatusChip(label: 'SMS', ok: smsOk),
+                    _ProtoStatusChip(label: 'Thông báo', ok: notifOk),
+                    _ProtoStatusChip(label: 'Listener', ok: listenerOk),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: _requestRuntimePermissions,
-                        child: const Text('Xin quyền SMS + Notif'),
-                      ),
+                if (missingLabels.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Thiếu quyền: ${missingLabels.join(', ')}. Hệ thống tự động yêu cầu khi mở màn hình này hoặc bật bổ sung trong Cài đặt Android.',
+                    key: const Key('proto_watcher_missing_hint'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.4,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: _openListenerSettings,
-                        child: const Text('Mở Notification Access'),
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 TextField(
                   controller: _apiBaseController,
@@ -261,6 +320,36 @@ class _MessageWatcherProtoScreenState extends State<MessageWatcherProtoScreen> {
                   ),
               ],
             ),
+    );
+  }
+}
+
+class _ProtoStatusChip extends StatelessWidget {
+  const _ProtoStatusChip({required this.label, required this.ok});
+
+  final String label;
+  final bool ok;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = ok
+        ? (isDark ? const Color(0xFF1D3352) : const Color(0xFFEAF3FF))
+        : (isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface);
+    final fg = ok
+        ? (isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid)
+        : (isDark ? const Color(0xFFFCA5A5) : AppTheme.error);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        ok ? '$label: OK' : '$label: Chưa cấp',
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg),
+      ),
     );
   }
 }
