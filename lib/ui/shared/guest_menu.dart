@@ -11,6 +11,7 @@ import '../education/education_screen.dart';
 import '../my_reports/my_reports_screen.dart';
 import '../resources/resource_screen.dart';
 import 'scamshield_header.dart';
+import 'scamshield_logo.dart';
 import 'scamshield_navigation.dart';
 
 enum _GuestDestination {
@@ -78,11 +79,7 @@ class GuestMenu extends StatelessWidget {
               ),
               child: ListTile(
                 contentPadding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-                leading: const _MenuIcon(
-                  icon: Icons.verified_user_outlined,
-                  background: Color(0x263BAEFF),
-                  foreground: Color(0xFF89CEFF),
-                ),
+                leading: const ScamShieldLogo(size: 32),
                 title: Text(
                   user?.displayName ?? 'ScamShield',
                   style: const TextStyle(
@@ -404,11 +401,9 @@ class GuestMenu extends StatelessWidget {
 }
 
 class _MenuIcon extends StatelessWidget {
-  const _MenuIcon({required this.icon, this.background, this.foreground});
+  const _MenuIcon({required this.icon});
 
   final IconData icon;
-  final Color? background;
-  final Color? foreground;
 
   @override
   Widget build(BuildContext context) {
@@ -417,14 +412,10 @@ class _MenuIcon extends StatelessWidget {
       width: 36,
       height: 36,
       decoration: BoxDecoration(
-        color: background ?? colors.secondaryContainer,
+        color: colors.secondaryContainer,
         borderRadius: BorderRadius.circular(10),
       ),
-      child: Icon(
-        icon,
-        size: 19,
-        color: foreground ?? colors.onSecondaryContainer,
-      ),
+      child: Icon(icon, size: 19, color: colors.onSecondaryContainer),
     );
   }
 }

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'scamshield_logo.dart';
+
 class ScamShieldHeader extends StatelessWidget implements PreferredSizeWidget {
   const ScamShieldHeader({super.key, this.pageTitle});
 
@@ -21,8 +23,8 @@ class ScamShieldHeader extends StatelessWidget implements PreferredSizeWidget {
             )
           : const Row(
               children: [
-                Icon(Icons.verified_user_outlined, size: 18),
-                SizedBox(width: 5),
+                ScamShieldLogo(size: 26),
+                SizedBox(width: 8),
                 Flexible(
                   child: Text(
                     'ScamShield',
