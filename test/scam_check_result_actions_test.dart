@@ -34,6 +34,7 @@ void main() {
         urgencyKeywords: <String>[],
         technicalExplanation: null,
         technical: null,
+        tier2Analysis: null,
         confidence: null,
         riskScore: null,
         scamType: null,
@@ -97,6 +98,7 @@ void main() {
               ? '$note\nKiểm tra qua kênh chính thức.'
               : null,
         ),
+        tier2Analysis: null,
         confidence: null,
         riskScore: null,
         scamType: null,
@@ -116,6 +118,10 @@ void main() {
           ),
         ),
       );
+      final dropdown = find.text('Chi tiết phân tích');
+      await tester.ensureVisible(dropdown);
+      await tester.tap(dropdown);
+      await tester.pumpAndSettle();
       final tab = find.text('Kỹ thuật');
       await tester.ensureVisible(tab);
       await tester.tap(tab);
