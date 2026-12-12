@@ -15,7 +15,7 @@ enum MyReportStatus {
     MyReportStatus.all => 'Tất cả',
     MyReportStatus.pending => 'Đang chờ duyệt',
     MyReportStatus.inReview => 'Đang kiểm duyệt',
-    MyReportStatus.approved => 'Đã chấp nhận',
+    MyReportStatus.approved => 'Đã kiểm duyệt',
     MyReportStatus.withdrawn => 'Đã thu hồi',
     MyReportStatus.rejected => 'Bị từ chối',
   };
@@ -299,6 +299,7 @@ class MyReportEvidence {
     this.fileUrl,
     this.readUrl,
     this.originalReadUrl,
+    this.publishedReadUrl,
     this.canRestoreOriginal = false,
     this.fileName,
     this.fileHash,
@@ -310,6 +311,7 @@ class MyReportEvidence {
   final String? fileUrl;
   final String? readUrl;
   final String? originalReadUrl;
+  final String? publishedReadUrl;
   final bool canRestoreOriginal;
   final String? fileName;
   final String? fileHash;
@@ -329,6 +331,7 @@ class MyReportEvidence {
       evidenceType = '',
       readUrl = null,
       originalReadUrl = null,
+      publishedReadUrl = null,
       canRestoreOriginal = false,
       fileName = null,
       fileHash = null,
@@ -360,6 +363,7 @@ class MyReportEvidence {
       fileUrl: _asNonEmptyString(json['fileUrl']),
       readUrl: _asNonEmptyString(json['readUrl']),
       originalReadUrl: _asNonEmptyString(json['originalReadUrl']),
+      publishedReadUrl: _asNonEmptyString(json['publishedReadUrl']),
       canRestoreOriginal: json['canRestoreOriginal'] == true,
       fileName: _asNonEmptyString(json['fileName']),
       fileHash: _asNonEmptyString(json['fileHash']),
@@ -384,7 +388,7 @@ class MyReportModerationStep {
   final DateTime? createdAt;
 
   String get actionLabel => switch (action.trim().toUpperCase()) {
-    'APPROVE' => 'Đã chấp nhận',
+    'APPROVE' => 'Đã kiểm duyệt',
     'REJECT' => 'Từ chối',
     'IN_REVIEW' => 'Bắt đầu kiểm duyệt',
     'WITHDRAW' => 'Đã thu hồi',

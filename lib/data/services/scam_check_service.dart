@@ -4,10 +4,23 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../core/config/api_config.dart';
+import '../models/api_exception.dart';
+import 'session_request.dart';
 
 typedef ScamCheckQuota = ({int remaining, int limit});
+typedef ScamCheckTechnical = ({
+  String model,
+  int elapsedMs,
+  String? aiVerdict,
+  String? consensus,
+  String? synthesis,
+});
+
 typedef ScamCheckResult = ({
+  ScamCheckTechnical? technical,
   String verdict,
+  String? decidedByStage,
+  ({String type, String value})? matchedIndicator,
   String? explanation,
   String? guidance,
   List<String> urgencyKeywords,
@@ -26,6 +39,10 @@ class ScamCheckApiException implements Exception {
 }
 
 class ScamCheckService {
+  ScamCheckService({this.resolveToken});
+
+  final SessionTokenResolver? resolveToken;
+
   Future<String> restoreSession(String? token) async {
     final data = await _request(
       '/guest/sessions',
@@ -52,18 +69,28 @@ class ScamCheckService {
   Future<ScamCheckResult> analyze(
     String token,
     String type,
-    String content,
-  ) async {
+    String content, {
+    bool authenticated = false,
+  }) async {
+    final timer = Stopwatch()..start();
     final data = await _request(
       '/scam-checks',
       token: token,
+      authenticated: authenticated,
       body: {'inputType': type, 'content': content},
       timeout: const Duration(seconds: 90),
     );
+    timer.stop();
     final ai = data['aiDetails'];
     final aiVerdict = ai is Map ? ai['verdict'] : null;
+    final stage = data['decidedByStage'];
+    final indicator = data['matchedIndicator'];
+    final indicatorType = indicator is Map ? indicator['type'] : null;
+    final indicatorValue = indicator is Map ? indicator['value'] : null;
     final verdict =
-        (aiVerdict is Map ? aiVerdict['riskLevel'] : null) ?? data['verdict'];
+        (stage == 'BLACKLIST' ? data['verdict'] : null) ??
+        (aiVerdict is Map ? aiVerdict['riskLevel'] : null) ??
+        data['verdict'];
     if (verdict is! String || verdict.isEmpty) {
       throw const ScamCheckApiException(
         'Máy chủ chưa trả về kết quả kiểm tra.',
@@ -93,8 +120,44 @@ class ScamCheckService {
     final score = aiVerdict is Map ? aiVerdict['riskScore'] : null;
     final scamType = aiVerdict is Map ? aiVerdict['scamType'] : null;
     final recommendations = ai is Map ? ai['recommendations'] : null;
+    final audit = ai is Map ? ai['councilAudit'] : null;
+    final deliberation = ai is Map
+        ? ai['councilDeliberation'] ?? ai['council_deliberation']
+        : null;
+    final synthesis = _nonEmptyText(
+      deliberation is Map
+          ? deliberation['final_synthesis'] ?? deliberation['finalSynthesis']
+          : null,
+    );
+    final consensus = synthesis == null
+        ? null
+        : RegExp(
+            r'Tỷ lệ đồng thuận[^:.]*:\s*\**\s*(\d+(?:[.,]\d+)?\s*%)',
+            caseSensitive: false,
+          ).firstMatch(synthesis)?.group(1);
+    final auditRatio = _nonEmptyText(
+      audit is Map ? audit['consensusRatio'] : null,
+    );
     return (
+      technical: (
+        model:
+            _nonEmptyText(audit is Map ? audit['leadModel'] : null) ??
+            'ScamShield Core',
+        elapsedMs: timer.elapsedMilliseconds,
+        aiVerdict: _nonEmptyText(
+          aiVerdict is Map ? aiVerdict['riskLevel'] : null,
+        ),
+        consensus: consensus ?? auditRatio,
+        synthesis: synthesis,
+      ),
       verdict: verdict,
+      decidedByStage: stage is String ? stage : null,
+      matchedIndicator:
+          indicatorType is String &&
+              indicatorValue is String &&
+              indicatorValue.trim().isNotEmpty
+          ? (type: indicatorType, value: indicatorValue.trim())
+          : null,
       explanation: explanation is String ? explanation : null,
       guidance: guidance is String ? guidance : null,
       urgencyKeywords: urgencyKeywords,
@@ -125,25 +188,37 @@ class ScamCheckService {
     );
   }
 
+  static String? _nonEmptyText(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value.trim() : null;
+
   Future<Map<String, dynamic>> _request(
     String path, {
     String? token,
+    bool authenticated = false,
     Map<String, Object?>? body,
     Duration timeout = const Duration(seconds: 20),
   }) async {
     final client = http.Client();
     try {
       final uri = ApiConfig.endpoint(path);
-      final headers = {
-        'Accept': 'application/json',
-        if (token != null) 'X-Guest-Session': token,
-        if (body != null) 'Content-Type': 'application/json',
-      };
-      final response =
-          await (body == null
-                  ? client.get(uri, headers: headers)
-                  : client.post(uri, headers: headers, body: jsonEncode(body)))
-              .timeout(timeout);
+      Future<http.Response> send(String? requestToken) {
+        final headers = {
+          'Accept': 'application/json',
+          if (requestToken != null && authenticated)
+            'Authorization': 'Bearer $requestToken',
+          if (requestToken != null && !authenticated)
+            'X-Guest-Session': requestToken,
+          if (body != null) 'Content-Type': 'application/json',
+        };
+        return (body == null
+                ? client.get(uri, headers: headers)
+                : client.post(uri, headers: headers, body: jsonEncode(body)))
+            .timeout(timeout);
+      }
+
+      final response = authenticated && token != null
+          ? await sendSessionRequest(resolveToken, token, send)
+          : await send(token);
       final status = response.statusCode;
       if (status == 429) {
         throw ScamCheckApiException(
@@ -153,7 +228,9 @@ class ScamCheckService {
       }
       if (status == 401) {
         throw ScamCheckApiException(
-          'Phiên khách đã hết hạn. Vui lòng cập nhật số lượt rồi thử lại.',
+          authenticated
+              ? 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.'
+              : 'Phiên khách đã hết hạn. Vui lòng cập nhật số lượt rồi thử lại.',
           status,
         );
       }
@@ -166,12 +243,10 @@ class ScamCheckService {
             data is Map<String, dynamic>) {
           return data;
         }
-        final message = envelope['message'];
-        if (message is String && message.isNotEmpty) {
-          throw ScamCheckApiException(message, status);
-        }
       }
       throw ScamCheckApiException('Chưa thể xử lý yêu cầu kiểm tra.', status);
+    } on ApiException catch (error) {
+      throw ScamCheckApiException(error.message, error.statusCode);
     } on TimeoutException {
       throw const ScamCheckApiException(
         'Máy chủ phản hồi quá lâu. Hãy kiểm tra số lượt trước khi thử lại.',
@@ -180,8 +255,10 @@ class ScamCheckService {
       throw const ScamCheckApiException(
         'Không kết nối được máy chủ. Vui lòng thử lại.',
       );
-    } on FormatException catch (error) {
-      throw ScamCheckApiException(error.message);
+    } on FormatException {
+      throw const ScamCheckApiException(
+        'Chưa thể xử lý yêu cầu kiểm tra. Vui lòng thử lại.',
+      );
     } finally {
       client.close();
     }

@@ -92,9 +92,14 @@ class MyReportsRepository {
     required int reportId,
     required MyReportEvidence evidence,
     bool original = false,
+    bool published = false,
   }) async {
     String readUrl(MyReportEvidence? item) {
-      final url = original ? item?.originalReadUrl : item?.readUrl;
+      final url = published
+          ? item?.publishedReadUrl
+          : original
+          ? item?.originalReadUrl
+          : item?.readUrl;
       if (url == null || url.isEmpty) {
         throw const ApiException('Tệp minh chứng chưa có liên kết đọc.');
       }

@@ -41,7 +41,7 @@ class ScamShieldNavigation extends StatelessWidget {
           return;
         }
         final navigator = Navigator.of(context);
-        var token = context.read<AuthState?>()?.session?.accessToken;
+        final token = context.read<AuthState?>()?.session?.accessToken;
         final requiresLogin = tab != ScamShieldTab.check;
         if (tab == selected &&
             (!requiresLogin || (token?.isNotEmpty ?? false))) {
@@ -119,7 +119,8 @@ class ScamShieldNavigation extends StatelessWidget {
           label: 'Khiếu nại',
         ),
         NavigationDestination(
-          icon: DecoratedBox(
+          icon: const Icon(Icons.policy_outlined),
+          selectedIcon: DecoratedBox(
             decoration: BoxDecoration(
               color: colors.primary,
               borderRadius: BorderRadius.circular(18),

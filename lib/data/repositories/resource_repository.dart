@@ -9,6 +9,34 @@ class ResourceRepository {
   Future<List<String>> loadPublicEvidence(int id) =>
       _service.fetchPublicEvidence(id);
 
+  Future<ResourceEntry?> findPhoneWarning(String phone) async {
+    final normalized = _phoneKey(phone);
+    if (normalized.isEmpty) return null;
+    final keyword = normalized.startsWith('0')
+        ? normalized.substring(1)
+        : normalized;
+    for (var page = 0; ; page++) {
+      final result = await load(
+        list: ResourceList.warnings,
+        type: ResourceType.phone,
+        keyword: keyword,
+        page: page,
+      );
+      for (final entry in result.entries) {
+        if (entry.type?.toUpperCase() == 'PHONE' &&
+            _phoneKey(entry.title) == normalized) {
+          return entry;
+        }
+      }
+      if (!result.hasNext || result.entries.isEmpty) return null;
+    }
+  }
+
+  static String _phoneKey(String value) {
+    final compact = value.trim().replaceAll(RegExp(r'[\s().-]'), '');
+    return compact.replaceFirst(RegExp(r'^(?:\+84|84)(?=\d{9,10}$)'), '0');
+  }
+
   Future<ResourcePage> load({
     required ResourceList list,
     int page = 0,

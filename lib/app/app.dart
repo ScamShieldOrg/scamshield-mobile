@@ -13,6 +13,9 @@ import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
+import '../data/services/dispute_api_service.dart';
+import '../data/services/my_reports_api_service.dart';
+import '../data/services/user_quota_api_service.dart';
 
 class ScamShieldApp extends StatefulWidget {
   const ScamShieldApp({
