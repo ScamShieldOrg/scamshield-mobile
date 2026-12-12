@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -17,7 +18,13 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executors
+
+internal class HttpStatusException(
+    val statusCode: Int,
+    message: String,
+) : IllegalStateException(message)
 
 object ScamCheckBackgroundClient {
     private const val TAG = "ScamShieldWatcher"
@@ -34,80 +41,11 @@ object ScamCheckBackgroundClient {
         val appContext = context.applicationContext
         executor.execute {
             try {
-                val config = WatcherStore.loadConfig(appContext)
-                val decision = MessageFilter.evaluate(
+                processIncomingBlocking(
+                    appContext = appContext,
                     message = message,
-                    config = config,
-                    dedupCache = WatcherStore.dedupCache,
                     isGroupSummary = isGroupSummary,
-                    nowMs = message.receivedAtMs,
-                )
-                val localLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - receivedElapsedMs)
-
-                when (decision) {
-                    is FilterDecision.Skip -> {
-                        Log.i(
-                            TAG,
-                            "SKIP source=${message.source} sender=${message.sender} reason=${decision.reason} local_latency_ms=$localLatencyMs",
-                        )
-                        WatcherStore.appendLog(
-                            appContext,
-                            WatcherLogEntry(
-                                timestampMs = message.receivedAtMs,
-                                source = message.source.name,
-                                sender = message.sender,
-                                bodyPreview = message.body,
-                                action = "SKIPPED",
-                                verdict = null,
-                                detail = decision.reason,
-                                localLatencyMs = localLatencyMs,
-                            ),
-                        )
-                    }
-
-                    is FilterDecision.Accept -> {
-                        Log.i(
-                            TAG,
-                            "DISPATCH source=${message.source} sender=${message.sender} reason=${decision.reason} local_latency_ms=$localLatencyMs",
-                        )
-                        val result = callScamCheckApi(appContext, config.apiBaseUrl, message)
-                        WatcherStore.appendLog(
-                            appContext,
-                            WatcherLogEntry(
-                                timestampMs = message.receivedAtMs,
-                                source = message.source.name,
-                                sender = message.sender,
-                                bodyPreview = message.body,
-                                action = "ANALYZED",
-                                verdict = result.verdict,
-                                detail = result.summary,
-                                localLatencyMs = localLatencyMs,
-                            ),
-                        )
-                        Log.i(
-                            TAG,
-                            "VERDICT source=${message.source} sender=${message.sender} verdict=${result.verdict} local_latency_ms=$localLatencyMs",
-                        )
-                        if (isHighRisk(result.verdict)) {
-                            showAlertNotification(appContext, message, result.verdict, result.summary)
-                        }
-                    }
-                }
-            } catch (error: Exception) {
-                val localLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - receivedElapsedMs)
-                Log.e(TAG, "ERROR source=${message.source} sender=${message.sender}: ${error.message}", error)
-                WatcherStore.appendLog(
-                    appContext,
-                    WatcherLogEntry(
-                        timestampMs = message.receivedAtMs,
-                        source = message.source.name,
-                        sender = message.sender,
-                        bodyPreview = message.body,
-                        action = "ERROR",
-                        verdict = "ERROR",
-                        detail = error.message ?: "Network error",
-                        localLatencyMs = localLatencyMs,
-                    ),
+                    receivedElapsedMs = receivedElapsedMs,
                 )
             } finally {
                 onComplete?.invoke()
@@ -115,25 +53,150 @@ object ScamCheckBackgroundClient {
         }
     }
 
+    fun processIncomingBlocking(
+        appContext: Context,
+        message: IncomingMessage,
+        isGroupSummary: Boolean,
+        receivedElapsedMs: Long,
+    ) {
+        try {
+            val config = WatcherStore.loadConfig(appContext)
+            val decision = MessageFilter.evaluate(
+                message = message,
+                config = config,
+                dedupCache = WatcherStore.dedupCache,
+                isGroupSummary = isGroupSummary,
+                nowMs = message.receivedAtMs,
+            )
+            val localLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - receivedElapsedMs)
+
+            when (decision) {
+                is FilterDecision.Skip -> {
+                    Log.i(
+                        TAG,
+                        "SKIP source=${message.source} sender=${message.sender} reason=${decision.reason} local_latency_ms=$localLatencyMs",
+                    )
+                    WatcherStore.appendLog(
+                        appContext,
+                        WatcherLogEntry(
+                            timestampMs = message.receivedAtMs,
+                            source = message.source.name,
+                            sender = message.sender,
+                            bodyPreview = message.body,
+                            action = "SKIPPED",
+                            verdict = null,
+                            detail = decision.reason,
+                            localLatencyMs = localLatencyMs,
+                        ),
+                    )
+                }
+
+                is FilterDecision.Accept -> {
+                    Log.i(
+                        TAG,
+                        "DISPATCH source=${message.source} sender=${message.sender} reason=${decision.reason} local_latency_ms=$localLatencyMs",
+                    )
+                    val result = callScamCheckApi(appContext, config.apiBaseUrl, message)
+                    WatcherStore.appendLog(
+                        appContext,
+                        WatcherLogEntry(
+                            timestampMs = message.receivedAtMs,
+                            source = message.source.name,
+                            sender = message.sender,
+                            bodyPreview = message.body,
+                            action = "ANALYZED",
+                            verdict = result.verdict,
+                            detail = result.summary,
+                            localLatencyMs = localLatencyMs,
+                        ),
+                    )
+                    Log.i(
+                        TAG,
+                        "VERDICT source=${message.source} sender=${message.sender} verdict=${result.verdict} local_latency_ms=$localLatencyMs",
+                    )
+                    if (isHighRisk(result.verdict)) {
+                        showAlertNotification(appContext, message, result.verdict, result.summary)
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            val localLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - receivedElapsedMs)
+            Log.e(TAG, "ERROR source=${message.source} sender=${message.sender}: ${error.message}", error)
+            WatcherStore.appendLog(
+                appContext,
+                WatcherLogEntry(
+                    timestampMs = message.receivedAtMs,
+                    source = message.source.name,
+                    sender = message.sender,
+                    bodyPreview = message.body,
+                    action = "ERROR",
+                    verdict = "ERROR",
+                    detail = error.message ?: "Network error",
+                    localLatencyMs = localLatencyMs,
+                ),
+            )
+        }
+    }
+
     private data class ApiVerdict(val verdict: String, val summary: String)
+
+    internal fun executeWithGuestSessionRetry(
+        readStoredToken: () -> String?,
+        writeStoredToken: (String) -> Unit,
+        restoreSession: () -> String,
+        sendWithToken: (String) -> JSONObject,
+    ): JSONObject {
+        val stored = readStoredToken()?.trim().orEmpty()
+        val hadStoredToken = stored.isNotEmpty()
+        var token = if (hadStoredToken) {
+            stored
+        } else {
+            val restored = restoreSession()
+            writeStoredToken(restored)
+            restored
+        }
+
+        return try {
+            sendWithToken(token)
+        } catch (error: HttpStatusException) {
+            if (error.statusCode != 401 || !hadStoredToken) {
+                throw error
+            }
+            val refreshed = restoreSession()
+            writeStoredToken(refreshed)
+            token = refreshed
+            sendWithToken(token)
+        }
+    }
+
+    private fun isDebuggable(context: Context): Boolean {
+        return try {
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     private fun callScamCheckApi(
         context: Context,
         apiBaseUrl: String,
         message: IncomingMessage,
     ): ApiVerdict {
-        val base = apiBaseUrl.trimEnd('/')
-        var token = WatcherStore.readGuestToken(context)
-        if (token.isNullOrBlank()) {
-            token = restoreGuestSession(base)
-            WatcherStore.writeGuestToken(context, token)
+        val base = apiBaseUrl.trim().trimEnd('/')
+        if (!isDebuggable(context) && !base.lowercase(Locale.ROOT).startsWith("https://")) {
+            throw IllegalStateException("Release builds require HTTPS for watcher API requests.")
         }
 
         val payload = JSONObject().apply {
             put("inputType", "MESSAGE")
             put("content", "[${message.source.name} - ${message.sender}] ${message.body}")
         }
-        val response = postJson("$base/scam-checks", payload, token, timeoutMs = 90_000)
+        val response = executeWithGuestSessionRetry(
+            readStoredToken = { WatcherStore.readGuestToken(context) },
+            writeStoredToken = { WatcherStore.writeGuestToken(context, it) },
+            restoreSession = { restoreGuestSession(base) },
+            sendWithToken = { token -> postJson("$base/scam-checks", payload, token, timeoutMs = 90_000) },
+        )
         val data = response.optJSONObject("data")
             ?: throw IllegalStateException("Missing data in /scam-checks response")
         val aiDetails = data.optJSONObject("aiDetails")
@@ -184,7 +247,7 @@ object ScamCheckBackgroundClient {
                 BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
             } ?: ""
             if (code !in 200..299) {
-                throw IllegalStateException("HTTP $code: $text")
+                throw HttpStatusException(code, "HTTP $code: $text")
             }
             return JSONObject(text)
         } finally {

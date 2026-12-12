@@ -131,6 +131,7 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
             initialRecord: item,
             gateway: widget.callAnalysisGateway,
             initialBlacklisted: snapshot.isNumberBlacklisted(item.callNumber),
+            initialCallScreeningRoleHeld: snapshot.callScreeningRoleHeld,
             accessToken: _authState.session?.accessToken,
           ),
         ),

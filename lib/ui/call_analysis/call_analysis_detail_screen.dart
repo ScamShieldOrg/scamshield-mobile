@@ -17,6 +17,7 @@ class CallAnalysisDetailScreen extends StatefulWidget {
     required this.initialRecord,
     required this.gateway,
     this.initialBlacklisted = false,
+    this.initialCallScreeningRoleHeld = false,
     this.accessToken,
     this.onSignOut,
     this.onLightModeChanged,
@@ -25,6 +26,7 @@ class CallAnalysisDetailScreen extends StatefulWidget {
   final AnalyzedCallItem initialRecord;
   final CallAnalysisGateway gateway;
   final bool initialBlacklisted;
+  final bool initialCallScreeningRoleHeld;
   final String? accessToken;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
@@ -40,6 +42,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
 
   late AnalyzedCallItem _record;
   late bool _isBlacklisted;
+  late bool _callScreeningRoleHeld;
   AudioPlaybackState _playback = const AudioPlaybackState();
   bool _transcriptExpanded = false;
   bool _retrying = false;
@@ -56,7 +59,9 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     WidgetsBinding.instance.addObserver(this);
     _record = widget.initialRecord;
     _isBlacklisted = widget.initialBlacklisted;
+    _callScreeningRoleHeld = widget.initialCallScreeningRoleHeld;
     _syncPlaybackState();
+    _reloadRecord();
     _eventSub = widget.gateway.events.listen((event) {
       if (event == 'playback_changed') {
         _syncPlaybackState();
@@ -118,6 +123,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
           _record = match;
         }
         _isBlacklisted = snapshot.isNumberBlacklisted(_record.callNumber);
+        _callScreeningRoleHeld = snapshot.callScreeningRoleHeld;
         _playback = snapshot.playbackState;
         _retrying = false;
       });
@@ -195,7 +201,44 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     await _reloadRecord();
   }
 
+  Future<void> _requestCallScreeningRole() async {
+    final granted = await widget.gateway.requestCallScreeningRole();
+    if (!mounted) return;
+    setState(() => _callScreeningRoleHeld = granted);
+    await _reloadRecord();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            granted
+                ? 'Đã bật quyền chặn cuộc gọi tự động.'
+                : 'Chưa cấp quyền chặn cuộc gọi (Call Screening). Tính năng chặn hiện chưa hoạt động.',
+          ),
+        ),
+      );
+  }
+
   Future<void> _toggleBlacklist() async {
+    if (!_isBlacklisted && !_callScreeningRoleHeld) {
+      final granted = await widget.gateway.requestCallScreeningRole();
+      if (!mounted) return;
+      setState(() => _callScreeningRoleHeld = granted);
+      if (!granted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Cần cấp quyền chặn cuộc gọi (Call Screening) để bật chặn tự động.',
+              ),
+            ),
+          );
+        return;
+      }
+    }
+
     final added = await widget.gateway.toggleBlacklistNumber(
       _record.callNumber,
     );
@@ -207,7 +250,9 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
         SnackBar(
           content: Text(
             added
-                ? 'Đã thêm ${_record.formattedPhoneNumber} vào danh sách chặn.'
+                ? (_callScreeningRoleHeld
+                      ? 'Đã bật chặn tự động cho ${_record.formattedPhoneNumber}.'
+                      : 'Đã lưu ${_record.formattedPhoneNumber} vào danh sách chặn (chưa kích hoạt chặn tự động).')
                 : 'Đã bỏ chặn ${_record.formattedPhoneNumber}.',
           ),
         ),
@@ -1071,15 +1116,39 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
             leading: Icon(
               _isBlacklisted ? Icons.block_rounded : Icons.phone_disabled_rounded,
               color: _isBlacklisted
-                  ? AppTheme.accentAmber
+                  ? (_callScreeningRoleHeld
+                        ? AppTheme.accentAmber
+                        : Theme.of(context).colorScheme.onSurfaceVariant)
                   : Theme.of(context).colorScheme.onSurface,
             ),
             title: Text(
               _isBlacklisted
-                  ? 'Đã thêm vào danh sách chặn (bấm để bỏ)'
+                  ? (_callScreeningRoleHeld
+                        ? 'Đang chặn số này (bấm để bỏ chặn)'
+                        : 'Đã lưu trong danh sách chặn (chưa kích hoạt)')
                   : 'Chặn số này',
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
+            subtitle: Text(
+              _callScreeningRoleHeld
+                  ? (_isBlacklisted
+                        ? 'Cuộc gọi đến từ số này sẽ bị chặn tự động'
+                        : 'Tự động chặn cuộc gọi đến từ số này')
+                  : (_isBlacklisted
+                        ? 'Chặn cuộc gọi đang tắt vì chưa cấp quyền Call Screening'
+                        : 'Chặn cuộc gọi chưa kích hoạt, chạm để cấp quyền và chặn'),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            trailing: _isBlacklisted && !_callScreeningRoleHeld
+                ? TextButton(
+                    key: const Key('action_enable_call_screening_role'),
+                    onPressed: _requestCallScreeningRole,
+                    child: const Text('Bật chặn'),
+                  )
+                : null,
             onTap: _toggleBlacklist,
           ),
           Divider(height: 1, indent: 54, color: borderColor),

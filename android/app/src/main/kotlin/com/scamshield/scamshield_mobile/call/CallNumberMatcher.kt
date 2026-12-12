@@ -32,6 +32,18 @@ object CallNumberMatcher {
         return digits
     }
 
+    fun toggleBlacklist(current: List<String>, rawNumber: String): Pair<List<String>, Boolean> {
+        val canonical = normalize(rawNumber)
+        if (canonical.isEmpty()) return current to false
+        val exists = current.any { normalize(it) == canonical }
+        val updated = if (exists) {
+            current.filterNot { normalize(it) == canonical }
+        } else {
+            current + canonical
+        }
+        return updated to !exists
+    }
+
     fun evaluate(rawNumber: String?, config: CallScreenConfig): CallScreenDecision {
         val normalized = normalize(rawNumber)
         if (!config.enabled) {

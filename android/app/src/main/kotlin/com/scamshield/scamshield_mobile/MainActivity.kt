@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.scamshield.scamshield_mobile.call.CallNumberMatcher
 import com.scamshield.scamshield_mobile.call.CallScreeningStore
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallStore
 import com.scamshield.scamshield_mobile.voip.AudioPlaybackPlayer
@@ -40,6 +41,7 @@ import java.io.ByteArrayOutputStream
 class MainActivity : FlutterActivity() {
     private var pickerResult: MethodChannel.Result? = null
     private var folderPickerResult: MethodChannel.Result? = null
+    private var callScreeningRoleResult: MethodChannel.Result? = null
     private var callAnalysisEventSink: EventChannel.EventSink? = null
     private var pendingOpenCallRecordId: String? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -47,6 +49,7 @@ class MainActivity : FlutterActivity() {
         mainHandler.post { callAnalysisEventSink?.success("records_changed") }
     }
     private val pickerRequest = 4101
+    private val callScreeningRoleRequest = 4103
     private val folderPickerRequest = 4106
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -295,11 +298,38 @@ class MainActivity : FlutterActivity() {
                                 "callLogPermissionGranted" to (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED),
                                 "audioPermissionGranted" to hasAudioPermission(),
                                 "notificationPermissionGranted" to hasNotificationPermission(),
+                                "callScreeningRoleHeld" to hasCallScreeningRole(),
                                 "analyzedCalls" to AnalyzedCallStore.readAll(this),
                                 "playbackState" to AudioPlaybackPlayer.getState(),
                                 "blacklistedNumbers" to screeningConfig.blacklist,
                             ),
                         )
+                    }
+
+                    "requestCallScreeningRole" -> {
+                        if (hasCallScreeningRole()) {
+                            result.success(true)
+                        } else if (callScreeningRoleResult != null) {
+                            result.error("busy", "Đang yêu cầu quyền chặn cuộc gọi.", null)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val roleManager = getSystemService(RoleManager::class.java)
+                            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)) {
+                                callScreeningRoleResult = result
+                                try {
+                                    startActivityForResult(
+                                        roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING),
+                                        callScreeningRoleRequest,
+                                    )
+                                } catch (_: Exception) {
+                                    callScreeningRoleResult = null
+                                    result.success(false)
+                                }
+                            } else {
+                                result.success(false)
+                            }
+                        } else {
+                            result.success(false)
+                        }
                     }
 
                     "playAudio" -> {
@@ -445,19 +475,14 @@ class MainActivity : FlutterActivity() {
                     "toggleBlacklistNumber" -> {
                         val args = call.arguments as? Map<*, *>
                         val raw = (args?.get("number") as? String)?.trim().orEmpty()
-                        val digits = raw.filter { it.isDigit() }
-                        if (digits.isEmpty()) {
+                        val canonical = CallNumberMatcher.normalize(raw)
+                        if (canonical.isEmpty()) {
                             result.success(false)
                         } else {
                             val current = CallScreeningStore.loadConfig(this)
-                            val exists = current.blacklist.any { it.filter { c -> c.isDigit() } == digits }
-                            val updated = if (exists) {
-                                current.blacklist.filterNot { it.filter { c -> c.isDigit() } == digits }
-                            } else {
-                                current.blacklist + raw
-                            }
-                            CallScreeningStore.saveConfig(this, current.enabled, updated)
-                            result.success(!exists)
+                            val (updated, added) = CallNumberMatcher.toggleBlacklist(current.blacklist, raw)
+                            CallScreeningStore.saveConfig(this, current.enabled || added, updated)
+                            result.success(added)
                         }
                     }
 
@@ -572,6 +597,14 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == callScreeningRoleRequest) {
+            val held = hasCallScreeningRole()
+            val pending = callScreeningRoleResult
+            callScreeningRoleResult = null
+            pending?.success(held)
+            mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+            return
+        }
         if (requestCode == folderPickerRequest) {
             val result = folderPickerResult ?: return
             folderPickerResult = null

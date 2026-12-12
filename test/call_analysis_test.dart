@@ -16,6 +16,8 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     required List<AnalyzedCallItem> initialCalls,
     List<String> blacklist = const [],
     this.pendingOpenCallId,
+    this.callScreeningRoleHeld = true,
+    this.grantScreeningRoleOnRequest = true,
   }) : _calls = List<AnalyzedCallItem>.from(initialCalls),
        _blacklist = List<String>.from(blacklist);
 
@@ -23,6 +25,9 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   final List<AnalyzedCallItem> _calls;
   final List<String> _blacklist;
   String? pendingOpenCallId;
+  bool callScreeningRoleHeld;
+  bool grantScreeningRoleOnRequest;
+  int roleRequestCount = 0;
   AudioPlaybackState _playback = const AudioPlaybackState();
   String? lastRetriedId;
   String? lastDeletedId;
@@ -69,6 +74,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
       callLogGranted: true,
       audioGranted: true,
       notificationGranted: true,
+      callScreeningRoleHeld: callScreeningRoleHeld,
       analyzedCalls: List<AnalyzedCallItem>.unmodifiable(_calls),
       playbackState: _playback,
       blacklistedNumbers: List<String>.unmodifiable(_blacklist),
@@ -123,18 +129,27 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
+  Future<bool> requestCallScreeningRole() async {
+    roleRequestCount += 1;
+    if (grantScreeningRoleOnRequest) {
+      callScreeningRoleHeld = true;
+    }
+    return callScreeningRoleHeld;
+  }
+
+  @override
   Future<bool> toggleBlacklistNumber(String number) async {
-    final digits = number.replaceAll(RegExp(r'[^0-9]'), '');
+    final canonical = normalizeCanonicalCallNumber(number);
     final exists = _blacklist.any(
-      (n) => n.replaceAll(RegExp(r'[^0-9]'), '') == digits,
+      (n) => normalizeCanonicalCallNumber(n) == canonical,
     );
     if (exists) {
       _blacklist.removeWhere(
-        (n) => n.replaceAll(RegExp(r'[^0-9]'), '') == digits,
+        (n) => normalizeCanonicalCallNumber(n) == canonical,
       );
       return false;
     }
-    _blacklist.add(number);
+    _blacklist.add(canonical);
     return true;
   }
 
@@ -454,7 +469,7 @@ void main() {
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
       await tester.pumpAndSettle();
       expect(
-        find.text('Đã thêm vào danh sách chặn (bấm để bỏ)'),
+        find.text('Đang chặn số này (bấm để bỏ chặn)'),
         findsOneWidget,
       );
     },
@@ -779,6 +794,93 @@ void main() {
 
       expect(find.text('Chi tiết cuộc gọi'), findsOneWidget);
       expect(find.text('0977 888 999'), findsOneWidget);
+    },
+  );
+
+  test(
+    'normalizeCanonicalCallNumber matches +84 and domestic 0-prefixed formats',
+    () {
+      expect(normalizeCanonicalCallNumber('+84 901 234 567'), '0901234567');
+      expect(normalizeCanonicalCallNumber('84901234567'), '0901234567');
+      expect(normalizeCanonicalCallNumber('0901-234-567'), '0901234567');
+
+      final snapshot = CallAnalysisSnapshot(
+        autoSyncEnabled: true,
+        apiBaseUrl: 'https://api.scamshield.vn',
+        recordingTreeUri: '',
+        lastScanStatus: '',
+        phoneStateGranted: true,
+        callLogGranted: true,
+        audioGranted: true,
+        notificationGranted: true,
+        callScreeningRoleHeld: true,
+        analyzedCalls: const [],
+        playbackState: const AudioPlaybackState(),
+        blacklistedNumbers: const ['0901234567'],
+      );
+      expect(snapshot.isNumberBlacklisted('+84901234567'), isTrue);
+      expect(snapshot.isNumberBlacklisted('84 901 234 567'), isTrue);
+      expect(snapshot.isNumberBlacklisted('0901234567'), isTrue);
+      expect(snapshot.isNumberBlacklisted('0909999999'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisDetailScreen checks ROLE_CALL_SCREENING before activating blocking',
+    (tester) async {
+      final scam = _sampleItem(
+        id: 'role-test-1',
+        number: '+84901234567',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.scamRisk,
+      );
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: [scam],
+        callScreeningRoleHeld: false,
+        grantScreeningRoleOnRequest: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisDetailScreen(
+            initialRecord: scam,
+            gateway: gateway,
+            initialCallScreeningRoleHeld: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('action_toggle_blacklist')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('action_toggle_blacklist')),
+      );
+      await tester.pumpAndSettle();
+
+      // Clearly shows blocking is inactive when role is missing
+      expect(
+        find.text('Chặn cuộc gọi chưa kích hoạt, chạm để cấp quyền và chặn'),
+        findsOneWidget,
+      );
+
+      // Tapping requests the role; when denied, does not activate blocking
+      await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 1);
+      expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsNothing);
+
+      // When user grants role on next tap, blocking activates cleanly
+      gateway.grantScreeningRoleOnRequest = true;
+      await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 2);
+      expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsOneWidget);
     },
   );
 }

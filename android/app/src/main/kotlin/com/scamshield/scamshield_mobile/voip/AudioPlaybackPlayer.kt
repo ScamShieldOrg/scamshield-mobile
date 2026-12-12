@@ -33,38 +33,40 @@ object AudioPlaybackPlayer {
             return getState() + ("error" to "Không tìm thấy file ghi âm gốc.")
         }
         stopInternal(notify = false)
+        var localPlayer: MediaPlayer? = null
         return try {
             val clampedSpeed = speed.coerceIn(0.5f, 2.5f)
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build(),
-                )
-                if (resolved.scheme == "file") {
-                    setDataSource(File(resolved.path ?: "").absolutePath)
-                } else {
-                    setDataSource(context.applicationContext, resolved)
-                }
-                setOnCompletionListener {
-                    stop()
-                }
-                setOnErrorListener { _, what, extra ->
-                    Log.e(TAG, "PLAYBACK_ERROR what=$what extra=$extra uri=$resolved")
-                    stop()
-                    true
-                }
-                prepare()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && clampedSpeed != 1.0f) {
-                    try {
-                        playbackParams = PlaybackParams().setSpeed(clampedSpeed)
-                    } catch (_: Exception) {
-                    }
-                }
-                start()
+            val mp = MediaPlayer()
+            localPlayer = mp
+            mp.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            if (resolved.scheme == "file") {
+                mp.setDataSource(File(resolved.path ?: "").absolutePath)
+            } else {
+                mp.setDataSource(context.applicationContext, resolved)
             }
+            mp.setOnCompletionListener {
+                stop()
+            }
+            mp.setOnErrorListener { _, what, extra ->
+                Log.e(TAG, "PLAYBACK_ERROR what=$what extra=$extra uri=$resolved")
+                stop()
+                true
+            }
+            mp.prepare()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && clampedSpeed != 1.0f) {
+                try {
+                    mp.playbackParams = PlaybackParams().setSpeed(clampedSpeed)
+                } catch (_: Exception) {
+                }
+            }
+            mp.start()
             player = mp
+            localPlayer = null
             currentRecordId = recordId
             currentUri = uriString.ifBlank { resolved.toString() }
             isPausedState = false
@@ -73,6 +75,7 @@ object AudioPlaybackPlayer {
             onStateChanged?.invoke()
             getState() + ("ok" to true)
         } catch (error: Exception) {
+            releasePlayerQuietly(localPlayer)
             Log.e(TAG, "PLAYBACK_FAILED uri=$resolved: ${error.message}", error)
             stop()
             getState() + ("ok" to false) + ("error" to (error.message ?: "Không phát được file ghi âm."))
@@ -160,24 +163,29 @@ object AudioPlaybackPlayer {
         currentUri = null
         isPausedState = false
         if (mp != null) {
-            try {
-                mp.setOnCompletionListener(null)
-                mp.setOnErrorListener(null)
-            } catch (_: Exception) {
-            }
-            try {
-                if (mp.isPlaying) {
-                    mp.stop()
-                }
-            } catch (_: Exception) {
-            }
-            try {
-                mp.release()
-            } catch (_: Exception) {
-            }
+            releasePlayerQuietly(mp)
         }
         if (notify) {
             onStateChanged?.invoke()
+        }
+    }
+
+    private fun releasePlayerQuietly(mp: MediaPlayer?) {
+        if (mp == null) return
+        try {
+            mp.setOnCompletionListener(null)
+            mp.setOnErrorListener(null)
+        } catch (_: Exception) {
+        }
+        try {
+            if (mp.isPlaying) {
+                mp.stop()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            mp.release()
+        } catch (_: Exception) {
         }
     }
 

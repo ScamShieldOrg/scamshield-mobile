@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import com.scamshield.scamshield_mobile.call.CallNumberMatcher
 import java.io.File
 import java.util.Locale
 
@@ -19,6 +20,12 @@ data class RecordingCandidate(
     fun dedupKey(): String = "$displayName|$sizeBytes|$lastModifiedMs"
 }
 
+data class SelectedRecording(
+    val sourceMode: String,
+    val candidate: RecordingCandidate?,
+    val scannedCount: Int,
+)
+
 object RecordingFolderScanner {
     private val AUDIO_EXTENSIONS = setOf(
         "m4a", "amr", "aac", "mp3", "wav", "3gp", "3gpp", "ogg", "flac", "mp4", "awb",
@@ -31,6 +38,13 @@ object RecordingFolderScanner {
         "call recordings",
         "sound_recorder/call",
         "call_recordings",
+    )
+    private val CALL_NAME_HINTS = listOf(
+        "call",
+        "cuocgoi",
+        "cuộc gọi",
+        "incoming",
+        "outgoing",
     )
     private val GENERIC_RECORD_HINTS = listOf("recordings/", "record/", "sound_recorder/")
     private val EXCLUDED_HINTS = listOf("ringtones/", "notifications/", "alarms/", "podcasts/", "audiobooks/")
@@ -47,6 +61,29 @@ object RecordingFolderScanner {
         return PHONE_IN_FILENAME.find(name)?.value
     }
 
+    fun hasConflictingCallerNumber(displayName: String, callNumber: String?): Boolean {
+        val callCanonical = CallNumberMatcher.normalize(callNumber)
+        if (callCanonical.length < 6) return false
+        val extracted = extractPhoneFromFilename(displayName) ?: return false
+        val fileCanonical = CallNumberMatcher.normalize(extracted)
+        if (fileCanonical.length < 6) return false
+        return fileCanonical != callCanonical && fileCanonical.takeLast(6) != callCanonical.takeLast(6)
+    }
+
+    fun matchesCallerNumber(displayName: String, callNumber: String?): Boolean {
+        val callCanonical = CallNumberMatcher.normalize(callNumber)
+        if (callCanonical.length < 6) return false
+        val extracted = extractPhoneFromFilename(displayName)
+        if (extracted != null) {
+            val fileCanonical = CallNumberMatcher.normalize(extracted)
+            if (fileCanonical == callCanonical || fileCanonical.takeLast(6) == callCanonical.takeLast(6)) {
+                return true
+            }
+        }
+        val nameDigits = displayName.filter { it.isDigit() }
+        return nameDigits.contains(callCanonical.takeLast(6))
+    }
+
     fun isLikelyCallRecordingPath(
         relativePath: String,
         displayName: String,
@@ -58,11 +95,19 @@ object RecordingFolderScanner {
         if (EXCLUDED_HINTS.any { pathLower.contains(it) }) {
             return false
         }
+        if (hasConflictingCallerNumber(displayName, callNumber)) {
+            return false
+        }
         if (CALL_PATH_HINTS.any { pathLower.contains(it) }) {
             return true
         }
-        val callDigits = callNumber?.filter { it.isDigit() }.orEmpty()
-        if (callDigits.length >= 6 && nameLower.contains(callDigits.takeLast(6))) {
+        if (matchesCallerNumber(displayName, callNumber)) {
+            return true
+        }
+        if (extractPhoneFromFilename(displayName) != null) {
+            return true
+        }
+        if (CALL_NAME_HINTS.any { nameLower.contains(it) }) {
             return true
         }
         if (GENERIC_RECORD_HINTS.any { pathLower.contains(it) }) {
@@ -73,8 +118,9 @@ object RecordingFolderScanner {
 
     /**
      * Pure selection logic (unit-testable without Android framework).
-     * When requireCallPath is true (MediaStore mode), filters out music/ringtones and
-     * prioritizes call recordings matching the caller's number digits if available.
+     * Rejects conflicting caller numbers in filenames. When requireCallPath is true
+     * (MediaStore mode and automatic SAF association), requires positive evidence that the
+     * audio file is a call recording rather than matching generic memos by recency alone.
      */
     fun selectMatchingRecording(
         candidates: List<RecordingCandidate>,
@@ -87,8 +133,12 @@ object RecordingFolderScanner {
         val filtered = candidates
             .filter { it.sizeBytes > 100L && isAudioFileName(it.displayName) }
             .filter { it.dedupKey() !in processedKeys }
+            .filterNot { hasConflictingCallerNumber(it.displayName, callNumber) }
             .filter { candidate ->
-                if (!requireCallPath) {
+                val pathLower = candidate.relativePath.replace('\\', '/').lowercase(Locale.ROOT)
+                if (EXCLUDED_HINTS.any { pathLower.contains(it) }) {
+                    false
+                } else if (!requireCallPath) {
                     true
                 } else {
                     isLikelyCallRecordingPath(candidate.relativePath, candidate.displayName, callNumber)
@@ -101,14 +151,84 @@ object RecordingFolderScanner {
                     candidate.lastModifiedMs in (callStartMs - 10_000L)..(callEndMs + 30_000L)
                 }
             }
-        val callDigits = callNumber?.filter { it.isDigit() }.orEmpty()
-        if (callDigits.length >= 6) {
+        val callCanonical = CallNumberMatcher.normalize(callNumber)
+        if (callCanonical.length >= 6) {
             val numberMatch = filtered
-                .filter { it.displayName.filter { ch -> ch.isDigit() }.contains(callDigits.takeLast(6)) }
+                .filter { matchesCallerNumber(it.displayName, callNumber) }
                 .maxByOrNull { it.lastModifiedMs }
             if (numberMatch != null) return numberMatch
         }
         return filtered.maxByOrNull { it.lastModifiedMs }
+    }
+
+    fun selectFromSources(
+        safCandidates: List<RecordingCandidate>,
+        mediaStoreCandidates: () -> List<RecordingCandidate>,
+        processedKeys: Set<String>,
+        callStartMs: Long? = null,
+        callEndMs: Long? = null,
+        callNumber: String? = null,
+        isAutomatic: Boolean = false,
+    ): SelectedRecording {
+        if (safCandidates.isNotEmpty()) {
+            val safMatch = selectMatchingRecording(
+                candidates = safCandidates,
+                processedKeys = processedKeys,
+                callStartMs = callStartMs,
+                callEndMs = callEndMs,
+                callNumber = callNumber,
+                requireCallPath = isAutomatic,
+            )
+            if (safMatch != null) {
+                return SelectedRecording(
+                    sourceMode = "SAF",
+                    candidate = safMatch,
+                    scannedCount = safCandidates.size,
+                )
+            }
+        }
+
+        val media = mediaStoreCandidates()
+        val mediaMatch = selectMatchingRecording(
+            candidates = media,
+            processedKeys = processedKeys,
+            callStartMs = callStartMs,
+            callEndMs = callEndMs,
+            callNumber = callNumber,
+            requireCallPath = true,
+        )
+        val mode = when {
+            mediaMatch != null -> "MEDIA_STORE"
+            safCandidates.isNotEmpty() -> "SAF+MEDIA_STORE"
+            else -> "MEDIA_STORE"
+        }
+        return SelectedRecording(
+            sourceMode = mode,
+            candidate = mediaMatch,
+            scannedCount = safCandidates.size + media.size,
+        )
+    }
+
+    fun findBestRecording(
+        context: Context,
+        safTreeUriOrPath: String,
+        processedKeys: Set<String>,
+        callStartMs: Long? = null,
+        callEndMs: Long? = null,
+        callNumber: String? = null,
+        isAutomatic: Boolean = false,
+    ): SelectedRecording {
+        val trimmed = safTreeUriOrPath.trim()
+        val safCandidates = if (trimmed.isNotEmpty()) scanFolder(context, trimmed) else emptyList()
+        return selectFromSources(
+            safCandidates = safCandidates,
+            mediaStoreCandidates = { scanMediaStore(context) },
+            processedKeys = processedKeys,
+            callStartMs = callStartMs,
+            callEndMs = callEndMs,
+            callNumber = callNumber,
+            isAutomatic = isAutomatic,
+        )
     }
 
     fun resolveCandidates(

@@ -5,8 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
 import android.provider.Telephony
+import android.util.Log
+import androidx.work.WorkManager
+import java.util.concurrent.Executors
 
 class SmsReceiver : BroadcastReceiver() {
+    companion object {
+        private const val TAG = "ScamShieldWatcher"
+        private val handoffExecutor = Executors.newSingleThreadExecutor()
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) {
             return
@@ -24,34 +32,35 @@ class SmsReceiver : BroadcastReceiver() {
             builder.append(sms.messageBody ?: "")
         }
 
-        val pendingResult = goAsync()
-        var remaining = grouped.size
-        if (remaining == 0) {
-            pendingResult.finish()
+        if (grouped.isEmpty()) {
             return
         }
-        val lock = Any()
+
+        val appContext = context.applicationContext
         val nowMs = System.currentTimeMillis()
-        for ((sender, bodyBuilder) in grouped) {
-            val incoming = IncomingMessage(
-                source = MessageChannelSource.SMS,
-                sender = sender,
-                body = bodyBuilder.toString(),
-                receivedAtMs = nowMs,
-            )
-            ScamCheckBackgroundClient.processIncoming(
-                context = context,
-                message = incoming,
+        val requests = grouped.map { (sender, bodyBuilder) ->
+            SmsScanWorker.buildRequest(
+                message = IncomingMessage(
+                    source = MessageChannelSource.SMS,
+                    sender = sender,
+                    body = bodyBuilder.toString(),
+                    receivedAtMs = nowMs,
+                ),
                 isGroupSummary = false,
                 receivedElapsedMs = receivedElapsedMs,
-            ) {
-                synchronized(lock) {
-                    remaining -= 1
-                    if (remaining <= 0) {
-                        pendingResult.finish()
-                    }
-                }
-            }
+            )
+        }
+
+        val pendingResult = goAsync()
+        try {
+            val operation = WorkManager.getInstance(appContext).enqueue(requests)
+            operation.result.addListener(
+                { pendingResult.finish() },
+                handoffExecutor,
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "ENQUEUE_SMS_ERROR: ${error.message}", error)
+            pendingResult.finish()
         }
     }
 }

@@ -128,4 +128,98 @@ class MessageFilterTest {
         assertTrue(withUrl is FilterDecision.Accept)
         assertTrue(withBank is FilterDecision.Accept)
     }
+
+    @Test
+    fun backgroundClientRestoresGuestSessionOnceOn401AndLeavesTokenUnchangedOnOtherErrors() {
+        var storedToken: String? = "expired-token"
+        var restoreCount = 0
+        var sendCount = 0
+
+        val okResult = ScamCheckBackgroundClient.executeWithGuestSessionRetry(
+            readStoredToken = { storedToken },
+            writeStoredToken = { storedToken = it },
+            restoreSession = {
+                restoreCount += 1
+                "fresh-token-$restoreCount"
+            },
+            sendWithToken = { token ->
+                sendCount += 1
+                if (token == "expired-token") {
+                    throw HttpStatusException(401, "HTTP 401: expired")
+                }
+                org.json.JSONObject().put("ok", true)
+            },
+        )
+        assertTrue(okResult.getBoolean("ok"))
+        assertEquals(1, restoreCount)
+        assertEquals(2, sendCount)
+        assertEquals("fresh-token-1", storedToken)
+
+        // Repeated 401 after refresh stays bounded to 1 retry
+        storedToken = "still-bad"
+        var boundedRestores = 0
+        var boundedSends = 0
+        var threwOnSecond401 = false
+        try {
+            ScamCheckBackgroundClient.executeWithGuestSessionRetry(
+                readStoredToken = { storedToken },
+                writeStoredToken = { storedToken = it },
+                restoreSession = {
+                    boundedRestores += 1
+                    "new-bad"
+                },
+                sendWithToken = {
+                    boundedSends += 1
+                    throw HttpStatusException(401, "HTTP 401")
+                },
+            )
+        } catch (error: HttpStatusException) {
+            threwOnSecond401 = (error.statusCode == 401)
+        }
+        assertTrue(threwOnSecond401)
+        assertEquals(1, boundedRestores)
+        assertEquals(2, boundedSends)
+
+        // Non-401 error (e.g. 500) must NOT reset or restore the stored guest token
+        storedToken = "good-token"
+        var restoresOn500 = 0
+        var threw500 = false
+        try {
+            ScamCheckBackgroundClient.executeWithGuestSessionRetry(
+                readStoredToken = { storedToken },
+                writeStoredToken = { storedToken = it },
+                restoreSession = {
+                    restoresOn500 += 1
+                    "should-not-run"
+                },
+                sendWithToken = { throw HttpStatusException(500, "HTTP 500") },
+            )
+        } catch (error: HttpStatusException) {
+            threw500 = (error.statusCode == 500)
+        }
+        assertTrue(threw500)
+        assertEquals(0, restoresOn500)
+        assertEquals("good-token", storedToken)
+    }
+
+    @Test
+    fun smsScanWorkerTruncatesLargeMultibytePayloadWithinWorkDataLimit() {
+        val hugeVietnameseBody = "Cảnh báo chuyển khoản khẩn cấp ệ😀 ".repeat(500)
+        val truncated = SmsScanWorker.truncateUtf8(hugeVietnameseBody, 6_000)
+        assertTrue(truncated.toByteArray(Charsets.UTF_8).size <= 6_000)
+        assertTrue(truncated.isNotEmpty())
+        assertTrue(!Character.isHighSurrogate(truncated.last()))
+
+        val request = SmsScanWorker.buildRequest(
+            message = IncomingMessage(
+                source = MessageChannelSource.SMS,
+                sender = "0901234567",
+                body = hugeVietnameseBody,
+                receivedAtMs = 1_700_000_000_000L,
+            ),
+            isGroupSummary = false,
+            receivedElapsedMs = 12_345L,
+        )
+        assertTrue(request.workSpec.input.getString("body")!!.toByteArray(Charsets.UTF_8).size <= 6_000)
+    }
 }

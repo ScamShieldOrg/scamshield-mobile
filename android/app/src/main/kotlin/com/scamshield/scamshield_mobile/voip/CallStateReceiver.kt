@@ -5,10 +5,13 @@ import android.content.Context
 import android.content.Intent
 import android.telephony.TelephonyManager
 import android.util.Log
+import androidx.work.WorkManager
+import java.util.concurrent.Executors
 
 class CallStateReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "ScamShieldPostCall"
+        private val handoffExecutor = Executors.newSingleThreadExecutor()
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -47,11 +50,18 @@ class CallStateReceiver : BroadcastReceiver() {
                 val endedTrigger = transition.endedTrigger
                 if (endedTrigger != null) {
                     val pending = goAsync()
-                    PostCallAnalysisClient.scanAndAnalyzeAsync(
-                        context = appContext,
-                        trigger = endedTrigger,
-                        delayBeforeScanMs = 2_000L,
-                    ) {
+                    try {
+                        val workRequest = PostCallScanWorker.buildRequest(
+                            trigger = endedTrigger,
+                            initialDelayMs = 2_000L,
+                        )
+                        val operation = WorkManager.getInstance(appContext).enqueue(workRequest)
+                        operation.result.addListener(
+                            { pending.finish() },
+                            handoffExecutor,
+                        )
+                    } catch (error: Exception) {
+                        Log.e(TAG, "ENQUEUE_POSTCALL_ERROR: ${error.message}", error)
                         pending.finish()
                     }
                 }

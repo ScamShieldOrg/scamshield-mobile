@@ -369,4 +369,244 @@ class CallSessionTrackerTest {
         assertEquals(100, StagedAnalysisProgress.percentForElapsedMs(500L, completed = true))
         assertEquals(100, StagedAnalysisProgress.percentForElapsedMs(3_000L, completed = true))
     }
+
+    @Test
+    fun duplicateIdleWithLateNumberDoesNotLeakIntoNextOutgoingCall() {
+        val sm = CallSessionStateMachine()
+        sm.onStateChanged("RINGING", "0911111111", 1_000L)
+        sm.onStateChanged("OFFHOOK", "0911111111", 2_000L)
+        // First IDLE closes the incoming call and resets activeNumber
+        val end1 = sm.onStateChanged("IDLE", null, 12_000L) as CallStateTransition.Append
+        assertEquals("0911111111", end1.endedTrigger?.callNumber)
+
+        // Duplicate IDLE carries the old caller's number and must be ignored before mutating activeNumber
+        val dupIdle = sm.onStateChanged("IDLE", "0911111111", 12_200L)
+        assertEquals(CallStateTransition.Ignore, dupIdle)
+
+        // Next outgoing call without number extra must NOT inherit 0911111111
+        val outStart = sm.onStateChanged("OFFHOOK", null, 20_000L) as CallStateTransition.Append
+        assertEquals("OUTGOING", outStart.entry.state)
+        assertEquals("Unknown", outStart.entry.number)
+        val outEnd = sm.onStateChanged("IDLE", null, 35_000L) as CallStateTransition.Append
+        assertEquals("Unknown", outEnd.endedTrigger?.callNumber)
+    }
+
+    @Test
+    fun recoverInterruptedRecordsMarksOrphanedAnalyzingRowsFailedAndPreservesClientRecordingId() {
+        val orphan = AnalyzedCallRecord(
+            id = "rec-orphan",
+            clientRecordingId = "stable-client-id-1",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 120_000L,
+            durationSec = 20L,
+            filename = "orphan.m4a",
+            audioUri = "content://media/1",
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+            uploadProgress = 0.52,
+        )
+        val active = orphan.copy(id = "rec-active", clientRecordingId = "stable-client-id-2")
+        val done = orphan.copy(
+            id = "rec-done",
+            clientRecordingId = "stable-client-id-3",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            uploadProgress = 1.0,
+        )
+
+        val (recovered, changed) = AnalyzedCallStore.recoverInterruptedRecords(
+            existing = listOf(orphan, active, done),
+            activeRecordIds = setOf("rec-active"),
+            nowMs = 200_000L,
+        )
+        assertTrue(changed)
+        val recoveredOrphan = recovered.first { it.id == "rec-orphan" }
+        assertEquals(AnalyzedCallRecord.STATUS_FAILED, recoveredOrphan.status)
+        assertEquals("stable-client-id-1", recoveredOrphan.clientRecordingId)
+        assertEquals(0.0, recoveredOrphan.uploadProgress, 0.001)
+        assertTrue(recoveredOrphan.errorMessage.isNotBlank())
+
+        assertEquals(AnalyzedCallRecord.STATUS_ANALYZING, recovered.first { it.id == "rec-active" }.status)
+        assertEquals(AnalyzedCallRecord.STATUS_COMPLETED, recovered.first { it.id == "rec-done" }.status)
+    }
+
+    @Test
+    fun admitRecordToListRejectsEvictedOldRecordAndUpdateNeverRecreatesDeletedRow() {
+        val newerRecords = (1..3).map { idx ->
+            AnalyzedCallRecord(
+                id = "new-$idx",
+                callNumber = "090000000$idx",
+                direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+                answeredAtMs = 1_000_000L + idx * 10_000L,
+                endedAtMs = 1_005_000L + idx * 10_000L,
+                durationSec = 5L,
+                filename = "n$idx.m4a",
+                audioUri = "content://media/$idx",
+                status = AnalyzedCallRecord.STATUS_COMPLETED,
+            )
+        }
+        val olderIncoming = AnalyzedCallRecord(
+            id = "old-evicted",
+            callNumber = "0988888888",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 500_000L,
+            endedAtMs = 510_000L,
+            durationSec = 10L,
+            filename = "old.m4a",
+            audioUri = "content://media/99",
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+        )
+
+        val (afterReject, admitted) = AnalyzedCallStore.admitRecordToList(
+            existing = newerRecords,
+            incoming = olderIncoming,
+            maxEntries = 3,
+        )
+        assertFalse(admitted)
+        assertEquals(3, afterReject.size)
+        assertFalse(afterReject.any { it.id == "old-evicted" })
+
+        // Deleting a record prevents progress/completion writes from resurrecting it
+        val afterDelete = AnalyzedCallStore.deleteRecordFromList(newerRecords, "new-1")
+        val (afterTick, updated) = AnalyzedCallStore.updateRecordInListIfPresent(
+            existing = afterDelete,
+            incoming = newerRecords.first().copy(uploadProgress = 0.87),
+            maxEntries = 3,
+        )
+        assertFalse(updated)
+        assertFalse(afterTick.any { it.id == "new-1" })
+    }
+
+    @Test
+    fun formatUtcIsoTimestampProducesApi24SafeUtcIsoString() {
+        assertEquals("2026-12-11T07:00:00.000Z", PostCallAnalysisClient.formatUtcIsoTimestamp(1796972400000L))
+        assertEquals("1970-01-01T00:00:00.000Z", PostCallAnalysisClient.formatUtcIsoTimestamp(0L))
+    }
+
+    @Test
+    fun validateAuthenticatedUploadUrlEnforcesTrustedHttpsOriginInRelease() {
+        val trusted = "https://api.scamshield.vn/api"
+        assertEquals(
+            "https://api.scamshield.vn/api/audio/recordings/analyze",
+            PostCallConfigStore.validateAuthenticatedUploadUrl(
+                endpointUrl = "https://api.scamshield.vn/api/audio/recordings/analyze",
+                trustedSyncedBaseUrl = trusted,
+                allowDebugHttpAndOverrides = false,
+            ),
+        )
+
+        // Release rejects HTTP and mismatched HTTPS origins
+        var rejectedHttp = false
+        try {
+            PostCallConfigStore.validateAuthenticatedUploadUrl(
+                endpointUrl = "http://api.scamshield.vn/api/audio/recordings/analyze",
+                trustedSyncedBaseUrl = trusted,
+                allowDebugHttpAndOverrides = false,
+            )
+        } catch (_: IllegalStateException) {
+            rejectedHttp = true
+        }
+        assertTrue(rejectedHttp)
+
+        var rejectedUntrustedOrigin = false
+        try {
+            PostCallConfigStore.validateAuthenticatedUploadUrl(
+                endpointUrl = "https://evil.example.com/api/audio/recordings/analyze",
+                trustedSyncedBaseUrl = trusted,
+                allowDebugHttpAndOverrides = false,
+            )
+        } catch (_: IllegalStateException) {
+            rejectedUntrustedOrigin = true
+        }
+        assertTrue(rejectedUntrustedOrigin)
+
+        // Debug allows local HTTP emulator/adb-reverse override
+        assertEquals(
+            "http://10.0.2.2:8080/api/audio/recordings/analyze",
+            PostCallConfigStore.validateAuthenticatedUploadUrl(
+                endpointUrl = "http://10.0.2.2:8080/api/audio/recordings/analyze",
+                trustedSyncedBaseUrl = trusted,
+                allowDebugHttpAndOverrides = true,
+            ),
+        )
+    }
+
+    @Test
+    fun recordingScannerRejectsVoiceMemosAndConflictingCallersAndFallsBackFromSafToMediaStore() {
+        val voiceMemo = RecordingCandidate(
+            uriString = "content://doc/memo",
+            displayName = "voice_memo_001.m4a",
+            sizeBytes = 60_000L,
+            lastModifiedMs = 30_500L,
+            relativePath = "primary:Recordings",
+        )
+        val otherCaller = RecordingCandidate(
+            uriString = "content://doc/other",
+            displayName = "0911111111_2026-12-11.m4a",
+            sizeBytes = 60_000L,
+            lastModifiedMs = 30_600L,
+            relativePath = "primary:Recordings/Record/Call",
+        )
+        // Automatic SAF scan must NOT select a generic memo or another caller's recording by recency alone
+        val autoRejected = RecordingFolderScanner.selectFromSources(
+            safCandidates = listOf(voiceMemo, otherCaller),
+            mediaStoreCandidates = { emptyList() },
+            processedKeys = emptySet(),
+            callStartMs = 10_000L,
+            callEndMs = 30_000L,
+            callNumber = "0947979716",
+            isAutomatic = true,
+        )
+        assertNull(autoRejected.candidate)
+
+        // When SAF contains only an already-processed recording, fall back to MediaStore
+        val processedSaf = RecordingCandidate(
+            uriString = "content://doc/done",
+            displayName = "0947979716_old.m4a",
+            sizeBytes = 50_000L,
+            lastModifiedMs = 30_200L,
+            relativePath = "primary:Recordings/Record/Call",
+        )
+        val freshMediaStore = RecordingCandidate(
+            uriString = "content://media/fresh",
+            displayName = "+84947979716 2026-12-11.m4a",
+            sizeBytes = 75_000L,
+            lastModifiedMs = 30_800L,
+            relativePath = "Recordings/Record/Call/",
+        )
+        var mediaQueried = false
+        val fallbackSelection = RecordingFolderScanner.selectFromSources(
+            safCandidates = listOf(processedSaf),
+            mediaStoreCandidates = {
+                mediaQueried = true
+                listOf(freshMediaStore)
+            },
+            processedKeys = setOf(processedSaf.dedupKey()),
+            callStartMs = 10_000L,
+            callEndMs = 30_000L,
+            callNumber = "0947979716",
+            isAutomatic = true,
+        )
+        assertTrue(mediaQueried)
+        assertEquals("MEDIA_STORE", fallbackSelection.sourceMode)
+        assertEquals(freshMediaStore, fallbackSelection.candidate)
+
+        // When SAF has a qualifying recording, keep SAF priority without querying MediaStore
+        var mediaQueriedWhenSafMatches = false
+        val safPriority = RecordingFolderScanner.selectFromSources(
+            safCandidates = listOf(processedSaf),
+            mediaStoreCandidates = {
+                mediaQueriedWhenSafMatches = true
+                listOf(freshMediaStore)
+            },
+            processedKeys = emptySet(),
+            callStartMs = 10_000L,
+            callEndMs = 30_000L,
+            callNumber = "0947979716",
+            isAutomatic = true,
+        )
+        assertFalse(mediaQueriedWhenSafMatches)
+        assertEquals("SAF", safPriority.sourceMode)
+        assertEquals(processedSaf, safPriority.candidate)
+    }
 }

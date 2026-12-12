@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/config/api_config.dart';
@@ -135,12 +136,14 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
   Future<void> _openDetail(AnalyzedCallItem item) async {
     final blacklisted =
         _snapshot?.isNumberBlacklisted(item.callNumber) ?? false;
+    final screeningRoleHeld = _snapshot?.callScreeningRoleHeld ?? false;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => CallAnalysisDetailScreen(
           initialRecord: item,
           gateway: widget.gateway,
           initialBlacklisted: blacklisted,
+          initialCallScreeningRoleHeld: screeningRoleHeld,
           accessToken: widget.accessToken,
           onSignOut: widget.onSignOut,
           onLightModeChanged: widget.onLightModeChanged,
@@ -845,23 +848,25 @@ class _CallAnalysisSettingsSheetState
               'Nguồn ghi âm: ${_folderLabel()}',
               style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
             ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _urlController,
-                    decoration: const InputDecoration(
-                      labelText: 'URL Core Backend (ScamShield)',
-                      isDense: true,
-                      border: OutlineInputBorder(),
+            if (kDebugMode) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _urlController,
+                      decoration: const InputDecoration(
+                        labelText: 'URL Core Backend (ScamShield)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(onPressed: _save, child: const Text('Lưu')),
-              ],
-            ),
+                  const SizedBox(width: 8),
+                  FilledButton(onPressed: _save, child: const Text('Lưu')),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
             Row(
               children: [

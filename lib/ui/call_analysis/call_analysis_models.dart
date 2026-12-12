@@ -222,6 +222,7 @@ class CallAnalysisSnapshot {
     required this.callLogGranted,
     required this.audioGranted,
     required this.notificationGranted,
+    this.callScreeningRoleHeld = false,
     required this.analyzedCalls,
     required this.playbackState,
     required this.blacklistedNumbers,
@@ -235,6 +236,7 @@ class CallAnalysisSnapshot {
   final bool callLogGranted;
   final bool audioGranted;
   final bool notificationGranted;
+  final bool callScreeningRoleHeld;
   final List<AnalyzedCallItem> analyzedCalls;
   final AudioPlaybackState playbackState;
   final List<String> blacklistedNumbers;
@@ -246,10 +248,10 @@ class CallAnalysisSnapshot {
       notificationGranted;
 
   bool isNumberBlacklisted(String rawNumber) {
-    final digits = rawNumber.replaceAll(RegExp(r'[^0-9]'), '');
-    if (digits.isEmpty) return false;
+    final canonical = normalizeCanonicalCallNumber(rawNumber);
+    if (canonical.isEmpty) return false;
     return blacklistedNumbers.any(
-      (n) => n.replaceAll(RegExp(r'[^0-9]'), '') == digits,
+      (n) => normalizeCanonicalCallNumber(n) == canonical,
     );
   }
 
@@ -287,11 +289,21 @@ class CallAnalysisSnapshot {
       callLogGranted: map['callLogPermissionGranted'] == true,
       audioGranted: map['audioPermissionGranted'] == true,
       notificationGranted: map['notificationPermissionGranted'] == true,
+      callScreeningRoleHeld: map['callScreeningRoleHeld'] == true,
       analyzedCalls: calls,
       playbackState: playback,
       blacklistedNumbers: blacklist,
     );
   }
+}
+
+String normalizeCanonicalCallNumber(String raw) {
+  final digits = raw.trim().replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.isEmpty) return '';
+  if (digits.startsWith('84') && digits.length >= 10) {
+    return '0${digits.substring(2)}';
+  }
+  return digits;
 }
 
 String formatVietnamesePhone(String raw) {

@@ -21,8 +21,10 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.Instant
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -103,6 +105,12 @@ object PostCallAnalysisClient {
     private val executor = Executors.newSingleThreadExecutor()
     private val progressScheduler = Executors.newSingleThreadScheduledExecutor()
 
+    fun formatUtcIsoTimestamp(epochMs: Long): String {
+        val formatter = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        formatter.timeZone = TimeZone.getTimeZone("UTC")
+        return formatter.format(Date(epochMs))
+    }
+
     fun scanAndAnalyzeAsync(
         context: Context,
         trigger: EndedCallTrigger?,
@@ -112,107 +120,140 @@ object PostCallAnalysisClient {
         val appContext = context.applicationContext
         executor.execute {
             try {
-                val config = PostCallConfigStore.load(appContext)
-                if (trigger != null && !config.autoSyncEnabled) {
-                    Log.i(TAG, "SKIP_AUTO_SYNC disabled")
-                    return@execute
-                }
-                if (delayBeforeScanMs > 0L) {
-                    Thread.sleep(delayBeforeScanMs)
-                }
-
-                val scanStartElapsed = SystemClock.elapsedRealtime()
-                var (sourceMode, candidates) = RecordingFolderScanner.resolveCandidates(
-                    appContext,
-                    config.recordingTreeUri,
-                )
-                var processed = AnalyzedCallStore.loadProcessedKeys(appContext)
-                var match = RecordingFolderScanner.selectMatchingRecording(
-                    candidates = candidates,
-                    processedKeys = processed,
-                    callStartMs = trigger?.callStartMs,
-                    callEndMs = trigger?.callEndMs,
-                    callNumber = trigger?.callNumber,
-                    requireCallPath = (sourceMode == "MEDIA_STORE"),
-                )
-                if (match == null && trigger != null) {
-                    Thread.sleep(2_000L)
-                    val retryResolved = RecordingFolderScanner.resolveCandidates(
-                        appContext,
-                        config.recordingTreeUri,
-                    )
-                    sourceMode = retryResolved.first
-                    candidates = retryResolved.second
-                    processed = AnalyzedCallStore.loadProcessedKeys(appContext)
-                    match = RecordingFolderScanner.selectMatchingRecording(
-                        candidates = candidates,
-                        processedKeys = processed,
-                        callStartMs = trigger.callStartMs,
-                        callEndMs = trigger.callEndMs,
-                        callNumber = trigger.callNumber,
-                        requireCallPath = (sourceMode == "MEDIA_STORE"),
-                    )
-                }
-                val scanLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
-
-                if (match == null) {
-                    val msg = "Không tìm thấy file ghi âm mới (nguồn $sourceMode, ${candidates.size} audio, scan=${scanLatencyMs}ms)."
-                    PostCallConfigStore.updateLastStatus(appContext, msg)
-                    Log.i(TAG, "NO_NEW_RECORDING source=$sourceMode candidates=${candidates.size} scan_latency_ms=$scanLatencyMs")
-                    return@execute
-                }
-
-                val measuredDurationSec = readAudioDurationSec(appContext, match.uriString)
-                val durationSec = when {
-                    trigger != null && trigger.durationSec > 0L -> trigger.durationSec
-                    measuredDurationSec > 0L -> measuredDurationSec
-                    else -> 0L
-                }
-                val endedAtMs = trigger?.callEndMs
-                    ?: match.lastModifiedMs.takeIf { it > 0L }
-                    ?: System.currentTimeMillis()
-                val answeredAtMs = trigger?.callStartMs
-                    ?: maxOf(0L, endedAtMs - durationSec * 1000L)
-                val callNumber = trigger?.callNumber?.takeIf { it.isNotBlank() && it != "Unknown" }
-                    ?: RecordingFolderScanner.extractPhoneFromFilename(match.displayName)
-                    ?: "Unknown"
-                val direction = trigger?.direction ?: AnalyzedCallRecord.DIRECTION_INCOMING
-                val recordId = match.dedupKey()
-
-                // Fresh stable clientRecordingId per call; retained across retries for backend idempotency.
-                val analyzingRecord = AnalyzedCallRecord(
-                    id = recordId,
-                    clientRecordingId = UUID.randomUUID().toString(),
-                    callNumber = callNumber,
-                    direction = direction,
-                    answeredAtMs = answeredAtMs,
-                    endedAtMs = endedAtMs,
-                    durationSec = durationSec,
-                    filename = match.displayName,
-                    audioUri = match.uriString,
-                    status = AnalyzedCallRecord.STATUS_ANALYZING,
-                    uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
-                    updatedAtMs = System.currentTimeMillis(),
-                )
-                AnalyzedCallStore.markProcessed(appContext, recordId)
-                AnalyzedCallStore.upsert(appContext, analyzingRecord)
-
-                analyzeExistingRecord(
+                scanAndAnalyzeBlocking(
                     appContext = appContext,
-                    config = config,
-                    record = analyzingRecord,
-                    sourceMode = sourceMode,
-                    scanStartElapsed = scanStartElapsed,
-                    relativePath = match.relativePath,
-                    existingTranscript = null,
+                    trigger = trigger,
+                    delayBeforeScanMs = delayBeforeScanMs,
                 )
-            } catch (error: Exception) {
-                val msg = "Lỗi quét ghi âm: ${error.message}"
-                PostCallConfigStore.updateLastStatus(appContext, msg)
-                Log.e(TAG, "ERROR: ${error.message}", error)
             } finally {
                 onComplete?.invoke()
             }
+        }
+    }
+
+    fun scanAndAnalyzeBlocking(
+        appContext: Context,
+        trigger: EndedCallTrigger?,
+        delayBeforeScanMs: Long = 2_000L,
+    ) {
+        try {
+            val initialConfig = PostCallConfigStore.load(appContext)
+            if (trigger != null && !initialConfig.autoSyncEnabled) {
+                Log.i(TAG, "SKIP_AUTO_SYNC disabled")
+                return
+            }
+            if (delayBeforeScanMs > 0L) {
+                Thread.sleep(delayBeforeScanMs)
+            }
+
+            val isAutomatic = trigger != null
+            val scanStartElapsed = SystemClock.elapsedRealtime()
+            var selection = RecordingFolderScanner.findBestRecording(
+                context = appContext,
+                safTreeUriOrPath = initialConfig.recordingTreeUri,
+                processedKeys = AnalyzedCallStore.loadProcessedKeys(appContext),
+                callStartMs = trigger?.callStartMs,
+                callEndMs = trigger?.callEndMs,
+                callNumber = trigger?.callNumber,
+                isAutomatic = isAutomatic,
+            )
+            if (selection.candidate == null && trigger != null) {
+                val midConfig = PostCallConfigStore.load(appContext)
+                if (!midConfig.autoSyncEnabled) {
+                    Log.i(TAG, "SKIP_AUTO_SYNC disabled_before_retry")
+                    return
+                }
+                Thread.sleep(2_000L)
+                selection = RecordingFolderScanner.findBestRecording(
+                    context = appContext,
+                    safTreeUriOrPath = midConfig.recordingTreeUri,
+                    processedKeys = AnalyzedCallStore.loadProcessedKeys(appContext),
+                    callStartMs = trigger.callStartMs,
+                    callEndMs = trigger.callEndMs,
+                    callNumber = trigger.callNumber,
+                    isAutomatic = true,
+                )
+            }
+            val scanLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
+            val match = selection.candidate
+
+            if (match == null) {
+                val msg = "Không tìm thấy file ghi âm mới (nguồn ${selection.sourceMode}, ${selection.scannedCount} audio, scan=${scanLatencyMs}ms)."
+                PostCallConfigStore.updateLastStatus(appContext, msg)
+                Log.i(TAG, "NO_NEW_RECORDING source=${selection.sourceMode} candidates=${selection.scannedCount} scan_latency_ms=$scanLatencyMs")
+                return
+            }
+
+            // Recheck current settings right at upload admission so disabling auto-sync during the delay stops automatic uploads.
+            val admissionConfig = PostCallConfigStore.load(appContext)
+            if (trigger != null && !admissionConfig.autoSyncEnabled) {
+                Log.i(TAG, "SKIP_AUTO_SYNC disabled_at_admission")
+                return
+            }
+
+            val measuredDurationSec = readAudioDurationSec(appContext, match.uriString)
+            val durationSec = when {
+                trigger != null && trigger.durationSec > 0L -> trigger.durationSec
+                measuredDurationSec > 0L -> measuredDurationSec
+                else -> 0L
+            }
+            val endedAtMs = trigger?.callEndMs
+                ?: match.lastModifiedMs.takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+            val answeredAtMs = trigger?.callStartMs
+                ?: maxOf(0L, endedAtMs - durationSec * 1000L)
+            val callNumber = trigger?.callNumber?.takeIf { it.isNotBlank() && it != "Unknown" }
+                ?: RecordingFolderScanner.extractPhoneFromFilename(match.displayName)
+                ?: "Unknown"
+            val direction = trigger?.direction ?: AnalyzedCallRecord.DIRECTION_INCOMING
+            val recordId = match.dedupKey()
+
+            // Fresh stable clientRecordingId per call; retained across retries for backend idempotency.
+            val analyzingRecord = AnalyzedCallRecord(
+                id = recordId,
+                clientRecordingId = UUID.randomUUID().toString(),
+                callNumber = callNumber,
+                direction = direction,
+                answeredAtMs = answeredAtMs,
+                endedAtMs = endedAtMs,
+                durationSec = durationSec,
+                filename = match.displayName,
+                audioUri = match.uriString,
+                status = AnalyzedCallRecord.STATUS_ANALYZING,
+                uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            val attemptId = UUID.randomUUID().toString()
+            val admitted = AnalyzedCallStore.admitForAnalysis(
+                context = appContext,
+                record = analyzingRecord,
+                processedKey = recordId,
+                attemptId = attemptId,
+            )
+            if (!admitted) {
+                val msg = "Bỏ qua bản ghi cũ hơn danh sách hiện tại (${match.displayName})."
+                PostCallConfigStore.updateLastStatus(appContext, msg)
+                Log.i(TAG, "SKIP_STORE_EVICTED file=${match.displayName}")
+                return
+            }
+
+            analyzeExistingRecord(
+                appContext = appContext,
+                config = admissionConfig,
+                record = analyzingRecord,
+                attemptId = attemptId,
+                sourceMode = selection.sourceMode,
+                scanStartElapsed = scanStartElapsed,
+                relativePath = match.relativePath,
+                existingTranscript = null,
+            )
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Log.w(TAG, "SCAN_INTERRUPTED: ${error.message}")
+        } catch (error: Exception) {
+            val msg = "Lỗi quét ghi âm: ${error.message}"
+            PostCallConfigStore.updateLastStatus(appContext, msg)
+            Log.e(TAG, "ERROR: ${error.message}", error)
         }
     }
 
@@ -233,11 +274,15 @@ object PostCallAnalysisClient {
                     errorMessage = "",
                     updatedAtMs = System.currentTimeMillis(),
                 )
-                AnalyzedCallStore.upsert(appContext, retrying)
+                val attemptId = UUID.randomUUID().toString()
+                if (!AnalyzedCallStore.startAttemptForExisting(appContext, retrying, attemptId)) {
+                    return@execute
+                }
                 analyzeExistingRecord(
                     appContext = appContext,
                     config = config,
                     record = retrying,
+                    attemptId = attemptId,
                     sourceMode = "RETRY",
                     scanStartElapsed = SystemClock.elapsedRealtime(),
                     relativePath = "",
@@ -268,11 +313,15 @@ object PostCallAnalysisClient {
                     errorMessage = "",
                     updatedAtMs = System.currentTimeMillis(),
                 )
-                AnalyzedCallStore.upsert(appContext, uploading)
+                val attemptId = UUID.randomUUID().toString()
+                if (!AnalyzedCallStore.startAttemptForExisting(appContext, uploading, attemptId)) {
+                    return@execute
+                }
                 analyzeExistingRecord(
                     appContext = appContext,
                     config = config,
                     record = uploading,
+                    attemptId = attemptId,
                     sourceMode = "UPLOAD_WITH_TRANSCRIPT",
                     scanStartElapsed = SystemClock.elapsedRealtime(),
                     relativePath = "",
@@ -290,22 +339,31 @@ object PostCallAnalysisClient {
         appContext: Context,
         config: PostCallConfig,
         record: AnalyzedCallRecord,
+        attemptId: String,
         sourceMode: String,
         scanStartElapsed: Long,
         relativePath: String,
         existingTranscript: String?,
     ) {
         try {
+            if (!AnalyzedCallStore.isAttemptOwned(record.id, attemptId)) {
+                return
+            }
             if (config.accessToken.isBlank()) {
                 throw IllegalStateException("Cần đăng nhập tài khoản ScamShield để tải lên và phân tích cuộc gọi.")
             }
             val resolvedUri = resolveReadableUri(appContext, record.audioUri, record.filename)
                 ?: throw IllegalStateException("Không tìm thấy file ghi âm gốc trên máy.")
-            val endpoint = if (existingTranscript != null) {
+            val rawEndpoint = if (existingTranscript != null) {
                 PostCallConfigStore.resolveAudioEndpoint(config.apiBaseUrl, "/api/audio/recordings")
             } else {
                 PostCallConfigStore.resolveAudioEndpoint(config.apiBaseUrl, "/api/audio/recordings/analyze")
             }
+            val endpoint = PostCallConfigStore.validateAuthenticatedUploadUrl(
+                endpointUrl = rawEndpoint,
+                trustedSyncedBaseUrl = config.syncedDefaultApiBaseUrl,
+                allowDebugHttpAndOverrides = PostCallConfigStore.isDebuggable(appContext),
+            )
             val prepLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
             Log.i(
                 TAG,
@@ -320,21 +378,24 @@ object PostCallAnalysisClient {
             val finished = AtomicBoolean(false)
             val scheduledTicks = ArrayList<ScheduledFuture<*>>()
 
-            fun publishStage(percent: Int) {
+            fun publishStage(percent: Int): Boolean {
                 synchronized(progressLock) {
-                    if (finished.get()) return
-                    AnalyzedCallStore.upsert(
-                        appContext,
-                        record.copy(
+                    if (finished.get()) return false
+                    return AnalyzedCallStore.updateIfOwned(
+                        context = appContext,
+                        record = record.copy(
                             status = AnalyzedCallRecord.STATUS_ANALYZING,
                             uploadProgress = percent / 100.0,
                             updatedAtMs = System.currentTimeMillis(),
                         ),
+                        attemptId = attemptId,
                     )
                 }
             }
 
-            publishStage(StagedAnalysisProgress.STAGES_PERCENT[0])
+            if (!publishStage(StagedAnalysisProgress.STAGES_PERCENT[0])) {
+                return
+            }
             scheduledTicks.add(
                 progressScheduler.schedule(
                     { publishStage(StagedAnalysisProgress.STAGES_PERCENT[1]) },
@@ -368,22 +429,34 @@ object PostCallAnalysisClient {
                 }
             }
 
-            AnalyzedCallStore.upsert(
-                appContext,
-                record.copy(
-                    status = AnalyzedCallRecord.STATUS_ANALYZING,
-                    uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[3] / 100.0,
-                    updatedAtMs = System.currentTimeMillis(),
-                ),
-            )
-            try {
-                Thread.sleep(StagedAnalysisProgress.COMPLETION_HOLD_MS)
-            } catch (_: InterruptedException) {
+            if (
+                AnalyzedCallStore.updateIfOwned(
+                    context = appContext,
+                    record = record.copy(
+                        status = AnalyzedCallRecord.STATUS_ANALYZING,
+                        uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[3] / 100.0,
+                        updatedAtMs = System.currentTimeMillis(),
+                    ),
+                    attemptId = attemptId,
+                )
+            ) {
+                try {
+                    Thread.sleep(StagedAnalysisProgress.COMPLETION_HOLD_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            } else {
+                Log.i(TAG, "SKIP_DELETED_RECORD_COMPLETE id=${record.id}")
+                return
             }
 
             val data = responseRoot.optJSONObject("data") ?: responseRoot
             val completed = applyCoreResponse(record, data, resolvedUri, existingTranscript)
-            AnalyzedCallStore.upsert(appContext, completed)
+            val persisted = AnalyzedCallStore.completeIfOwned(appContext, completed, attemptId)
+            if (!persisted) {
+                Log.i(TAG, "SKIP_DELETED_RECORD_NOTIFICATION id=${record.id}")
+                return
+            }
 
             val statusMsg = "Đã lưu & phân tích ${completed.filename}: ${completed.verdict} (recordingId=${completed.serverRecordingId})"
             PostCallConfigStore.updateLastStatus(appContext, statusMsg)
@@ -403,9 +476,13 @@ object PostCallAnalysisClient {
                 errorMessage = message,
                 updatedAtMs = System.currentTimeMillis(),
             )
-            AnalyzedCallStore.upsert(appContext, failed)
-            PostCallConfigStore.updateLastStatus(appContext, "Lỗi phân tích ${record.filename}: $message")
+            val persisted = AnalyzedCallStore.completeIfOwned(appContext, failed, attemptId)
+            if (persisted) {
+                PostCallConfigStore.updateLastStatus(appContext, "Lỗi phân tích ${record.filename}: $message")
+            }
             Log.e(TAG, "ERROR: $message", error)
+        } finally {
+            AnalyzedCallStore.clearAttemptIfMatches(record.id, attemptId)
         }
     }
 
@@ -484,7 +561,7 @@ object PostCallAnalysisClient {
                 put("callDirection", record.direction)
             }
             if (record.answeredAtMs > 0L) {
-                put("callStartedAt", Instant.ofEpochMilli(record.answeredAtMs).toString())
+                put("callStartedAt", formatUtcIsoTimestamp(record.answeredAtMs))
             }
         }.toString()
 

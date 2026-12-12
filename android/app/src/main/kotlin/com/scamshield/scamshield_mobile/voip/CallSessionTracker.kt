@@ -1,8 +1,11 @@
 package com.scamshield.scamshield_mobile.voip
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -170,6 +173,13 @@ class CallSessionStateMachine {
 
     @Synchronized
     fun onStateChanged(state: String, incomingNumber: String?, nowMs: Long): CallStateTransition {
+        if (state !in setOf("RINGING", "OFFHOOK", "IDLE")) {
+            return CallStateTransition.Ignore
+        }
+        if (state == "IDLE" && currentState == "IDLE") {
+            return CallStateTransition.Ignore
+        }
+
         val cleanedNumber = incomingNumber?.trim().orEmpty()
         val hadUnknownNumber = activeNumber == "Unknown"
         if (cleanedNumber.isNotEmpty()) {
@@ -277,6 +287,7 @@ class CallSessionStateMachine {
 data class PostCallConfig(
     val autoSyncEnabled: Boolean,
     val apiBaseUrl: String,
+    val syncedDefaultApiBaseUrl: String,
     val recordingTreeUri: String,
     val lastScanStatus: String,
     val accessToken: String,
@@ -332,13 +343,74 @@ object PostCallConfigStore {
         return "$root$cleanSuffix"
     }
 
+    fun isDebuggable(context: Context): Boolean {
+        return try {
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun originKey(rawUrl: String): String? {
+        val parsed = try {
+            URI(rawUrl.trim())
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return null
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return null
+        if (host.isEmpty()) return null
+        val effectivePort = when {
+            parsed.port > 0 -> parsed.port
+            scheme == "https" -> 443
+            scheme == "http" -> 80
+            else -> return null
+        }
+        return "$scheme://$host:$effectivePort"
+    }
+
+    fun validateAuthenticatedUploadUrl(
+        endpointUrl: String,
+        trustedSyncedBaseUrl: String?,
+        allowDebugHttpAndOverrides: Boolean,
+    ): String {
+        val trimmed = endpointUrl.trim()
+        val parsed = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            throw IllegalStateException("URL máy chủ phân tích cuộc gọi không hợp lệ.")
+        }
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT).orEmpty()
+        val host = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isEmpty() || (scheme != "https" && scheme != "http")) {
+            throw IllegalStateException("URL máy chủ phân tích cuộc gọi không hợp lệ.")
+        }
+        if (allowDebugHttpAndOverrides) {
+            return trimmed
+        }
+        if (scheme != "https") {
+            throw IllegalStateException("Chỉ cho phép tải bản ghi âm có xác thực qua HTTPS.")
+        }
+        val trusted = trustedSyncedBaseUrl?.trim().orEmpty()
+        if (trusted.isEmpty()) {
+            throw IllegalStateException("Chưa đồng bộ máy chủ HTTPS tin cậy của ứng dụng.")
+        }
+        val expectedOrigin = originKey(stripApiSuffix(trusted))
+        val actualOrigin = originKey(trimmed)
+        if (expectedOrigin == null || actualOrigin == null || !actualOrigin.equals(expectedOrigin, ignoreCase = true)) {
+            throw IllegalStateException("Địa chỉ tải bản ghi âm không khớp nguồn HTTPS tin cậy của ứng dụng.")
+        }
+        return trimmed
+    }
+
     fun resolveEffectiveBaseUrl(
         overrideUrl: String?,
         syncedDefaultUrl: String?,
         fallbackUrl: String,
+        allowOverride: Boolean = true,
     ): String {
         val explicit = overrideUrl?.trim().orEmpty()
-        if (explicit.isNotEmpty()) return stripApiSuffix(explicit)
+        if (allowOverride && explicit.isNotEmpty()) return stripApiSuffix(explicit)
         val synced = syncedDefaultUrl?.trim().orEmpty()
         if (synced.isNotEmpty()) return stripApiSuffix(synced)
         return stripApiSuffix(fallbackUrl)
@@ -347,14 +419,18 @@ object PostCallConfigStore {
     fun load(context: Context): PostCallConfig {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val fallback = defaultApiBaseUrl()
+        val syncedDefault = prefs.getString(KEY_DEFAULT_API_BASE_URL, null)?.trim().orEmpty()
+        val debuggable = isDebuggable(context)
         val effectiveUrl = resolveEffectiveBaseUrl(
             overrideUrl = prefs.getString(KEY_API_BASE_URL, null),
-            syncedDefaultUrl = prefs.getString(KEY_DEFAULT_API_BASE_URL, null),
+            syncedDefaultUrl = syncedDefault,
             fallbackUrl = fallback,
+            allowOverride = debuggable,
         )
         return PostCallConfig(
             autoSyncEnabled = prefs.getBoolean(KEY_AUTO_SYNC, true),
             apiBaseUrl = effectiveUrl,
+            syncedDefaultApiBaseUrl = syncedDefault,
             recordingTreeUri = prefs.getString(KEY_TREE_URI, "")?.trim().orEmpty(),
             lastScanStatus = prefs.getString(KEY_LAST_STATUS, "Chưa quét bản ghi âm nào.")?.trim().orEmpty(),
             accessToken = prefs.getString(KEY_ACCESS_TOKEN, "")?.trim().orEmpty(),
@@ -366,7 +442,9 @@ object PostCallConfigStore {
         val cleaned = apiBaseUrl.trim()
         val syncedDefault = prefs.getString(KEY_DEFAULT_API_BASE_URL, "")?.trim().orEmpty()
         val editor = prefs.edit().putBoolean(KEY_AUTO_SYNC, autoSyncEnabled)
-        if (cleaned.isEmpty()) {
+        if (!isDebuggable(context)) {
+            editor.remove(KEY_API_BASE_URL)
+        } else if (cleaned.isEmpty()) {
             editor.remove(KEY_API_BASE_URL)
         } else {
             val normalized = stripApiSuffix(cleaned)
@@ -423,6 +501,8 @@ object AnalyzedCallStore {
     private const val MAX_ENTRIES = 60
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val activeAttempts = HashMap<String, String>()
+    private var startupRecovered = false
 
     fun addListener(listener: () -> Unit) {
         listeners.addIfAbsent(listener)
@@ -445,13 +525,160 @@ object AnalyzedCallStore {
         return if (mutable.size > maxEntries) mutable.take(maxEntries) else mutable
     }
 
+    fun admitRecordToList(
+        existing: List<AnalyzedCallRecord>,
+        incoming: AnalyzedCallRecord,
+        maxEntries: Int = MAX_ENTRIES,
+    ): Pair<List<AnalyzedCallRecord>, Boolean> {
+        val updated = upsertRecordList(existing, incoming, maxEntries)
+        val retained = updated.any { it.id == incoming.id }
+        return if (retained) updated to true else existing to false
+    }
+
+    fun updateRecordInListIfPresent(
+        existing: List<AnalyzedCallRecord>,
+        incoming: AnalyzedCallRecord,
+        maxEntries: Int = MAX_ENTRIES,
+    ): Pair<List<AnalyzedCallRecord>, Boolean> {
+        if (existing.none { it.id == incoming.id }) {
+            return existing to false
+        }
+        val updated = upsertRecordList(existing, incoming, maxEntries)
+        return updated to true
+    }
+
+    fun recoverInterruptedRecords(
+        existing: List<AnalyzedCallRecord>,
+        activeRecordIds: Set<String>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Pair<List<AnalyzedCallRecord>, Boolean> {
+        var changed = false
+        val recovered = existing.map { rec ->
+            if (rec.status == AnalyzedCallRecord.STATUS_ANALYZING && rec.id !in activeRecordIds) {
+                changed = true
+                rec.copy(
+                    status = AnalyzedCallRecord.STATUS_FAILED,
+                    uploadProgress = 0.0,
+                    errorMessage = rec.errorMessage.ifBlank {
+                        "Quá trình phân tích bị gián đoạn khi ứng dụng dừng. Chạm Thử lại để tiếp tục."
+                    },
+                    updatedAtMs = nowMs,
+                )
+            } else {
+                rec
+            }
+        }
+        return recovered to changed
+    }
+
     fun deleteRecordFromList(existing: List<AnalyzedCallRecord>, id: String): List<AnalyzedCallRecord> {
         return existing.filterNot { it.id == id }
     }
 
     @Synchronized
+    fun admitForAnalysis(
+        context: Context,
+        record: AnalyzedCallRecord,
+        processedKey: String,
+        attemptId: String,
+    ): Boolean {
+        ensureInitialized(context)
+        val current = loadRecordsInternal(context)
+        val (updated, retained) = admitRecordToList(current, record)
+        if (!retained) {
+            return false
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val processed = LinkedHashSet(prefs.getStringSet(KEY_PROCESSED, emptySet()) ?: emptySet())
+        processed.add(processedKey)
+        val arr = JSONArray()
+        for (rec in updated.take(MAX_ENTRIES)) {
+            arr.put(rec.toJson())
+        }
+        prefs.edit()
+            .putString(KEY_RECORDS, arr.toString())
+            .putStringSet(KEY_PROCESSED, processed)
+            .apply()
+        activeAttempts[record.id] = attemptId
+        notifyListeners()
+        return true
+    }
+
+    @Synchronized
+    fun startAttemptForExisting(
+        context: Context,
+        record: AnalyzedCallRecord,
+        attemptId: String,
+    ): Boolean {
+        ensureInitialized(context)
+        val current = loadRecordsInternal(context)
+        val (updated, present) = updateRecordInListIfPresent(current, record)
+        if (!present) {
+            return false
+        }
+        saveRecordsInternal(context, updated)
+        activeAttempts[record.id] = attemptId
+        notifyListeners()
+        return true
+    }
+
+    @Synchronized
+    fun updateIfOwned(
+        context: Context,
+        record: AnalyzedCallRecord,
+        attemptId: String,
+    ): Boolean {
+        ensureInitialized(context)
+        if (activeAttempts[record.id] != attemptId) {
+            return false
+        }
+        val current = loadRecordsInternal(context)
+        val (updated, present) = updateRecordInListIfPresent(current, record)
+        if (!present) {
+            activeAttempts.remove(record.id)
+            return false
+        }
+        saveRecordsInternal(context, updated)
+        notifyListeners()
+        return true
+    }
+
+    @Synchronized
+    fun completeIfOwned(
+        context: Context,
+        record: AnalyzedCallRecord,
+        attemptId: String,
+    ): Boolean {
+        ensureInitialized(context)
+        if (activeAttempts[record.id] != attemptId) {
+            return false
+        }
+        activeAttempts.remove(record.id)
+        val current = loadRecordsInternal(context)
+        val (updated, present) = updateRecordInListIfPresent(current, record)
+        if (!present) {
+            return false
+        }
+        saveRecordsInternal(context, updated)
+        notifyListeners()
+        return true
+    }
+
+    @Synchronized
+    fun clearAttemptIfMatches(recordId: String, attemptId: String) {
+        if (activeAttempts[recordId] == attemptId) {
+            activeAttempts.remove(recordId)
+        }
+    }
+
+    @Synchronized
+    fun isAttemptOwned(recordId: String, attemptId: String): Boolean {
+        return activeAttempts[recordId] == attemptId
+    }
+
+    @Synchronized
     fun upsert(context: Context, record: AnalyzedCallRecord) {
-        ensureMigrated(context)
+        ensureInitialized(context)
         val current = loadRecordsInternal(context)
         val updated = upsertRecordList(current, record)
         saveRecordsInternal(context, updated)
@@ -460,19 +687,20 @@ object AnalyzedCallStore {
 
     @Synchronized
     fun findById(context: Context, id: String): AnalyzedCallRecord? {
-        ensureMigrated(context)
+        ensureInitialized(context)
         return loadRecordsInternal(context).firstOrNull { it.id == id }
     }
 
     @Synchronized
     fun readAll(context: Context): List<Map<String, Any?>> {
-        ensureMigrated(context)
+        ensureInitialized(context)
         return loadRecordsInternal(context).map { it.toMap() }
     }
 
     @Synchronized
     fun deleteById(context: Context, id: String): Boolean {
-        ensureMigrated(context)
+        ensureInitialized(context)
+        activeAttempts.remove(id)
         val current = loadRecordsInternal(context)
         val updated = deleteRecordFromList(current, id)
         if (updated.size == current.size) return false
@@ -483,14 +711,14 @@ object AnalyzedCallStore {
 
     @Synchronized
     fun loadProcessedKeys(context: Context): Set<String> {
-        ensureMigrated(context)
+        ensureInitialized(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getStringSet(KEY_PROCESSED, emptySet())?.toSet() ?: emptySet()
     }
 
     @Synchronized
     fun markProcessed(context: Context, key: String) {
-        ensureMigrated(context)
+        ensureInitialized(context)
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val updated = LinkedHashSet(prefs.getStringSet(KEY_PROCESSED, emptySet()) ?: emptySet())
         updated.add(key)
@@ -499,6 +727,8 @@ object AnalyzedCallStore {
 
     @Synchronized
     fun clear(context: Context) {
+        activeAttempts.clear()
+        startupRecovered = true
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_RECORDS, "[]")
@@ -506,6 +736,18 @@ object AnalyzedCallStore {
             .putBoolean(KEY_MIGRATED, true)
             .apply()
         notifyListeners()
+    }
+
+    private fun ensureInitialized(context: Context) {
+        ensureMigrated(context)
+        if (!startupRecovered) {
+            startupRecovered = true
+            val current = loadRecordsInternal(context)
+            val (recovered, changed) = recoverInterruptedRecords(current, activeAttempts.keys)
+            if (changed) {
+                saveRecordsInternal(context, recovered)
+            }
+        }
     }
 
     private fun ensureMigrated(context: Context) {

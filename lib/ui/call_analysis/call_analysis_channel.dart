@@ -37,6 +37,8 @@ abstract class CallAnalysisGateway {
 
   Future<void> clearAnalyzedCalls();
 
+  Future<bool> requestCallScreeningRole();
+
   Future<bool> toggleBlacklistNumber(String number);
 
   Future<AudioPlaybackState> playAudio({
@@ -215,6 +217,16 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   @override
   Future<void> clearAnalyzedCalls() async {
     await _channel.invokeMethod<void>('clearAnalyzedCalls');
+  }
+
+  @override
+  Future<bool> requestCallScreeningRole() async {
+    try {
+      return (await _channel.invokeMethod<bool>('requestCallScreeningRole')) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
   }
 
   @override

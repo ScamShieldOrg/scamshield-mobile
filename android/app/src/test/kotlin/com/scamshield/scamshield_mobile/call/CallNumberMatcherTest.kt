@@ -32,4 +32,17 @@ class CallNumberMatcherTest {
         assertEquals(CallScreenDecision.Allow("0912345678", "clean_number"), clean)
         assertEquals(CallScreenDecision.Allow("0999888777", "screening_disabled"), disabled)
     }
+
+    @Test
+    fun toggleBlacklistUsesCanonicalIdentityAndRemovesAllEquivalentEntriesOnUnblock() {
+        val (addedList, added) = CallNumberMatcher.toggleBlacklist(listOf("0999888777"), "+84 901-234-567")
+        assertTrue(added)
+        assertEquals(listOf("0999888777", "0901234567"), addedList)
+
+        // Toggling with +84 when domestic + international duplicates exist removes every equivalent entry
+        val legacyDuplicates = listOf("0901234567", "+84901234567", "0999888777")
+        val (removedList, stillAdded) = CallNumberMatcher.toggleBlacklist(legacyDuplicates, "+84 901 234 567")
+        assertEquals(false, stillAdded)
+        assertEquals(listOf("0999888777"), removedList)
+    }
 }
