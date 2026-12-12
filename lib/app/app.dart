@@ -58,11 +58,29 @@ class _ScamShieldAppState extends State<ScamShieldApp> {
   void initState() {
     super.initState();
     _authRepository = widget.authRepository ?? AuthRepository();
-    _userQuotaRepository = widget.userQuotaRepository ?? UserQuotaRepository();
-    _disputeRepository = widget.disputeRepository ?? DisputeRepository();
-    _myReportsRepository = widget.myReportsRepository ?? MyReportsRepository();
-    _themeMode = ValueNotifier(ThemeMode.light);
     _authState = AuthState(authRepository: _authRepository);
+    _userQuotaRepository =
+        widget.userQuotaRepository ??
+        UserQuotaRepository(
+          apiService: UserQuotaApiService(
+            resolveToken: _authState.resolveAccessToken,
+          ),
+        );
+    _disputeRepository =
+        widget.disputeRepository ??
+        DisputeRepository(
+          apiService: DisputeApiService(
+            resolveToken: _authState.resolveAccessToken,
+          ),
+        );
+    _myReportsRepository =
+        widget.myReportsRepository ??
+        MyReportsRepository(
+          apiService: MyReportsApiService(
+            resolveToken: _authState.resolveAccessToken,
+          ),
+        );
+    _themeMode = ValueNotifier(ThemeMode.light);
     if (widget.restoreSessionOnStart) {
       _authState.initialize();
     }

@@ -60,24 +60,7 @@ class ScamShieldNavigation extends StatelessWidget {
           return;
         }
 
-        if (token == null || token.isEmpty) {
-          final message = switch (tab) {
-            ScamShieldTab.report => 'Vui lòng đăng nhập để gửi báo cáo.',
-            ScamShieldTab.appeal => 'Vui lòng đăng nhập để gửi khiếu nại.',
-            ScamShieldTab.callAnalysis =>
-              'Vui lòng đăng nhập để sử dụng Phân tích cuộc gọi lừa đảo.',
-            _ => 'Vui lòng đăng nhập để tiếp tục.',
-          };
-          final proceed = await _showLoginPrompt(context, message);
-          if (proceed != true || !context.mounted) return;
-          final loggedIn = await navigator.push<bool>(
-            MaterialPageRoute(builder: (_) => const LoginScreen()),
-          );
-          if (loggedIn != true || !context.mounted) return;
-          token = context.read<AuthState?>()?.session?.accessToken;
-          if (token == null || token.isEmpty) return;
-        }
-        final reportToken = await verifyProtectedSession(context);
+        final reportToken = await authorizeScamShieldTab(context, tab);
         if (!context.mounted || reportToken == null) return;
         final route = MaterialPageRoute<void>(
           builder: (_) => switch (tab) {
@@ -148,6 +131,29 @@ class ScamShieldNavigation extends StatelessWidget {
       child: navigation,
     );
   }
+}
+
+Future<String?> authorizeScamShieldTab(
+  BuildContext context,
+  ScamShieldTab tab,
+) async {
+  final token = context.read<AuthState?>()?.session?.accessToken;
+  if (token == null || token.isEmpty) {
+    final message = switch (tab) {
+      ScamShieldTab.report => 'Vui lòng đăng nhập để gửi báo cáo.',
+      ScamShieldTab.appeal => 'Vui lòng đăng nhập để gửi khiếu nại.',
+      ScamShieldTab.callAnalysis =>
+        'Vui lòng đăng nhập để sử dụng Phân tích cuộc gọi lừa đảo.',
+      _ => 'Vui lòng đăng nhập để tiếp tục.',
+    };
+    final proceed = await _showLoginPrompt(context, message);
+    if (proceed != true || !context.mounted) return null;
+    final loggedIn = await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen()));
+    if (loggedIn != true || !context.mounted) return null;
+  }
+  return verifyProtectedSession(context);
 }
 
 Future<bool?> _showLoginPrompt(BuildContext context, String message) =>

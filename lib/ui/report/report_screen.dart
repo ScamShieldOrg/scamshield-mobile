@@ -15,12 +15,18 @@ class ReportScreen extends StatefulWidget {
   const ReportScreen({
     super.key,
     required this.accessToken,
+    this.initialTarget,
+    this.initialValue,
+    this.initialDescription,
     this.initialPhoneNumber,
     this.onSignOut,
     this.onLightModeChanged,
   });
 
   final String accessToken;
+  final ReportTargetType? initialTarget;
+  final String? initialValue;
+  final String? initialDescription;
   final String? initialPhoneNumber;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
