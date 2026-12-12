@@ -21,8 +21,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -31,6 +35,7 @@ class CallScreeningRepositoryTest {
     private lateinit var database: CallScreeningDatabase
     private lateinit var repository: CallScreeningRepository
     private val nowMs = AtomicLong(1_750_000_000_000L)
+    private var skipTearDownOnDeadlock = false
     private val isolatedLegacyPrefs = "test_repo_isolated_legacy_prefs"
     private val isolatedAnalyzedV3Prefs = "test_repo_isolated_analyzed_v3"
     private val isolatedAnalyzedV2Prefs = "test_repo_isolated_analyzed_v2"
@@ -56,8 +61,11 @@ class CallScreeningRepositoryTest {
 
     @After
     fun tearDown() {
-        AnalyzedCallStore.setRepositoryForTesting(null)
-        database.close()
+        if (!skipTearDownOnDeadlock) {
+            AnalyzedCallStore.setRepositoryForTesting(null)
+            database.close()
+        }
+        skipTearDownOnDeadlock = false
         clearPrefs()
     }
 
@@ -910,6 +918,84 @@ class CallScreeningRepositoryTest {
         } finally {
             AnalyzedCallStore.setRepositoryForTesting(repository)
             freshDb.close()
+        }
+    }
+
+    @Test
+    fun concurrentSetActiveAccountAndAnalyzedCallOperationsNeverDeadlock() {
+        val iterations = 150
+        val startGate = CountDownLatch(1)
+        val doneGate = CountDownLatch(2)
+        val failure = AtomicReference<Throwable?>(null)
+        val pool = Executors.newFixedThreadPool(2) { runnable ->
+            Thread(runnable, "repo-deadlock-test").apply { isDaemon = true }
+        }
+        try {
+            pool.submit {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS)
+                    for (i in 0 until iterations) {
+                        val nextAccount = if (i % 2 == 0) "user:1" else "user:2"
+                        repository.setActiveAccount(nextAccount)
+                    }
+                } catch (error: Throwable) {
+                    failure.compareAndSet(null, error)
+                } finally {
+                    doneGate.countDown()
+                }
+            }
+            pool.submit {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS)
+                    for (i in 0 until iterations) {
+                        val account = if (i % 2 == 0) "user:1" else "user:2"
+                        val id = "concurrent-rec-$i"
+                        val record = sampleRecord(
+                            id = id,
+                            timestampMs = nowMs.get() + i,
+                            status = AnalyzedCallRecord.STATUS_ANALYZING,
+                        )
+                        val admitted = AnalyzedCallStore.admitForAnalysis(
+                            context = context,
+                            accountKey = account,
+                            record = record,
+                            processedKey = "pk-$id",
+                            attemptId = "attempt-$i",
+                        )
+                        if (admitted) {
+                            AnalyzedCallStore.updateIfOwned(
+                                context = context,
+                                accountKey = account,
+                                attemptId = "attempt-$i",
+                                record = record.copy(uploadProgress = 0.52),
+                            )
+                            AnalyzedCallStore.completeIfOwned(
+                                context = context,
+                                accountKey = account,
+                                attemptId = "attempt-$i",
+                                record = record.copy(
+                                    status = AnalyzedCallRecord.STATUS_COMPLETED,
+                                    uploadProgress = 1.0,
+                                ),
+                            )
+                        }
+                        AnalyzedCallStore.readAll(context, account)
+                    }
+                } catch (error: Throwable) {
+                    failure.compareAndSet(null, error)
+                } finally {
+                    doneGate.countDown()
+                }
+            }
+            startGate.countDown()
+            val finished = doneGate.await(8, TimeUnit.SECONDS)
+            if (!finished) {
+                skipTearDownOnDeadlock = true
+            }
+            assertTrue("Deadlock detected between setActiveAccount and AnalyzedCallStore", finished)
+            assertNull("Unexpected failure: ${failure.get()}", failure.get())
+        } finally {
+            pool.shutdownNow()
         }
     }
 }

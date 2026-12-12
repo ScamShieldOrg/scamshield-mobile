@@ -298,15 +298,13 @@ class AnalysisTransportRetryTest {
     }
 
     @Test
-    fun retriesOnceOnBackendJson502AndClassifiesFinalFailureAsAnalysis() {
+    fun doesNotRetryBackendJson502AndClassifiesAsAnalysis() {
         val audioBytes = "fake-audio-backend-502".toByteArray(Charsets.UTF_8)
         val requestCount = AtomicInteger(0)
-        val connectionHeaders = CopyOnWriteArrayList<String>()
 
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/api/audio/recordings/analyze") { exchange ->
             exchange.requestBody.readBytes()
-            connectionHeaders.add(exchange.requestHeaders.getFirst("Connection").orEmpty())
             requestCount.incrementAndGet()
             val payload = """{"isSuccess":false,"message":"AI upstream failed at scamshieldapp-production.up.railway.app"}"""
                 .toByteArray(Charsets.UTF_8)
@@ -330,12 +328,11 @@ class AnalysisTransportRetryTest {
                         readTimeoutMs = 3_000,
                     )
                 }
-                fail("Expected ClassifiedAnalysisException on persistent backend JSON 502")
+                fail("Expected ClassifiedAnalysisException on backend JSON 502")
             } catch (error: ClassifiedAnalysisException) {
-                assertEquals(2, requestCount.get())
-                assertEquals("close", connectionHeaders[1].lowercase(Locale.ROOT))
+                assertEquals(1, requestCount.get())
                 assertEquals(AnalysisFailureKind.ANALYSIS, error.classified.kind)
-                assertTrue(error.classified.retryable)
+                assertFalse(error.classified.retryable)
                 val lower = error.classified.userMessage.lowercase(Locale.ROOT)
                 assertFalse(lower.contains("scamshieldapp"))
                 assertFalse(lower.contains("railway"))

@@ -94,68 +94,7 @@ void main() {
   });
 
   test(
-    'analyze retries once on ClientException and succeeds on second attempt with a fresh client',
-    () async {
-      var calls = 0;
-      var clientCreations = 0;
-      final result = await http.runWithClient(
-        () => ScamCheckService(
-          retryDelay: Duration.zero,
-        ).analyze('guest-token', 'MESSAGE', 'Chuyển tiền gấp'),
-        () {
-          clientCreations++;
-          return MockClient((request) async {
-            calls++;
-            if (calls == 1) {
-              throw http.ClientException(
-                'Failed host lookup: scamshieldapp-production.up.railway.app',
-              );
-            }
-            return http.Response(
-              jsonEncode({
-                'isSuccess': true,
-                'data': {'verdict': 'SCAM_RISK'},
-              }),
-              200,
-            );
-          });
-        },
-      );
-      expect(calls, 2);
-      expect(clientCreations, 2);
-      expect(result.verdict, 'SCAM_RISK');
-    },
-  );
-
-  test(
-    'analyze retries once on plain 502 gateway error and succeeds on second attempt',
-    () async {
-      var calls = 0;
-      final result = await http.runWithClient(
-        () => ScamCheckService(
-          retryDelay: Duration.zero,
-        ).analyze('guest-token', 'MESSAGE', 'Kiểm tra tin nhắn'),
-        () => MockClient((request) async {
-          calls++;
-          if (calls == 1) {
-            return http.Response('<html>502 Bad Gateway</html>', 502);
-          }
-          return http.Response(
-            jsonEncode({
-              'isSuccess': true,
-              'data': {'verdict': 'LOW_RISK'},
-            }),
-            200,
-          );
-        }),
-      );
-      expect(calls, 2);
-      expect(result.verdict, 'LOW_RISK');
-    },
-  );
-
-  test(
-    'analyze fails with network ScamCheckApiException after 2 ClientExceptions without leaking hostname',
+    'analyze does not auto-retry non-idempotent POST on ClientException and classifies network failure without leaking hostname',
     () async {
       var calls = 0;
       ScamCheckApiException? caught;
@@ -164,7 +103,7 @@ void main() {
           try {
             await ScamCheckService(
               retryDelay: Duration.zero,
-            ).analyze('guest-token', 'MESSAGE', 'Nội dung kiểm tra');
+            ).analyze('guest-token', 'MESSAGE', 'Chuyển tiền gấp');
           } on ScamCheckApiException catch (error) {
             caught = error;
           }
@@ -176,7 +115,7 @@ void main() {
           );
         }),
       );
-      expect(calls, 2);
+      expect(calls, 1);
       expect(caught, isNotNull);
       expect(caught!.failureKind, ScamCheckFailureKind.network);
       expect(caught!.message, contains('Lỗi đường truyền'));
@@ -217,7 +156,7 @@ void main() {
   );
 
   test(
-    'analyze distinguishes structured JSON 502 analysis failure from plain gateway 502 network failure',
+    'analyze never retries structured JSON 502 or plain gateway 502 and distinguishes analysis vs network failure',
     () async {
       var structuredCalls = 0;
       ScamCheckApiException? structuredError;
@@ -239,7 +178,7 @@ void main() {
           );
         }),
       );
-      expect(structuredCalls, 2);
+      expect(structuredCalls, 1);
       expect(structuredError, isNotNull);
       expect(structuredError!.statusCode, 502);
       expect(structuredError!.failureKind, ScamCheckFailureKind.analysis);
@@ -262,7 +201,7 @@ void main() {
           return http.Response('Bad Gateway', 502);
         }),
       );
-      expect(plainCalls, 2);
+      expect(plainCalls, 1);
       expect(plainError, isNotNull);
       expect(plainError!.statusCode, 502);
       expect(plainError!.failureKind, ScamCheckFailureKind.network);
