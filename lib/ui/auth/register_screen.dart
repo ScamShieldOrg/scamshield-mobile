@@ -6,6 +6,7 @@ import '../../app/auth_state.dart';
 import '../../data/models/api_exception.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../../data/services/google_account_service.dart';
+import '../shared/scamshield_logo.dart';
 import 'google_logo_icon.dart';
 import 'registration_validation.dart';
 
@@ -129,11 +130,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        Icons.shield_outlined,
-                        color: colors.onPrimary,
-                        size: 26,
-                      ),
+                      const ScamShieldLogo(size: 32),
                       const SizedBox(height: 12),
                       Text(
                         google == null

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
+import 'scamshield_logo.dart';
 
 class ScamShieldBrandBadge extends StatelessWidget {
   const ScamShieldBrandBadge({
@@ -14,10 +15,6 @@ class ScamShieldBrandBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tileColor = darkSurface
-        ? Colors.white.withValues(alpha: 0.12)
-        : AppTheme.navy;
-    final iconColor = darkSurface ? Colors.white : AppTheme.shieldBlue;
     final titleColor = darkSurface ? Colors.white : AppTheme.ink;
     final subtitleColor = darkSurface
         ? Colors.white.withValues(alpha: 0.68)
@@ -26,19 +23,7 @@ class ScamShieldBrandBadge extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: tileColor,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(
-            darkSurface ? Icons.verified_user_outlined : Icons.shield_outlined,
-            color: iconColor,
-            size: 22,
-          ),
-        ),
+        const ScamShieldLogo(size: 40),
         const SizedBox(width: 10),
         Flexible(
           child: Column(
