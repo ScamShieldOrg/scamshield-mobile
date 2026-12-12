@@ -233,6 +233,12 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
             await _promptExpiredSession(accessToken);
           }
         }
+      } on Exception {
+        if (_isCurrent(version)) {
+          setState(
+            () => _scanError = 'Không thể hoàn tất kiểm tra. Vui lòng thử lại.',
+          );
+        }
       } finally {
         if (_isCurrent(version)) {
           await _updateQuota(
