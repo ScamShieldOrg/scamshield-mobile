@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:scamshield_mobile/data/repositories/resource_repository.dart';
 import 'package:scamshield_mobile/data/repositories/scam_check_repository.dart';
+import 'package:scamshield_mobile/data/services/scam_check_service.dart';
 
 void main() {
   test('phone warning selects only the matching number across pages', () async {
@@ -90,5 +91,146 @@ void main() {
       '/api/scam-checks',
       '/api/users/me/scam-check-quota',
     ]);
+  });
+
+  test(
+    'analyze does not auto-retry non-idempotent POST on ClientException and classifies network failure without leaking hostname',
+    () async {
+      var calls = 0;
+      ScamCheckApiException? caught;
+      await http.runWithClient(
+        () async {
+          try {
+            await ScamCheckService(
+              retryDelay: Duration.zero,
+            ).analyze('guest-token', 'MESSAGE', 'Chuyển tiền gấp');
+          } on ScamCheckApiException catch (error) {
+            caught = error;
+          }
+        },
+        () => MockClient((request) async {
+          calls++;
+          throw http.ClientException(
+            'Failed host lookup: scamshieldapp-production.up.railway.app',
+          );
+        }),
+      );
+      expect(calls, 1);
+      expect(caught, isNotNull);
+      expect(caught!.failureKind, ScamCheckFailureKind.network);
+      expect(caught!.message, contains('Lỗi đường truyền'));
+      expect(caught!.message, isNot(contains('scamshieldapp')));
+      expect(caught!.message, isNot(contains('Failed host lookup')));
+    },
+  );
+
+  test(
+    'analyze does not retry HTTP 500 and throws analysis ScamCheckApiException',
+    () async {
+      var calls = 0;
+      ScamCheckApiException? caught;
+      await http.runWithClient(
+        () async {
+          try {
+            await ScamCheckService(
+              retryDelay: Duration.zero,
+            ).analyze('guest-token', 'MESSAGE', 'Nội dung kiểm tra');
+          } on ScamCheckApiException catch (error) {
+            caught = error;
+          }
+        },
+        () => MockClient((request) async {
+          calls++;
+          return http.Response(
+            jsonEncode({'isSuccess': false, 'message': 'Internal error'}),
+            500,
+          );
+        }),
+      );
+      expect(calls, 1);
+      expect(caught, isNotNull);
+      expect(caught!.statusCode, 500);
+      expect(caught!.failureKind, ScamCheckFailureKind.analysis);
+      expect(caught!.message, contains('Lỗi phân tích'));
+    },
+  );
+
+  test(
+    'analyze never retries structured JSON 502 or plain gateway 502 and distinguishes analysis vs network failure',
+    () async {
+      var structuredCalls = 0;
+      ScamCheckApiException? structuredError;
+      await http.runWithClient(
+        () async {
+          try {
+            await ScamCheckService(
+              retryDelay: Duration.zero,
+            ).analyze('guest-token', 'MESSAGE', 'Nội dung kiểm tra');
+          } on ScamCheckApiException catch (error) {
+            structuredError = error;
+          }
+        },
+        () => MockClient((request) async {
+          structuredCalls++;
+          return http.Response(
+            jsonEncode({'isSuccess': false, 'message': 'AI upstream failed'}),
+            502,
+          );
+        }),
+      );
+      expect(structuredCalls, 1);
+      expect(structuredError, isNotNull);
+      expect(structuredError!.statusCode, 502);
+      expect(structuredError!.failureKind, ScamCheckFailureKind.analysis);
+      expect(structuredError!.message, contains('Lỗi phân tích'));
+
+      var plainCalls = 0;
+      ScamCheckApiException? plainError;
+      await http.runWithClient(
+        () async {
+          try {
+            await ScamCheckService(
+              retryDelay: Duration.zero,
+            ).analyze('guest-token', 'MESSAGE', 'Nội dung kiểm tra');
+          } on ScamCheckApiException catch (error) {
+            plainError = error;
+          }
+        },
+        () => MockClient((request) async {
+          plainCalls++;
+          return http.Response('Bad Gateway', 502);
+        }),
+      );
+      expect(plainCalls, 1);
+      expect(plainError, isNotNull);
+      expect(plainError!.statusCode, 502);
+      expect(plainError!.failureKind, ScamCheckFailureKind.network);
+      expect(plainError!.message, contains('Lỗi đường truyền'));
+    },
+  );
+
+  test('analyze does not retry HTTP 401 or 429', () async {
+    for (final status in [401, 429]) {
+      var calls = 0;
+      ScamCheckApiException? caught;
+      await http.runWithClient(
+        () async {
+          try {
+            await ScamCheckService(
+              retryDelay: Duration.zero,
+            ).analyze('guest-token', 'MESSAGE', 'Nội dung kiểm tra');
+          } on ScamCheckApiException catch (error) {
+            caught = error;
+          }
+        },
+        () => MockClient((request) async {
+          calls++;
+          return http.Response(jsonEncode({'isSuccess': false}), status);
+        }),
+      );
+      expect(calls, 1, reason: 'HTTP $status must not retry');
+      expect(caught, isNotNull);
+      expect(caught!.statusCode, status);
+    }
   });
 }

@@ -3,36 +3,82 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/app.dart';
+import 'package:scamshield_mobile/app/auth_state.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
+import 'package:scamshield_mobile/data/models/auth_session.dart';
+import 'package:scamshield_mobile/data/models/auth_user.dart';
+import 'package:scamshield_mobile/data/models/user_scam_check_quota.dart';
+import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
+import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
 import 'package:scamshield_mobile/ui/shared/scamshield_navigation.dart';
 
+class _DelayedAuthRepository extends AuthRepository {
+  _DelayedAuthRepository(this.restoreCompleter);
+
+  final Completer<AuthSession?> restoreCompleter;
+
+  @override
+  Future<AuthSession?> restoreSession() => restoreCompleter.future;
+
+  @override
+  Future<void> logout(AuthSession? currentSession) async {}
+}
+
+class _StubUserQuotaRepository extends UserQuotaRepository {
+  @override
+  Future<UserScamCheckQuota> fetchMyQuota({required String accessToken}) async {
+    return const UserScamCheckQuota(limit: 50, used: 0, remaining: 50);
+  }
+}
+
 class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   _FakeCallAnalysisGateway({
     required List<AnalyzedCallItem> initialCalls,
     List<String> blacklist = const [],
+    List<BlockedCallLogEntry> blockedCallLogs = const [],
     this.pendingOpenCallId,
+    this.pendingOpenBlockedHistory,
     this.callScreeningRoleHeld = true,
     this.grantScreeningRoleOnRequest = true,
+    this.lastScanStatus = 'OK',
   }) : _calls = List<AnalyzedCallItem>.from(initialCalls),
-       _blacklist = List<String>.from(blacklist);
+       _blacklist = List<String>.from(blacklist),
+       _blockedCallLogs = List<BlockedCallLogEntry>.from(blockedCallLogs);
 
   final _eventController = StreamController<String>.broadcast();
   final List<AnalyzedCallItem> _calls;
   final List<String> _blacklist;
+  final List<BlockedCallLogEntry> _blockedCallLogs;
   String? pendingOpenCallId;
+  PendingBlockedHistoryRequest? pendingOpenBlockedHistory;
+  bool callScreeningRoleAvailable = true;
   bool callScreeningRoleHeld;
+  bool callScreeningEnabled = true;
+  bool contactsPermissionGranted = false;
   bool grantScreeningRoleOnRequest;
+  String lastScanStatus;
+  int historyTtlDays = kDefaultAnalyzedCallTtlDays;
   int roleRequestCount = 0;
+  int openSettingsCount = 0;
+  int contactsRequestCount = 0;
+  int clearBlockedHistoryCount = 0;
+  final List<(String, bool)> setBlockedCalls = [];
+  final List<String> deletedBlockedHistoryNumbers = [];
+  final List<String?> setActiveAccountCalls = [];
+  final List<({bool autoSyncEnabled, String apiBaseUrl, int? historyTtlDays})>
+  saveConfigCalls = [];
   AudioPlaybackState _playback = const AudioPlaybackState();
-  String? lastRetriedId;
   String? lastDeletedId;
   String? lastAuthToken;
   String? lastSyncedApiBaseUrl;
+
+  List<String> get currentBlacklist => List<String>.unmodifiable(_blacklist);
 
   void emitEvent(String event) {
     _eventController.add(event);
@@ -64,20 +110,33 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
+  Future<PendingBlockedHistoryRequest?>
+  consumePendingOpenBlockedHistory() async {
+    final next = pendingOpenBlockedHistory;
+    pendingOpenBlockedHistory = null;
+    return next;
+  }
+
+  @override
   Future<CallAnalysisSnapshot> getStatus() async {
     return CallAnalysisSnapshot(
       autoSyncEnabled: true,
       apiBaseUrl: 'http://127.0.0.1:8090',
       recordingTreeUri: '',
-      lastScanStatus: 'OK',
+      lastScanStatus: lastScanStatus,
       phoneStateGranted: true,
       callLogGranted: true,
       audioGranted: true,
       notificationGranted: true,
+      callScreeningRoleAvailable: callScreeningRoleAvailable,
       callScreeningRoleHeld: callScreeningRoleHeld,
+      callScreeningEnabled: callScreeningEnabled,
+      contactsPermissionGranted: contactsPermissionGranted,
+      historyTtlDays: historyTtlDays,
       analyzedCalls: List<AnalyzedCallItem>.unmodifiable(_calls),
       playbackState: _playback,
       blacklistedNumbers: List<String>.unmodifiable(_blacklist),
+      blockedCallLogs: List<BlockedCallLogEntry>.unmodifiable(_blockedCallLogs),
     );
   }
 
@@ -85,7 +144,22 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   Future<void> saveConfig({
     required bool autoSyncEnabled,
     required String apiBaseUrl,
-  }) async {}
+    int? historyTtlDays,
+  }) async {
+    saveConfigCalls.add((
+      autoSyncEnabled: autoSyncEnabled,
+      apiBaseUrl: apiBaseUrl,
+      historyTtlDays: historyTtlDays,
+    ));
+    if (historyTtlDays != null) {
+      this.historyTtlDays = clampAnalyzedCallTtlDays(historyTtlDays);
+    }
+  }
+
+  @override
+  Future<void> setActiveAccount(String? accountKey) async {
+    setActiveAccountCalls.add(accountKey);
+  }
 
   @override
   Future<void> setAuthToken(String? token, {String? apiBaseUrl}) async {
@@ -100,21 +174,10 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   }) async {}
 
   @override
-  Future<void> requestPermissions() async {}
-
-  @override
-  Future<void> pickRecordingFolder() async {}
-
-  @override
-  Future<void> clearRecordingFolder() async {}
-
-  @override
   Future<void> scanLatestNow() async {}
 
   @override
-  Future<void> retryAnalysis(String id) async {
-    lastRetriedId = id;
-  }
+  Future<void> retryAnalysis(String id) async {}
 
   @override
   Future<bool> deleteAnalyzedCall(String id) async {
@@ -137,20 +200,58 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     return callScreeningRoleHeld;
   }
 
+  bool failNextBlockUpdate = false;
+
   @override
-  Future<bool> toggleBlacklistNumber(String number) async {
-    final canonical = normalizeCanonicalCallNumber(number);
-    final exists = _blacklist.any(
-      (n) => normalizeCanonicalCallNumber(n) == canonical,
-    );
-    if (exists) {
-      _blacklist.removeWhere(
-        (n) => normalizeCanonicalCallNumber(n) == canonical,
-      );
-      return false;
+  Future<bool?> setNumberBlocked(String number, {required bool blocked}) async {
+    setBlockedCalls.add((number, blocked));
+    if (failNextBlockUpdate) {
+      failNextBlockUpdate = false;
+      return null;
     }
-    _blacklist.add(canonical);
+    final canonical = normalizeCanonicalCallNumber(number);
+    if (canonical.isEmpty) return null;
+    _blacklist.removeWhere((n) => normalizeCanonicalCallNumber(n) == canonical);
+    if (blocked) {
+      _blacklist.add(canonical);
+      callScreeningEnabled = true;
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<bool> deleteBlockedCallHistory(String number) async {
+    final canonical = normalizeCanonicalCallNumber(number);
+    deletedBlockedHistoryNumbers.add(number);
+    _blockedCallLogs.removeWhere((entry) {
+      final entryCanonical = normalizeCanonicalCallNumber(
+        entry.normalizedNumber.isNotEmpty
+            ? entry.normalizedNumber
+            : entry.rawNumber,
+      );
+      return entryCanonical == canonical;
+    });
     return true;
+  }
+
+  @override
+  Future<bool> clearBlockedCallHistory() async {
+    clearBlockedHistoryCount += 1;
+    _blockedCallLogs.clear();
+    return true;
+  }
+
+  @override
+  Future<bool> openCallScreeningSettings() async {
+    openSettingsCount += 1;
+    return true;
+  }
+
+  @override
+  Future<bool> requestContactsPermissionIfNeeded() async {
+    contactsRequestCount += 1;
+    return contactsPermissionGranted;
   }
 
   @override
@@ -247,6 +348,8 @@ AnalyzedCallItem _sampleItem({
   String transcript = '',
   List<String> evidence = const [],
   String errorMessage = '',
+  CallAnalysisErrorType errorType = CallAnalysisErrorType.none,
+  int retryAttempt = 0,
 }) {
   final answered = DateTime(2026, 12, 11, 14, 3, 12);
   final ended = answered.add(const Duration(seconds: 18));
@@ -273,6 +376,8 @@ AnalyzedCallItem _sampleItem({
     sttLatencyMs: 3200,
     aiLatencyMs: 42,
     errorMessage: errorMessage,
+    errorType: errorType,
+    retryAttempt: retryAttempt,
     updatedAtMs: ended.millisecondsSinceEpoch,
   );
 }
@@ -328,7 +433,6 @@ void main() {
       expect(find.text('Đang phân tích 23%'), findsOneWidget);
       expect(find.text('Đã phân tích · An toàn'), findsOneWidget);
 
-      // Live EventChannel push flips badge from Đang phân tích -> Nguy cơ lừa đảo
       final completedScam = _sampleItem(
         id: '1',
         number: '0947979716',
@@ -342,13 +446,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Nguy cơ lừa đảo'), findsOneWidget);
 
-      // Filter by Lừa đảo keeps only scam call
       await tester.tap(find.byKey(const Key('filter_tab_scam')));
       await tester.pumpAndSettle();
       expect(find.text('0947 979 716'), findsOneWidget);
       expect(find.text('0912 345 678'), findsNothing);
 
-      // Switch back to Tất cả and swipe to delete
       await tester.tap(find.byKey(const Key('filter_tab_all')));
       await tester.pumpAndSettle();
       await tester.drag(
@@ -388,11 +490,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Call history card visible with duration
       expect(find.text('Lịch sử cuộc gọi'), findsOneWidget);
       expect(find.text('18 giây'), findsOneWidget);
 
-      // Audio recording card is a separate card strictly ABOVE AI analysis card
       final audioCard = find.byKey(const Key('call_audio_section_card'));
       final aiCard = find.byKey(const Key('call_ai_analysis_card'));
       expect(audioCard, findsOneWidget);
@@ -405,7 +505,10 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: aiCard, matching: find.text('Kết quả phân tích AI')),
+        find.descendant(
+          of: aiCard,
+          matching: find.text('Kết quả phân tích AI'),
+        ),
         findsOneWidget,
       );
       expect(
@@ -427,13 +530,13 @@ void main() {
       expect(audioRect.top, lessThan(aiRect.top));
       expect(audioRect.bottom, lessThanOrEqualTo(aiRect.top));
 
-      // Transcript is collapsed by default
       expect(
         find.byKey(const Key('transcript_dialogue_container')),
         findsNothing,
       );
+      expect(find.text('Sao chép lời thoại'), findsNothing);
+      expect(find.byKey(const Key('action_copy_transcript')), findsNothing);
 
-      // Play audio & cycle playback speed 1x -> 1.5x -> 2x
       await tester.tap(find.byKey(const Key('audio_play_pause_button')));
       await tester.pump();
       expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
@@ -443,20 +546,46 @@ void main() {
       await tester.pump();
       expect(find.text('1.5x'), findsOneWidget);
 
-      // Tap dropdown button at end of audio bar -> A/B transcript appears inside audio card
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      String? copiedText;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map<Object?, Object?>?;
+          copiedText = args?['text'] as String?;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
       await tester.tap(find.byKey(const Key('transcript_dropdown_button')));
       await tester.pumpAndSettle();
+      final transcriptBox = find.byKey(
+        const Key('transcript_dialogue_container'),
+      );
       expect(
-        find.descendant(
-          of: audioCard,
-          matching: find.byKey(const Key('transcript_dialogue_container')),
-        ),
+        find.descendant(of: audioCard, matching: transcriptBox),
         findsOneWidget,
       );
       expect(find.text('A'), findsOneWidget);
       expect(find.text('B'), findsOneWidget);
 
-      // Toggle blacklist action
+      final copyButton = find.descendant(
+        of: transcriptBox,
+        matching: find.byKey(const Key('action_copy_transcript')),
+      );
+      expect(copyButton, findsOneWidget);
+      await tester.tap(copyButton);
+      await tester.pumpAndSettle();
+      expect(copiedText, scam.transcript.trim());
+      expect(
+        find.text('Đã sao chép lời thoại vào bộ nhớ tạm.'),
+        findsOneWidget,
+      );
+
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsNothing);
       await tester.scrollUntilVisible(
         find.byKey(const Key('action_toggle_blacklist')),
         200,
@@ -468,10 +597,29 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
       await tester.pumpAndSettle();
+      expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsOneWidget);
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsOneWidget);
+      expect(gateway.setBlockedCalls, [('0947979716', true)]);
+
+      gateway.failNextBlockUpdate = true;
+      await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
       expect(
-        find.text('Đang chặn số này (bấm để bỏ chặn)'),
+        find.text('Không thể bỏ chặn số này. Vui lòng thử lại.'),
         findsOneWidget,
       );
+      expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsOneWidget);
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+      expect(find.text('Chặn số này'), findsOneWidget);
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsNothing);
+      expect(gateway.setBlockedCalls, [
+        ('0947979716', true),
+        ('0947979716', false),
+        ('0947979716', false),
+      ]);
     },
   );
 
@@ -535,10 +683,7 @@ void main() {
       await tester.tap(find.text('0988 111 222'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      expect(
-        find.text('Đang tải bản ghi âm lên máy chủ...'),
-        findsOneWidget,
-      );
+      expect(find.text('Đang tải bản ghi âm lên máy chủ...'), findsOneWidget);
       expect(find.text('23%'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
 
@@ -603,13 +748,14 @@ void main() {
 
       var listenCalls = 0;
       var cancelCalls = 0;
-      messenger.setMockMethodCallHandler(const MethodChannel(eventChannelName), (
-        call,
-      ) async {
-        if (call.method == 'listen') listenCalls++;
-        if (call.method == 'cancel') cancelCalls++;
-        return null;
-      });
+      messenger.setMockMethodCallHandler(
+        const MethodChannel(eventChannelName),
+        (call) async {
+          if (call.method == 'listen') listenCalls++;
+          if (call.method == 'cancel') cancelCalls++;
+          return null;
+        },
+      );
       messenger.setMockMethodCallHandler(
         const MethodChannel(methodChannelName),
         (call) async {
@@ -640,7 +786,6 @@ void main() {
       expect(listenCalls, 1);
       expect(cancelCalls, 0);
 
-      // Popping detail screen cancels only its subscription, keeping platform stream active
       await detailSub.cancel();
       await Future<void>.delayed(Duration.zero);
       expect(cancelCalls, 0);
@@ -648,11 +793,7 @@ void main() {
       final envelope = const StandardMethodCodec().encodeSuccessEnvelope(
         'records_changed',
       );
-      await messenger.handlePlatformMessage(
-        eventChannelName,
-        envelope,
-        (_) {},
-      );
+      await messenger.handlePlatformMessage(eventChannelName, envelope, (_) {});
       await Future<void>.delayed(Duration.zero);
       expect(listEvents, ['records_changed']);
       expect(detailEvents, isEmpty);
@@ -661,7 +802,6 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(cancelCalls, 1);
 
-      // MissingPluginException returns null cleanly
       messenger.setMockMethodCallHandler(
         const MethodChannel(methodChannelName),
         null,
@@ -691,7 +831,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('0947 979 716'), findsOneWidget);
 
-      // Open detail and pop back to list
       await tester.tap(find.text('0947 979 716'));
       await tester.pumpAndSettle();
       expect(find.text('Chi tiết cuộc gọi'), findsOneWidget);
@@ -700,7 +839,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Phân tích cuộc gọi lừa đảo'), findsOneWidget);
 
-      // EventChannel push still updates list after popping detail
       final second = _sampleItem(
         id: 'c2',
         number: '0901222333',
@@ -711,7 +849,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('0901 222 333'), findsOneWidget);
 
-      // AppLifecycleState.resumed triggers automatic refresh without manual reload or event push
       final third = _sampleItem(
         id: 'c3',
         number: '0909888777',
@@ -758,7 +895,6 @@ void main() {
       expect(find.text('Chi tiết cuộc gọi'), findsOneWidget);
       expect(find.text('0933 444 555'), findsOneWidget);
 
-      // Duplicate event for already-open record does not push a second route
       gateway.emitEvent('open_call_detail:deep-1');
       await tester.pumpAndSettle();
 
@@ -798,11 +934,23 @@ void main() {
   );
 
   test(
-    'normalizeCanonicalCallNumber matches +84 and domestic 0-prefixed formats',
+    'normalizeCanonicalCallNumber matches +84, VoLTE URIs, 0084, +840, and Unknown',
     () {
       expect(normalizeCanonicalCallNumber('+84 901 234 567'), '0901234567');
       expect(normalizeCanonicalCallNumber('84901234567'), '0901234567');
       expect(normalizeCanonicalCallNumber('0901-234-567'), '0901234567');
+      expect(
+        normalizeCanonicalCallNumber('tel:+84947979716;phone-context=+84'),
+        '0947979716',
+      );
+      expect(
+        normalizeCanonicalCallNumber('sip:+84947979716?cpc=ordinary'),
+        '0947979716',
+      );
+      expect(normalizeCanonicalCallNumber('0084947979716'), '0947979716');
+      expect(normalizeCanonicalCallNumber('00840947979716'), '0947979716');
+      expect(normalizeCanonicalCallNumber('+840947979716'), '0947979716');
+      expect(normalizeCanonicalCallNumber('Unknown'), '');
 
       final snapshot = CallAnalysisSnapshot(
         autoSyncEnabled: true,
@@ -820,13 +968,91 @@ void main() {
       );
       expect(snapshot.isNumberBlacklisted('+84901234567'), isTrue);
       expect(snapshot.isNumberBlacklisted('84 901 234 567'), isTrue);
+      expect(
+        snapshot.isNumberBlacklisted('tel:+84901234567;phone-context=+84'),
+        isTrue,
+      );
       expect(snapshot.isNumberBlacklisted('0901234567'), isTrue);
       expect(snapshot.isNumberBlacklisted('0909999999'), isFalse);
+      expect(snapshot.isNumberBlacklisted('Unknown'), isFalse);
     },
   );
 
+  test('resolveCallBlockState covers all 6 domain states', () {
+    expect(
+      resolveCallBlockState(
+        callNumber: 'Unknown',
+        isBlacklisted: false,
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: true,
+        callScreeningEnabled: true,
+      ),
+      CallBlockState.unavailableNumber,
+    );
+    expect(
+      resolveCallBlockState(
+        callNumber: '0901234567',
+        isBlacklisted: false,
+        callScreeningRoleAvailable: false,
+        callScreeningRoleHeld: false,
+        callScreeningEnabled: true,
+      ),
+      CallBlockState.unsupportedDevice,
+    );
+    expect(
+      resolveCallBlockState(
+        callNumber: '0901234567',
+        isBlacklisted: true,
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: true,
+        callScreeningEnabled: true,
+      ),
+      CallBlockState.blockedActive,
+    );
+    expect(
+      resolveCallBlockState(
+        callNumber: '0901234567',
+        isBlacklisted: true,
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: false,
+        callScreeningEnabled: true,
+      ),
+      CallBlockState.blockedPendingActivation,
+    );
+    expect(
+      resolveCallBlockState(
+        callNumber: '0901234567',
+        isBlacklisted: true,
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: true,
+        callScreeningEnabled: false,
+      ),
+      CallBlockState.blockedPendingActivation,
+    );
+    expect(
+      resolveCallBlockState(
+        callNumber: '0901234567',
+        isBlacklisted: false,
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: true,
+        callScreeningEnabled: true,
+      ),
+      CallBlockState.notBlockedReady,
+    );
+    expect(
+      resolveCallBlockState(
+        callNumber: '0901234567',
+        isBlacklisted: false,
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: false,
+        callScreeningEnabled: true,
+      ),
+      CallBlockState.notBlockedNeedsRole,
+    );
+  });
+
   testWidgets(
-    'CallAnalysisDetailScreen checks ROLE_CALL_SCREENING before activating blocking',
+    'CallAnalysisDetailScreen checks ROLE_CALL_SCREENING and offers settings action when denied',
     (tester) async {
       final scam = _sampleItem(
         id: 'role-test-1',
@@ -863,24 +1089,1174 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Clearly shows blocking is inactive when role is missing
       expect(
         find.text('Chặn cuộc gọi chưa kích hoạt, chạm để cấp quyền và chặn'),
         findsOneWidget,
       );
 
-      // Tapping requests the role; when denied, does not activate blocking
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
       await tester.pumpAndSettle();
       expect(gateway.roleRequestCount, 1);
+      expect(gateway.setBlockedCalls, isEmpty);
       expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsNothing);
+      expect(find.text('Mở cài đặt'), findsOneWidget);
 
-      // When user grants role on next tap, blocking activates cleanly
+      await tester.tap(find.text('Mở cài đặt'));
+      await tester.pumpAndSettle();
+      expect(gateway.openSettingsCount, 1);
+
       gateway.grantScreeningRoleOnRequest = true;
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
       await tester.pumpAndSettle();
       expect(gateway.roleRequestCount, 2);
+      expect(gateway.setBlockedCalls, [('+84901234567', true)]);
       expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsOneWidget);
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisDetailScreen disables blocking for Unknown numbers without requesting role',
+    (tester) async {
+      final unknownCall = _sampleItem(
+        id: 'unknown-1',
+        number: 'Unknown',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.unknown,
+      );
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: [unknownCall],
+        callScreeningRoleHeld: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisDetailScreen(
+            initialRecord: unknownCall,
+            gateway: gateway,
+            initialCallScreeningRoleHeld: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('action_toggle_blacklist')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Không thể chặn số này'), findsOneWidget);
+      final tile = tester.widget<ListTile>(
+        find.byKey(const Key('action_toggle_blacklist')),
+      );
+      expect(tile.onTap, isNull);
+      await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 0);
+      expect(gateway.setBlockedCalls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisDetailScreen lets pending blacklist be removed without requesting role or activated via tile tap',
+    (tester) async {
+      final pendingCall = _sampleItem(
+        id: 'pending-remove-1',
+        number: '0901234567',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.scamRisk,
+      );
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: [pendingCall],
+        blacklist: const ['0901234567'],
+        callScreeningRoleHeld: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisDetailScreen(
+            initialRecord: pendingCall,
+            gateway: gateway,
+            initialBlacklisted: true,
+            initialCallScreeningRoleHeld: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('action_remove_pending_blacklist')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsNothing);
+
+      await tester.tap(
+        find.byKey(const Key('action_remove_pending_blacklist')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 0);
+      expect(gateway.setBlockedCalls, [('0901234567', false)]);
+      expect(find.text('Chặn số này'), findsOneWidget);
+
+      final activateGateway = _FakeCallAnalysisGateway(
+        initialCalls: [pendingCall],
+        blacklist: const ['0901234567'],
+        callScreeningRoleHeld: false,
+        grantScreeningRoleOnRequest: true,
+      );
+      addTearDown(activateGateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisDetailScreen(
+            key: const ValueKey('pending-activate'),
+            initialRecord: pendingCall,
+            gateway: activateGateway,
+            initialBlacklisted: true,
+            initialCallScreeningRoleHeld: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('action_toggle_blacklist')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+      expect(activateGateway.roleRequestCount, 1);
+      expect(activateGateway.setBlockedCalls, [('0901234567', true)]);
+      expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsOneWidget);
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsOneWidget);
+    },
+  );
+
+  test(
+    'AnalyzedCallItem.fromMap parses errorType/retryAttempt and sanitizes legacy raw errors while preserving clean Vietnamese messages',
+    () {
+      final retrying = AnalyzedCallItem.fromMap({
+        'id': 'retry-map-1',
+        'callNumber': '0947979716',
+        'status': 'ANALYZING',
+        'uploadProgress': 0.23,
+        'retryAttempt': 1,
+        'errorType': '',
+      });
+      expect(retrying.isRetrying, isTrue);
+      expect(retrying.resolvedErrorType, CallAnalysisErrorType.none);
+      expect(retrying.displayErrorMessage, isEmpty);
+
+      final legacyNetwork = AnalyzedCallItem.fromMap({
+        'id': 'legacy-net-1',
+        'callNumber': '0947979716',
+        'status': 'FAILED',
+        'errorType': '',
+        'errorMessage':
+            'Unable to resolve host "scamshieldapp-production.up.railway.app": No address associated with hostname',
+      });
+      expect(legacyNetwork.resolvedErrorType, CallAnalysisErrorType.network);
+      expect(legacyNetwork.displayErrorMessage, contains('Lỗi đường truyền'));
+      expect(
+        legacyNetwork.displayErrorMessage.toLowerCase(),
+        isNot(contains('scamshieldapp')),
+      );
+      expect(
+        legacyNetwork.displayErrorMessage.toLowerCase(),
+        isNot(contains('railway')),
+      );
+      expect(
+        legacyNetwork.displayErrorMessage.toLowerCase(),
+        isNot(contains('hostname')),
+      );
+
+      final cleanAnalysis = AnalyzedCallItem.fromMap({
+        'id': 'analysis-clean-1',
+        'callNumber': '0947979716',
+        'status': 'FAILED',
+        'errorType': 'ANALYSIS',
+        'errorMessage': 'Bản ghi âm không có lời thoại rõ ràng.',
+      });
+      expect(cleanAnalysis.resolvedErrorType, CallAnalysisErrorType.analysis);
+      expect(
+        cleanAnalysis.displayErrorMessage,
+        'Bản ghi âm không có lời thoại rõ ràng.',
+      );
+
+      final rawServer = classifyCallAnalysisError(
+        'HTTP 500 Internal Server Error at https://scamshieldapp-production.up.railway.app',
+        declaredType: CallAnalysisErrorType.analysis,
+      );
+      expect(rawServer.type, CallAnalysisErrorType.analysis);
+      expect(rawServer.message.toLowerCase(), isNot(contains('railway')));
+      expect(rawServer.message.toLowerCase(), isNot(contains('http 500')));
+
+      final bareHost = classifyCallAnalysisError(
+        'scamshieldapp-production.up.railway.app',
+      );
+      expect(bareHost.type, CallAnalysisErrorType.network);
+      expect(bareHost.message, contains('Lỗi đường truyền'));
+      expect(bareHost.message.toLowerCase(), isNot(contains('scamshieldapp')));
+      expect(bareHost.message.toLowerCase(), isNot(contains('railway')));
+
+      expect(
+        formatAnalysisStageMessage(23, isRetrying: true),
+        'Kết nối bị gián đoạn, đang tự động thử lại...',
+      );
+      expect(
+        formatAnalysisStageMessage(52, isRetrying: true),
+        'Đang thử lại chuyển giọng nói thành lời thoại...',
+      );
+      expect(
+        formatAnalysisStageMessage(87, isRetrying: true),
+        'Đang thử lại phân tích dấu hiệu lừa đảo bằng AI...',
+      );
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisScreen and CallAnalysisDetailScreen show retrying state on automatic retry',
+    (tester) async {
+      final retrying = _sampleItem(
+        id: 'retry-ui-1',
+        number: '0947979716',
+        status: CallAnalysisStatus.analyzing,
+        verdict: CallVerdict.none,
+        uploadProgress: 0.23,
+        retryAttempt: 1,
+      );
+      final gateway = _FakeCallAnalysisGateway(initialCalls: [retrying]);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Đang thử lại 23%'), findsOneWidget);
+
+      await tester.tap(find.text('0947 979 716'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('Đang thử lại kết nối'), findsOneWidget);
+      expect(
+        find.text('Kết nối bị gián đoạn, đang tự động thử lại...'),
+        findsOneWidget,
+      );
+
+      gateway.updateCalls([
+        _sampleItem(
+          id: 'retry-ui-1',
+          number: '0947979716',
+          status: CallAnalysisStatus.analyzing,
+          verdict: CallVerdict.none,
+          uploadProgress: 0.52,
+          retryAttempt: 1,
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.text('Đang thử lại chuyển giọng nói thành lời thoại...'),
+        findsOneWidget,
+      );
+
+      gateway.updateCalls([
+        _sampleItem(
+          id: 'retry-ui-1',
+          number: '0947979716',
+          status: CallAnalysisStatus.analyzing,
+          verdict: CallVerdict.none,
+          uploadProgress: 0.87,
+          retryAttempt: 1,
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        find.text('Đang thử lại phân tích dấu hiệu lừa đảo bằng AI...'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisScreen and detail distinguish network vs analysis failures and hide legacy raw hostnames',
+    (tester) async {
+      final networkFail = _sampleItem(
+        id: 'fail-net',
+        number: '0911000111',
+        status: CallAnalysisStatus.failed,
+        verdict: CallVerdict.none,
+        errorType: CallAnalysisErrorType.network,
+        errorMessage:
+            'Lỗi đường truyền tới máy chủ phân tích sau khi đã tự động thử lại. Vui lòng kiểm tra kết nối mạng và thử lại.',
+      );
+      final analysisFail = _sampleItem(
+        id: 'fail-ai',
+        number: '0922000222',
+        status: CallAnalysisStatus.failed,
+        verdict: CallVerdict.none,
+        errorType: CallAnalysisErrorType.analysis,
+        errorMessage: 'Không thể trích xuất nội dung từ bản ghi âm này.',
+      );
+      final legacyFail = _sampleItem(
+        id: 'fail-legacy',
+        number: '0933000333',
+        status: CallAnalysisStatus.failed,
+        verdict: CallVerdict.none,
+        errorType: CallAnalysisErrorType.none,
+        errorMessage:
+            'Unable to resolve host "scamshieldapp-production.up.railway.app": No address associated with hostname',
+      );
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: [networkFail, analysisFail, legacyFail],
+        lastScanStatus:
+            'Unable to resolve host "scamshieldapp-production.up.railway.app": No address associated with hostname',
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lỗi đường truyền'), findsNWidgets(2));
+      expect(find.text('Lỗi phân tích'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Lỗi đường truyền'), findsWidgets);
+      expect(find.textContaining('scamshieldapp'), findsNothing);
+      expect(find.textContaining('railway'), findsNothing);
+      expect(find.textContaining('hostname'), findsNothing);
+      Navigator.of(
+        tester.element(find.text('Cài đặt phân tích cuộc gọi')),
+      ).pop();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('0911 000 111'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lỗi đường truyền'), findsOneWidget);
+      expect(find.text('Lỗi kết nối đường truyền'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('0922 000 222'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lỗi phân tích'), findsOneWidget);
+      expect(find.text('Không thể phân tích bản ghi âm này'), findsOneWidget);
+      expect(
+        find.text('Không thể trích xuất nội dung từ bản ghi âm này.'),
+        findsOneWidget,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('0933 000 333'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lỗi đường truyền'), findsOneWidget);
+      expect(find.text('Lỗi kết nối đường truyền'), findsOneWidget);
+      expect(find.textContaining('scamshieldapp'), findsNothing);
+      expect(find.textContaining('railway'), findsNothing);
+      expect(find.textContaining('hostname'), findsNothing);
+    },
+  );
+
+  test(
+    'resolveCallAccountKey and clampAnalyzedCallTtlDays enforce stable bounds',
+    () {
+      expect(
+        resolveCallAccountKey(
+          const AuthUser(id: 42, username: 'Alice', role: 'REGISTERED_USER'),
+        ),
+        'user:42',
+      );
+      expect(
+        resolveCallAccountKey(
+          const AuthUser(
+            username: '  Bob@Example.com  ',
+            role: 'REGISTERED_USER',
+          ),
+        ),
+        'sub:bob@example.com',
+      );
+      expect(
+        resolveCallAccountKey(
+          const AuthUser(username: '   ', role: 'REGISTERED_USER'),
+        ),
+        isNull,
+      );
+      expect(resolveCallAccountKey(null), isNull);
+
+      expect(clampAnalyzedCallTtlDays(-3), kMinAnalyzedCallTtlDays);
+      expect(clampAnalyzedCallTtlDays(0), kMinAnalyzedCallTtlDays);
+      expect(clampAnalyzedCallTtlDays(10), 10);
+      expect(clampAnalyzedCallTtlDays(99), kMaxAnalyzedCallTtlDays);
+
+      expect(
+        CallAnalysisSnapshot.fromMap(const {}).historyTtlDays,
+        kDefaultAnalyzedCallTtlDays,
+      );
+      expect(
+        CallAnalysisSnapshot.fromMap(const {
+          'historyTtlDays': 0,
+        }).historyTtlDays,
+        kMinAnalyzedCallTtlDays,
+      );
+      expect(
+        CallAnalysisSnapshot.fromMap(const {
+          'historyTtlDays': 99,
+        }).historyTtlDays,
+        kMaxAnalyzedCallTtlDays,
+      );
+      expect(
+        CallAnalysisSnapshot.fromMap(const {
+          'historyTtlDays': 14,
+        }).historyTtlDays,
+        14,
+      );
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisScreen settings sheet renders TTL slider and persists updates on change end',
+    (tester) async {
+      final gateway = _FakeCallAnalysisGateway(initialCalls: const []);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lưu lịch sử phân tích'), findsOneWidget);
+      expect(find.byKey(const Key('call_history_ttl_value')), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('call_history_ttl_value')))
+            .data,
+        '10 ngày',
+      );
+
+      final sliderFinder = find.byKey(const Key('call_history_ttl_slider'));
+      expect(sliderFinder, findsOneWidget);
+      final initialSlider = tester.widget<Slider>(sliderFinder);
+      expect(initialSlider.min, 1.0);
+      expect(initialSlider.max, 30.0);
+      expect(initialSlider.divisions, 29);
+      expect(initialSlider.value, 10.0);
+
+      await tester.drag(sliderFinder, const Offset(120, 0));
+      await tester.pumpAndSettle();
+
+      expect(gateway.saveConfigCalls, hasLength(1));
+      final savedTtl = gateway.saveConfigCalls.single.historyTtlDays;
+      expect(savedTtl, isNotNull);
+      expect(savedTtl!, greaterThan(10));
+      expect(savedTtl, lessThanOrEqualTo(30));
+      expect(
+        tester
+            .widget<Text>(find.byKey(const Key('call_history_ttl_value')))
+            .data,
+        '$savedTtl ngày',
+      );
+      expect(
+        find.text(
+          'Tự động xóa lịch sử phân tích cũ hơn $savedTtl ngày (tối đa 60 bản ghi).',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'ScamShieldApp waits past AuthStatus.initial before syncing native active account and clears on logout',
+    (tester) async {
+      final restoreCompleter = Completer<AuthSession?>();
+      final authRepo = _DelayedAuthRepository(restoreCompleter);
+      final gateway = _FakeCallAnalysisGateway(initialCalls: const []);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          authRepository: authRepo,
+          userQuotaRepository: _StubUserQuotaRepository(),
+          restoreSessionOnStart: true,
+          callAnalysisGateway: gateway,
+        ),
+      );
+      await tester.pump();
+
+      expect(gateway.setActiveAccountCalls, isEmpty);
+      expect(gateway.lastAuthToken, isNull);
+
+      restoreCompleter.complete(
+        const AuthSession(
+          accessToken: 'jwt-acc-7',
+          refreshToken: 'refresh-acc-7',
+          user: AuthUser(id: 7, username: 'alice', role: 'REGISTERED_USER'),
+          rememberMe: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(gateway.setActiveAccountCalls, ['user:7']);
+      expect(gateway.lastAuthToken, 'jwt-acc-7');
+
+      final authState = Provider.of<AuthState>(
+        tester.element(find.byType(Navigator).first),
+        listen: false,
+      );
+      await authState.signOut();
+      await tester.pumpAndSettle();
+
+      expect(gateway.setActiveAccountCalls, ['user:7', null]);
+      expect(gateway.lastAuthToken, isNull);
+    },
+  );
+
+  testWidgets(
+    'ScamShieldApp syncs null active account once restoreSession settles unauthenticated',
+    (tester) async {
+      final restoreCompleter = Completer<AuthSession?>();
+      final authRepo = _DelayedAuthRepository(restoreCompleter);
+      final gateway = _FakeCallAnalysisGateway(initialCalls: const []);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          authRepository: authRepo,
+          userQuotaRepository: _StubUserQuotaRepository(),
+          restoreSessionOnStart: true,
+          callAnalysisGateway: gateway,
+        ),
+      );
+      await tester.pump();
+
+      expect(gateway.setActiveAccountCalls, isEmpty);
+
+      restoreCompleter.complete(null);
+      await tester.pumpAndSettle();
+
+      expect(gateway.setActiveAccountCalls, [null]);
+      expect(gateway.lastAuthToken, isNull);
+    },
+  );
+
+  test(
+    'groupBlockedCallLogs groups VN formats descending, keeps unblocked with logs, excludes 0-attempt blacklist, and formats timestamps',
+    () {
+      final now = DateTime(2026, 12, 12, 16, 30, 0);
+      final t1 = DateTime(2026, 12, 12, 15, 10, 5).millisecondsSinceEpoch;
+      final t2 = DateTime(2026, 12, 12, 16, 5, 30).millisecondsSinceEpoch;
+      final t3 = DateTime(2026, 12, 11, 9, 4, 2).millisecondsSinceEpoch;
+      final tOlder = DateTime(2026, 12, 8, 8, 15, 45).millisecondsSinceEpoch;
+
+      final groups = groupBlockedCallLogs(
+        [
+          BlockedCallLogEntry(
+            timestampMs: t1,
+            rawNumber: '+84947979716',
+            normalizedNumber: '+84 947 979 716',
+            reason: 'blacklist',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: t2,
+            rawNumber: '0084947979716',
+            normalizedNumber: '',
+            reason: 'blacklist',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: t3,
+            rawNumber: '0947-979-716',
+            normalizedNumber: '0947979716',
+            reason: 'blacklist',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: tOlder,
+            rawNumber: '0912345678',
+            normalizedNumber: '0912345678',
+            reason: 'blacklist',
+          ),
+          const BlockedCallLogEntry(
+            timestampMs: 0,
+            rawNumber: '0900000001',
+            normalizedNumber: '0900000001',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: t2,
+            rawNumber: 'Unknown',
+            normalizedNumber: '',
+          ),
+        ],
+        blacklistedNumbers: const ['+84947979716', '0999888777'],
+      );
+
+      expect(groups.length, 2);
+      expect(groups[0].canonicalNumber, '0947979716');
+      expect(groups[0].rawNumber, '0084947979716');
+      expect(groups[0].formattedPhoneNumber, '0947 979 716');
+      expect(groups[0].blockedCount, 3);
+      expect(groups[0].timestampsMs, [t2, t1, t3]);
+      expect(groups[0].isCurrentlyBlacklisted, isTrue);
+      expect(groups[0].matchesSearch('0947 979'), isTrue);
+      expect(groups[0].matchesSearch('+84947979716'), isTrue);
+      expect(groups[0].matchesSearch('0912'), isFalse);
+
+      expect(groups[1].canonicalNumber, '0912345678');
+      expect(groups[1].blockedCount, 1);
+      expect(groups[1].isCurrentlyBlacklisted, isFalse);
+
+      expect(groups.any((g) => g.canonicalNumber == '0999888777'), isFalse);
+
+      expect(
+        formatBlockedAttemptTimestamp(
+          DateTime.fromMillisecondsSinceEpoch(t2),
+          now: now,
+        ),
+        'Hôm nay · 16:05:30',
+      );
+      expect(
+        formatBlockedAttemptTimestamp(
+          DateTime.fromMillisecondsSinceEpoch(t3),
+          now: now,
+        ),
+        'Hôm qua · 09:04:02',
+      );
+      expect(
+        formatBlockedAttemptTimestamp(
+          DateTime.fromMillisecondsSinceEpoch(tOlder),
+          now: now,
+        ),
+        '08/12/2026 · 08:15:45',
+      );
+
+      final parsed = CallAnalysisSnapshot.fromMap({
+        'blacklistedNumbers': ['0947979716'],
+        'blockedCallLogs': [
+          {
+            'timestampMs': t2,
+            'rawNumber': '+84947979716',
+            'normalizedNumber': '0947979716',
+            'reason': 'blacklist',
+          },
+          {
+            'timestampMs': t1,
+            'rawNumber': '0947979716',
+            'normalizedNumber': '0947979716',
+            'reason': 'blacklist',
+          },
+        ],
+      });
+      expect(parsed.blockedCallGroups.length, 1);
+      expect(parsed.totalBlockedCallsCount, 2);
+    },
+  );
+
+  test(
+    'MethodChannelCallAnalysisGateway handles blocked history wire contract and MissingPluginException',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const methodChannelName = 'scamshield/voip_shield';
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Map<String, Object?>? pendingResponse = <String, Object?>{'number': null};
+      String? lastDeletedNumber;
+      var clearedCalled = false;
+
+      messenger.setMockMethodCallHandler(
+        const MethodChannel(methodChannelName),
+        (call) async {
+          switch (call.method) {
+            case 'consumePendingOpenBlockedHistory':
+              return pendingResponse;
+            case 'deleteBlockedCallHistory':
+              final args = call.arguments as Map<Object?, Object?>?;
+              lastDeletedNumber = args?['number'] as String?;
+              return true;
+            case 'clearBlockedCallHistory':
+              clearedCalled = true;
+              return true;
+            default:
+              return null;
+          }
+        },
+      );
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          const MethodChannel(methodChannelName),
+          null,
+        ),
+      );
+
+      const gateway = MethodChannelCallAnalysisGateway();
+      final openWithoutNumber = await gateway
+          .consumePendingOpenBlockedHistory();
+      expect(openWithoutNumber, isNotNull);
+      expect(openWithoutNumber!.expandedNumber, isNull);
+
+      pendingResponse = <String, Object?>{'number': '0947979716'};
+      final openWithNumber = await gateway.consumePendingOpenBlockedHistory();
+      expect(openWithNumber, isNotNull);
+      expect(openWithNumber!.expandedNumber, '0947979716');
+
+      pendingResponse = null;
+      expect(await gateway.consumePendingOpenBlockedHistory(), isNull);
+
+      expect(await gateway.deleteBlockedCallHistory('0947979716'), isTrue);
+      expect(lastDeletedNumber, '0947979716');
+      expect(await gateway.clearBlockedCallHistory(), isTrue);
+      expect(clearedCalled, isTrue);
+
+      messenger.setMockMethodCallHandler(
+        const MethodChannel(methodChannelName),
+        null,
+      );
+      expect(await gateway.consumePendingOpenBlockedHistory(), isNull);
+      expect(await gateway.deleteBlockedCallHistory('0947979716'), isFalse);
+      expect(await gateway.clearBlockedCallHistory(), isFalse);
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisScreen FAB collapses on scroll down and expands on scroll up',
+    (tester) async {
+      final calls = List<AnalyzedCallItem>.generate(
+        18,
+        (i) => _sampleItem(
+          id: 'scroll-$i',
+          number: '094797${(1000 + i).toString()}',
+          status: CallAnalysisStatus.completed,
+          verdict: i.isEven ? CallVerdict.scamRisk : CallVerdict.lowRisk,
+        ),
+      );
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: calls,
+        blacklist: const ['0947979716'],
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 1000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 2000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+        ],
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final fabFinder = find.byKey(
+        const Key('call_analysis_blocked_history_fab'),
+      );
+      expect(fabFinder, findsOneWidget);
+      expect(find.text('Đã chặn (2)'), findsOneWidget);
+      expect(tester.widget<FloatingActionButton>(fabFinder).isExtended, isTrue);
+
+      await tester.drag(find.byType(ListView), const Offset(0, -350));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FloatingActionButton>(fabFinder).isExtended,
+        isFalse,
+      );
+
+      await tester.drag(find.byType(ListView), const Offset(0, 260));
+      await tester.pumpAndSettle();
+      expect(tester.widget<FloatingActionButton>(fabFinder).isExtended, isTrue);
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet reveals search bar only when dragged to full screen and clears filter when dragged back down',
+    (tester) async {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716', '0999888777'],
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 1000,
+            rawNumber: '+84947979716',
+            normalizedNumber: '0947979716',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 2000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 5000,
+            rawNumber: '0912345678',
+            normalizedNumber: '0912345678',
+          ),
+        ],
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('call_analysis_blocked_history_fab')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lịch sử cuộc gọi đã chặn'), findsOneWidget);
+      expect(find.text('2 số · 3 lần chặn'), findsOneWidget);
+      expect(find.text('0947 979 716'), findsOneWidget);
+      expect(find.text('0912 345 678'), findsOneWidget);
+      expect(find.text('0999 888 777'), findsNothing);
+      expect(find.text('Đang chặn'), findsOneWidget);
+      expect(find.text('Đã bỏ chặn'), findsOneWidget);
+      expect(find.text('2 lần chặn'), findsOneWidget);
+      expect(find.text('1 lần chặn'), findsOneWidget);
+
+      expect(
+        find.byKey(const Key('blocked_history_search_field')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('blocked_history_close_button')),
+        findsNothing,
+      );
+
+      await tester.drag(
+        find.byKey(const Key('blocked_history_header')),
+        const Offset(0, -400),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blocked_history_search_field')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('blocked_history_close_button')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('blocked_history_search_field')),
+        '0912',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('0912 345 678'), findsOneWidget);
+      expect(find.text('0947 979 716'), findsNothing);
+
+      await tester.drag(
+        find.byKey(const Key('blocked_history_header')),
+        const Offset(0, 260),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blocked_history_search_field')),
+        findsNothing,
+      );
+      expect(find.text('0947 979 716'), findsOneWidget);
+      expect(find.text('0912 345 678'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet uses single-open accordion with 5-item cap, Xem thêm, and inline unblock/reblock/delete/clear-all actions',
+    (tester) async {
+      final base = DateTime(2026, 12, 10, 10, 0, 0);
+      final logsA = List<BlockedCallLogEntry>.generate(
+        7,
+        (i) => BlockedCallLogEntry(
+          timestampMs: base
+              .add(Duration(minutes: i * 5))
+              .millisecondsSinceEpoch,
+          rawNumber: '0947979716',
+          normalizedNumber: '0947979716',
+        ),
+      );
+      final logsB = [
+        BlockedCallLogEntry(
+          timestampMs: base
+              .subtract(const Duration(hours: 2))
+              .millisecondsSinceEpoch,
+          rawNumber: '0912345678',
+          normalizedNumber: '0912345678',
+        ),
+      ];
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716'],
+        blockedCallLogs: [...logsA, ...logsB],
+        callScreeningRoleHeld: false,
+        grantScreeningRoleOnRequest: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('call_analysis_blocked_history_fab')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.drag(
+        find.byKey(const Key('blocked_history_header')),
+        const Offset(0, -400),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('blocked_history_row_0947979716')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blocked_history_dropdown_0947979716')),
+        findsOneWidget,
+      );
+      expect(find.text('Các lần gọi bị chặn (7)'), findsOneWidget);
+      expect(find.text('10/12/2026 · 10:30:00'), findsOneWidget);
+      expect(find.text('10/12/2026 · 10:10:00'), findsOneWidget);
+      expect(find.text('10/12/2026 · 10:05:00'), findsNothing);
+      expect(find.text('Xem thêm 2 lần trước đó'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_show_more_0947979716')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('10/12/2026 · 10:05:00'), findsOneWidget);
+      expect(find.text('10/12/2026 · 10:00:00'), findsOneWidget);
+      expect(find.text('Thu gọn'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('blocked_history_row_0912345678')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('blocked_history_dropdown_0947979716')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('blocked_history_dropdown_0912345678')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('blocked_history_row_0947979716')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_toggle_block_0947979716')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.setBlockedCalls, [('0947979716', false)]);
+      expect(gateway.currentBlacklist, isEmpty);
+      expect(find.text('Chặn lại số này'), findsOneWidget);
+      expect(find.text('Đã bỏ chặn'), findsNWidgets(2));
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_toggle_block_0947979716')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 1);
+      expect(find.text('Mở cài đặt'), findsOneWidget);
+
+      gateway.grantScreeningRoleOnRequest = true;
+      await tester.tap(
+        find.byKey(const Key('blocked_history_toggle_block_0947979716')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 2);
+      expect(gateway.currentBlacklist, ['0947979716']);
+      expect(find.text('Bỏ chặn số này'), findsOneWidget);
+      expect(find.text('Đang chặn'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_delete_0947979716')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.deletedBlockedHistoryNumbers, ['0947979716']);
+      expect(gateway.currentBlacklist, ['0947979716']);
+      expect(find.text('0947 979 716'), findsNothing);
+      expect(find.text('0912 345 678'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_clear_all_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Xóa lịch sử cuộc gọi đã chặn?'), findsOneWidget);
+      await tester.tap(find.text('Hủy'));
+      await tester.pumpAndSettle();
+      expect(gateway.clearBlockedHistoryCount, 0);
+      expect(find.text('0912 345 678'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_clear_all_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('blocked_history_confirm_clear_all')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.clearBlockedHistoryCount, 1);
+      expect(gateway.currentBlacklist, ['0947979716']);
+      expect(find.text('Chưa có cuộc gọi nào bị chặn'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'ScamShieldApp deep-links open_blocked_history event and cold-start pending number with matching dropdown expanded',
+    (tester) async {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716'],
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 1000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 5000,
+            rawNumber: '0912345678',
+            normalizedNumber: '0912345678',
+          ),
+        ],
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          restoreSessionOnStart: false,
+          callAnalysisGateway: gateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      gateway.emitEvent('open_blocked_history:0947979716');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lịch sử cuộc gọi đã chặn'), findsOneWidget);
+      expect(
+        find.byKey(const Key('blocked_history_dropdown_0947979716')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('blocked_history_dropdown_0912345678')),
+        findsNothing,
+      );
+
+      gateway.emitEvent('open_blocked_history:0947979716');
+      await tester.pumpAndSettle();
+
+      Navigator.of(tester.element(find.text('Lịch sử cuộc gọi đã chặn'))).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('Phân tích cuộc gọi lừa đảo'), findsOneWidget);
+      Navigator.of(
+        tester.element(find.text('Phân tích cuộc gọi lừa đảo')),
+      ).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('Phân tích cuộc gọi lừa đảo'), findsNothing);
+
+      final coldGateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716'],
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 1000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+        ],
+        pendingOpenBlockedHistory: const PendingBlockedHistoryRequest(
+          expandedNumber: '+84947979716',
+        ),
+      );
+      addTearDown(coldGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          key: const ValueKey('cold-start-blocked-history'),
+          restoreSessionOnStart: false,
+          callAnalysisGateway: coldGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lịch sử cuộc gọi đã chặn'), findsOneWidget);
+      expect(
+        find.byKey(const Key('blocked_history_dropdown_0947979716')),
+        findsOneWidget,
+      );
+
+      final coldEmptyGateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716'],
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            timestampMs: nowMs - 1000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+        ],
+        pendingOpenBlockedHistory: const PendingBlockedHistoryRequest(),
+      );
+      addTearDown(coldEmptyGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          key: const ValueKey('cold-start-blocked-history-empty'),
+          restoreSessionOnStart: false,
+          callAnalysisGateway: coldEmptyGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lịch sử cuộc gọi đã chặn'), findsOneWidget);
+      expect(find.text('0947 979 716'), findsOneWidget);
+      expect(
+        find.byKey(const Key('blocked_history_dropdown_0947979716')),
+        findsNothing,
+      );
     },
   );
 }

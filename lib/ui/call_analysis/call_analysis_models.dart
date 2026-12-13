@@ -1,12 +1,46 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
+import '../../data/models/auth_user.dart';
+import '../shared/tier2_analysis_model.dart';
+
+const kDefaultAnalyzedCallTtlDays = 10;
+const kMinAnalyzedCallTtlDays = 1;
+const kMaxAnalyzedCallTtlDays = 30;
+
+int clampAnalyzedCallTtlDays(int days) =>
+    days.clamp(kMinAnalyzedCallTtlDays, kMaxAnalyzedCallTtlDays);
+
+String? resolveCallAccountKey(AuthUser? user) {
+  if (user == null) return null;
+  final id = user.id;
+  if (id != null) {
+    return 'user:$id';
+  }
+  final username = user.username.trim().toLowerCase();
+  if (username.isEmpty) return null;
+  return 'sub:$username';
+}
+
 enum CallAnalysisStatus { analyzing, completed, failed }
+
+enum CallAnalysisErrorType { none, network, analysis }
 
 enum CallDirection { incoming, outgoing }
 
 enum CallVerdict { scamRisk, lowRisk, unknown, none }
 
 enum CallFilterTab { all, scam, analyzing }
+
+enum CallBlockState {
+  unavailableNumber,
+  unsupportedDevice,
+  blockedActive,
+  blockedPendingActivation,
+  notBlockedReady,
+  notBlockedNeedsRole,
+}
 
 @immutable
 class DialogueTurn {
@@ -38,9 +72,12 @@ class AnalyzedCallItem {
     required this.summary,
     required this.transcript,
     required this.evidence,
+    this.aiDetailsJson = '',
     required this.sttLatencyMs,
     required this.aiLatencyMs,
     required this.errorMessage,
+    this.errorType = CallAnalysisErrorType.none,
+    this.retryAttempt = 0,
     required this.updatedAtMs,
   });
 
@@ -63,9 +100,12 @@ class AnalyzedCallItem {
   final String summary;
   final String transcript;
   final List<String> evidence;
+  final String aiDetailsJson;
   final double sttLatencyMs;
   final double aiLatencyMs;
   final String errorMessage;
+  final CallAnalysisErrorType errorType;
+  final int retryAttempt;
   final int updatedAtMs;
 
   factory AnalyzedCallItem.fromMap(Map<String, dynamic> map) {
@@ -92,6 +132,14 @@ class AnalyzedCallItem {
         .map((e) => e?.toString().trim() ?? '')
         .where((e) => e.isNotEmpty)
         .toList(growable: false);
+    final rawErrorType = (map['errorType'] as String? ?? '')
+        .trim()
+        .toUpperCase();
+    final errorType = switch (rawErrorType) {
+      'NETWORK' => CallAnalysisErrorType.network,
+      'ANALYSIS' => CallAnalysisErrorType.analysis,
+      _ => CallAnalysisErrorType.none,
+    };
 
     return AnalyzedCallItem(
       id: (map['id'] as String?) ?? '',
@@ -115,9 +163,12 @@ class AnalyzedCallItem {
       summary: (map['summary'] as String?) ?? '',
       transcript: (map['transcript'] as String?) ?? '',
       evidence: evidence,
+      aiDetailsJson: (map['aiDetailsJson'] as String?) ?? '',
       sttLatencyMs: (map['sttLatencyMs'] as num?)?.toDouble() ?? 0.0,
       aiLatencyMs: (map['aiLatencyMs'] as num?)?.toDouble() ?? 0.0,
       errorMessage: (map['errorMessage'] as String?) ?? '',
+      errorType: errorType,
+      retryAttempt: (map['retryAttempt'] as num?)?.toInt() ?? 0,
       updatedAtMs: (map['updatedAtMs'] as num?)?.toInt() ?? 0,
     );
   }
@@ -129,28 +180,100 @@ class AnalyzedCallItem {
   DateTime get endedAt => DateTime.fromMillisecondsSinceEpoch(
     endedAtMs > 0
         ? endedAtMs
-        : (answeredAtMs > 0
-              ? answeredAtMs + durationSec * 1000
-              : updatedAtMs),
+        : (answeredAtMs > 0 ? answeredAtMs + durationSec * 1000 : updatedAtMs),
   );
 
   bool get isScamRisk =>
-      status == CallAnalysisStatus.completed &&
-      verdict == CallVerdict.scamRisk;
+      status == CallAnalysisStatus.completed && verdict == CallVerdict.scamRisk;
 
   bool get isAnalyzing => status == CallAnalysisStatus.analyzing;
 
+  bool get isRetrying => isAnalyzing && retryAttempt > 0;
+
   bool get isFailed => status == CallAnalysisStatus.failed;
+
+  CallAnalysisErrorType get resolvedErrorType {
+    if (errorType != CallAnalysisErrorType.none) return errorType;
+    if (!isFailed) return CallAnalysisErrorType.none;
+    return classifyCallAnalysisError(
+      errorMessage,
+      declaredType: errorType,
+    ).type;
+  }
+
+  String get displayErrorMessage => isFailed
+      ? classifyCallAnalysisError(errorMessage, declaredType: errorType).message
+      : '';
 
   bool get hasAudio => audioUri.isNotEmpty || filename.isNotEmpty;
 
-  String get normalizedDigits =>
-      callNumber.replaceAll(RegExp(r'[^0-9]'), '');
+  String get normalizedDigits => callNumber.replaceAll(RegExp(r'[^0-9]'), '');
 
   String get formattedPhoneNumber => formatVietnamesePhone(callNumber);
 
   String get directionLabel =>
       direction == CallDirection.outgoing ? 'Cuộc gọi đi' : 'Cuộc gọi đến';
+
+  String get verdictName => switch (verdict) {
+    CallVerdict.scamRisk => 'SCAM_RISK',
+    CallVerdict.lowRisk => 'LOW_RISK',
+    CallVerdict.unknown => 'UNKNOWN',
+    CallVerdict.none => '',
+  };
+
+  Tier2AnalysisData? get tier2Analysis {
+    final rawJson = aiDetailsJson.trim();
+    if (rawJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is Map) {
+          return Tier2AnalysisData.fromAiDetailsMap(
+            decoded.map((key, value) => MapEntry(key.toString(), value)),
+            elapsedMs: aiLatencyMs > 0 ? aiLatencyMs.round() : null,
+            fallbackVerdict: verdictName,
+            fallbackSummary: summary,
+          );
+        }
+      } catch (_) {}
+    }
+    if (tierExecuted >= 2 || looksLikeCouncilMarkdown(summary)) {
+      return Tier2AnalysisData.fromLegacySummary(
+        summary: summary,
+        tierExecuted: tierExecuted > 0 ? tierExecuted : 2,
+        verdict: verdictName,
+        aiLatencyMs: aiLatencyMs > 0 ? aiLatencyMs : null,
+      );
+    }
+    return null;
+  }
+
+  List<SensitiveHighlight> get resolvedHighlights {
+    final structured = tier2Analysis?.sensitiveHighlights;
+    if (structured != null && structured.isNotEmpty) {
+      return structured;
+    }
+    if (evidence.isEmpty) return const [];
+    final isSafe = verdict == CallVerdict.lowRisk;
+    final list = <SensitiveHighlight>[];
+    final seen = <String>{};
+    for (final raw in evidence) {
+      final phrase = raw.trim();
+      if (isPlaceholderOrRedactedPhrase(phrase)) continue;
+      final key = phrase.toLowerCase();
+      if (!seen.add(key)) continue;
+      list.add(
+        SensitiveHighlight(
+          phrase: phrase,
+          category: HighlightCategory.manipulation,
+          severity: isSafe ? HighlightSeverity.info : HighlightSeverity.danger,
+          reason: isSafe
+              ? 'Cụm từ được hệ thống AI ghi nhận trong lời thoại để bạn tham khảo thêm.'
+              : 'Cụm từ khớp với dấu hiệu rủi ro được hệ thống phân tích trích xuất từ cuộc gọi.',
+        ),
+      );
+    }
+    return list;
+  }
 
   bool matchesFilter(CallFilterTab filter) {
     return switch (filter) {
@@ -212,6 +335,153 @@ class AudioPlaybackState {
 }
 
 @immutable
+class PendingBlockedHistoryRequest {
+  const PendingBlockedHistoryRequest({this.expandedNumber});
+
+  final String? expandedNumber;
+
+  static PendingBlockedHistoryRequest? fromWire(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final rawNumber = (raw['number'] as String?)?.trim();
+    return PendingBlockedHistoryRequest(
+      expandedNumber: (rawNumber == null || rawNumber.isEmpty)
+          ? null
+          : rawNumber,
+    );
+  }
+}
+
+@immutable
+class BlockedCallLogEntry {
+  const BlockedCallLogEntry({
+    required this.timestampMs,
+    required this.rawNumber,
+    required this.normalizedNumber,
+    this.reason = '',
+  });
+
+  final int timestampMs;
+  final String rawNumber;
+  final String normalizedNumber;
+  final String reason;
+
+  factory BlockedCallLogEntry.fromMap(Map<String, dynamic> map) {
+    return BlockedCallLogEntry(
+      timestampMs: (map['timestampMs'] as num?)?.toInt() ?? 0,
+      rawNumber: ((map['rawNumber'] as String?) ?? '').trim(),
+      normalizedNumber: ((map['normalizedNumber'] as String?) ?? '').trim(),
+      reason: ((map['reason'] as String?) ?? '').trim(),
+    );
+  }
+}
+
+@immutable
+class BlockedCallHistoryGroup {
+  const BlockedCallHistoryGroup({
+    required this.canonicalNumber,
+    required this.rawNumber,
+    required this.timestampsMs,
+    required this.isCurrentlyBlacklisted,
+  });
+
+  final String canonicalNumber;
+  final String rawNumber;
+  final List<int> timestampsMs;
+  final bool isCurrentlyBlacklisted;
+
+  int get blockedCount => timestampsMs.length;
+
+  int get latestBlockedAtMs => timestampsMs.isEmpty ? 0 : timestampsMs.first;
+
+  DateTime get latestBlockedAt =>
+      DateTime.fromMillisecondsSinceEpoch(latestBlockedAtMs);
+
+  String get formattedPhoneNumber => formatVietnamesePhone(
+    canonicalNumber.isNotEmpty ? canonicalNumber : rawNumber,
+  );
+
+  bool matchesSearch(String query) {
+    final trimmed = query.trim().toLowerCase();
+    if (trimmed.isEmpty) return true;
+    final digitsQuery = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
+    final canonicalQuery = normalizeCanonicalCallNumber(trimmed);
+    final rawDigits = rawNumber.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digitsQuery.isNotEmpty &&
+        (canonicalNumber.contains(digitsQuery) ||
+            rawDigits.contains(digitsQuery))) {
+      return true;
+    }
+    if (canonicalQuery.isNotEmpty && canonicalNumber.contains(canonicalQuery)) {
+      return true;
+    }
+    return formattedPhoneNumber.toLowerCase().contains(trimmed) ||
+        rawNumber.toLowerCase().contains(trimmed) ||
+        canonicalNumber.toLowerCase().contains(trimmed);
+  }
+}
+
+List<BlockedCallHistoryGroup> groupBlockedCallLogs(
+  List<BlockedCallLogEntry> logs, {
+  required Iterable<String> blacklistedNumbers,
+}) {
+  final blacklistedSet = <String>{
+    for (final number in blacklistedNumbers)
+      if (normalizeCanonicalCallNumber(number).isNotEmpty)
+        normalizeCanonicalCallNumber(number),
+  };
+
+  final timestampsByCanonical = <String, List<int>>{};
+  final latestRawByCanonical =
+      <String, ({int timestampMs, String rawNumber})>{};
+
+  for (final entry in logs) {
+    if (entry.timestampMs <= 0) continue;
+    var canonical = entry.normalizedNumber.trim().isNotEmpty
+        ? normalizeCanonicalCallNumber(entry.normalizedNumber)
+        : '';
+    if (canonical.isEmpty && entry.rawNumber.trim().isNotEmpty) {
+      canonical = normalizeCanonicalCallNumber(entry.rawNumber);
+    }
+    if (canonical.isEmpty) continue;
+
+    (timestampsByCanonical[canonical] ??= <int>[]).add(entry.timestampMs);
+    final preferredRaw = entry.rawNumber.trim().isNotEmpty
+        ? entry.rawNumber.trim()
+        : canonical;
+    final existing = latestRawByCanonical[canonical];
+    if (existing == null || entry.timestampMs > existing.timestampMs) {
+      latestRawByCanonical[canonical] = (
+        timestampMs: entry.timestampMs,
+        rawNumber: preferredRaw,
+      );
+    }
+  }
+
+  final groups = <BlockedCallHistoryGroup>[];
+  for (final entry in timestampsByCanonical.entries) {
+    final canonical = entry.key;
+    final sortedTimestamps = List<int>.from(entry.value)
+      ..sort((a, b) => b.compareTo(a));
+    groups.add(
+      BlockedCallHistoryGroup(
+        canonicalNumber: canonical,
+        rawNumber: latestRawByCanonical[canonical]?.rawNumber ?? canonical,
+        timestampsMs: List<int>.unmodifiable(sortedTimestamps),
+        isCurrentlyBlacklisted: blacklistedSet.contains(canonical),
+      ),
+    );
+  }
+
+  groups.sort((a, b) {
+    final byTime = b.latestBlockedAtMs.compareTo(a.latestBlockedAtMs);
+    if (byTime != 0) return byTime;
+    return a.canonicalNumber.compareTo(b.canonicalNumber);
+  });
+
+  return List<BlockedCallHistoryGroup>.unmodifiable(groups);
+}
+
+@immutable
 class CallAnalysisSnapshot {
   const CallAnalysisSnapshot({
     required this.autoSyncEnabled,
@@ -222,10 +492,15 @@ class CallAnalysisSnapshot {
     required this.callLogGranted,
     required this.audioGranted,
     required this.notificationGranted,
+    this.callScreeningRoleAvailable = true,
     this.callScreeningRoleHeld = false,
+    this.callScreeningEnabled = true,
+    this.contactsPermissionGranted = false,
+    this.historyTtlDays = kDefaultAnalyzedCallTtlDays,
     required this.analyzedCalls,
     required this.playbackState,
     required this.blacklistedNumbers,
+    this.blockedCallLogs = const [],
   });
 
   final bool autoSyncEnabled;
@@ -236,16 +511,29 @@ class CallAnalysisSnapshot {
   final bool callLogGranted;
   final bool audioGranted;
   final bool notificationGranted;
+  final bool callScreeningRoleAvailable;
   final bool callScreeningRoleHeld;
+  final bool callScreeningEnabled;
+  final bool contactsPermissionGranted;
+  final int historyTtlDays;
   final List<AnalyzedCallItem> analyzedCalls;
   final AudioPlaybackState playbackState;
   final List<String> blacklistedNumbers;
+  final List<BlockedCallLogEntry> blockedCallLogs;
 
   bool get hasAllPermissions =>
       phoneStateGranted &&
       callLogGranted &&
       audioGranted &&
       notificationGranted;
+
+  List<BlockedCallHistoryGroup> get blockedCallGroups => groupBlockedCallLogs(
+    blockedCallLogs,
+    blacklistedNumbers: blacklistedNumbers,
+  );
+
+  int get totalBlockedCallsCount =>
+      blockedCallGroups.fold<int>(0, (sum, group) => sum + group.blockedCount);
 
   bool isNumberBlacklisted(String rawNumber) {
     final canonical = normalizeCanonicalCallNumber(rawNumber);
@@ -280,6 +568,21 @@ class CallAnalysisSnapshot {
         .where((e) => e.isNotEmpty)
         .toList(growable: false);
 
+    final rawBlockedLogs = map['blockedCallLogs'] as List<Object?>? ?? const [];
+    final blockedLogs = rawBlockedLogs
+        .whereType<Map<Object?, Object?>>()
+        .map(
+          (entry) => BlockedCallLogEntry.fromMap(
+            entry.map((k, v) => MapEntry(k.toString(), v)),
+          ),
+        )
+        .toList(growable: false);
+
+    final rawHistoryTtl = (map['historyTtlDays'] as num?)?.toInt();
+    final historyTtlDays = rawHistoryTtl == null
+        ? kDefaultAnalyzedCallTtlDays
+        : clampAnalyzedCallTtlDays(rawHistoryTtl);
+
     return CallAnalysisSnapshot(
       autoSyncEnabled: map['autoSyncEnabled'] != false,
       apiBaseUrl: (map['apiBaseUrl'] as String?) ?? 'http://127.0.0.1:8080',
@@ -289,19 +592,66 @@ class CallAnalysisSnapshot {
       callLogGranted: map['callLogPermissionGranted'] == true,
       audioGranted: map['audioPermissionGranted'] == true,
       notificationGranted: map['notificationPermissionGranted'] == true,
+      callScreeningRoleAvailable: map['callScreeningRoleAvailable'] != false,
       callScreeningRoleHeld: map['callScreeningRoleHeld'] == true,
+      callScreeningEnabled: map['callScreeningEnabled'] != false,
+      contactsPermissionGranted: map['contactsPermissionGranted'] == true,
+      historyTtlDays: historyTtlDays,
       analyzedCalls: calls,
       playbackState: playback,
       blacklistedNumbers: blacklist,
+      blockedCallLogs: blockedLogs,
     );
   }
 }
 
+CallBlockState resolveCallBlockState({
+  required String callNumber,
+  required bool isBlacklisted,
+  required bool callScreeningRoleAvailable,
+  required bool callScreeningRoleHeld,
+  required bool callScreeningEnabled,
+}) {
+  if (normalizeCanonicalCallNumber(callNumber).isEmpty) {
+    return CallBlockState.unavailableNumber;
+  }
+  if (!callScreeningRoleAvailable) {
+    return CallBlockState.unsupportedDevice;
+  }
+  if (isBlacklisted) {
+    return (callScreeningRoleHeld && callScreeningEnabled)
+        ? CallBlockState.blockedActive
+        : CallBlockState.blockedPendingActivation;
+  }
+  return callScreeningRoleHeld
+      ? CallBlockState.notBlockedReady
+      : CallBlockState.notBlockedNeedsRole;
+}
+
 String normalizeCanonicalCallNumber(String raw) {
-  final digits = raw.trim().replaceAll(RegExp(r'[^0-9]'), '');
+  var value = raw.trim();
+  if (value.isEmpty) return '';
+  final lower = value.toLowerCase();
+  if (lower.startsWith('tel:') || lower.startsWith('sip:')) {
+    value = value.substring(4);
+  }
+  for (final delimiter in const [';', '?', '@']) {
+    final idx = value.indexOf(delimiter);
+    if (idx >= 0) {
+      value = value.substring(0, idx);
+    }
+  }
+  final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
   if (digits.isEmpty) return '';
+  if (digits.startsWith('0084') && digits.length >= 12) {
+    final suffix = digits.substring(4);
+    final subscriber = suffix.startsWith('0') ? suffix.substring(1) : suffix;
+    return '0$subscriber';
+  }
   if (digits.startsWith('84') && digits.length >= 10) {
-    return '0${digits.substring(2)}';
+    final suffix = digits.substring(2);
+    final subscriber = suffix.startsWith('0') ? suffix.substring(1) : suffix;
+    return '0$subscriber';
   }
   return digits;
 }
@@ -357,6 +707,19 @@ String formatCallDetailTimestamp(DateTime answeredAt, {DateTime? now}) {
   return '${two(answeredAt.day)}/${two(answeredAt.month)}/${answeredAt.year} · $hhmm';
 }
 
+String formatBlockedAttemptTimestamp(DateTime at, {DateTime? now}) {
+  if (at.millisecondsSinceEpoch <= 0) return '';
+  final ref = now ?? DateTime.now();
+  final today = DateTime(ref.year, ref.month, ref.day);
+  final target = DateTime(at.year, at.month, at.day);
+  final diffDays = today.difference(target).inDays;
+  String two(int n) => n.toString().padLeft(2, '0');
+  final hhmmss = '${two(at.hour)}:${two(at.minute)}:${two(at.second)}';
+  if (diffDays == 0) return 'Hôm nay · $hhmmss';
+  if (diffDays == 1) return 'Hôm qua · $hhmmss';
+  return '${two(at.day)}/${two(at.month)}/${at.year} · $hhmmss';
+}
+
 String formatCallTimeRange(DateTime answeredAt, DateTime endedAt) {
   if (answeredAt.millisecondsSinceEpoch <= 0) return '';
   String two(int n) => n.toString().padLeft(2, '0');
@@ -392,9 +755,18 @@ int normalizeAnalysisProgressPercent(double uploadProgress) {
   return (uploadProgress * 100).round().clamp(0, 100);
 }
 
-String formatAnalysisStageMessage(int percent) {
+String formatAnalysisStageMessage(int percent, {bool isRetrying = false}) {
   if (percent >= 100) {
     return 'Hoàn tất phân tích cuộc gọi';
+  }
+  if (isRetrying) {
+    if (percent >= 87) {
+      return 'Đang thử lại phân tích dấu hiệu lừa đảo bằng AI...';
+    }
+    if (percent >= 52) {
+      return 'Đang thử lại chuyển giọng nói thành lời thoại...';
+    }
+    return 'Kết nối bị gián đoạn, đang tự động thử lại...';
   }
   if (percent >= 87) {
     return 'Đang phân tích dấu hiệu lừa đảo bằng AI...';
@@ -406,6 +778,162 @@ String formatAnalysisStageMessage(int percent) {
     return 'Đang tải bản ghi âm lên máy chủ...';
   }
   return 'Đang chuẩn bị phân tích bản ghi âm...';
+}
+
+const _callAnalysisNetworkFallbackMessage =
+    'Lỗi đường truyền tới máy chủ phân tích sau khi đã tự động thử lại. Vui lòng kiểm tra kết nối mạng và thử lại.';
+const _callAnalysisFailureFallbackMessage =
+    'Không thể hoàn tất phân tích AI cho bản ghi âm này. Vui lòng thử lại sau.';
+
+const _rawNetworkErrorMarkers = <String>[
+  'unable to resolve host',
+  'no address associated with hostname',
+  'hostname',
+  'failed to connect',
+  'failed host lookup',
+  'unknownhostexception',
+  'connectexception',
+  'socketexception',
+  'socket',
+  'connection reset',
+  'connection refused',
+  'connection closed',
+  'broken pipe',
+  'eofexception',
+  'timed out',
+  'timeout',
+  'ssl',
+  'http 502',
+  'http 503',
+  'http 504',
+  'http 408',
+];
+
+const _rawTechnicalErrorMarkers = <String>[
+  'http://',
+  'https://',
+  'exception',
+  'json',
+  'multipart',
+  '.railway.app',
+  '.ngrok',
+  '127.0.0.1',
+  '10.0.2.2',
+];
+
+const _vietnameseNetworkHints = <String>[
+  'đường truyền',
+  'kết nối mạng',
+  'kết nối máy chủ',
+  'kết nối tới máy chủ',
+  'mất kết nối',
+  'không kết nối được',
+  'không thể kết nối',
+  'phản hồi quá lâu',
+  'quá thời gian',
+];
+
+final _httpStatusCodePattern = RegExp(
+  r'\bhttp\s+\d{3}\b',
+  caseSensitive: false,
+);
+final _gatewayHttpStatusPattern = RegExp(
+  r'\bhttp\s+(?:408|502|503|504)\b',
+  caseSensitive: false,
+);
+final _ipv4Pattern = RegExp(r'\b(?:\d{1,3}\.){3}\d{1,3}\b');
+final _hostDomainPattern = RegExp(
+  r'(?:^|[\s"'
+  "'"
+  r'(/\\:@])[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:railway\.app|ngrok(?:-free)?\.(?:app|dev|io)|com|vn|net|org|io|dev|app)\b',
+  caseSensitive: false,
+);
+final _bareHostnamePattern = RegExp(
+  r'^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.(?:railway\.app|ngrok(?:-free)?\.(?:app|dev|io)|com|vn|net|org|io|dev|app)(?::\d+)?$',
+  caseSensitive: false,
+);
+final _stackTracePattern = RegExp(
+  r'(?:^|\n)\s*(?:at\s+[\w.$]+\(|#\d+\s+\S+|caused by:|java\.|kotlin\.|okhttp)',
+  caseSensitive: false,
+);
+
+bool _containsRawNetworkError(String text) {
+  final lower = text.toLowerCase();
+  if (_gatewayHttpStatusPattern.hasMatch(lower)) return true;
+  if (_bareHostnamePattern.hasMatch(text.trim())) return true;
+  return _rawNetworkErrorMarkers.any(lower.contains);
+}
+
+bool _containsRawTechnicalError(String text) {
+  final lower = text.toLowerCase();
+  if (_httpStatusCodePattern.hasMatch(lower)) return true;
+  if (_ipv4Pattern.hasMatch(text)) return true;
+  if (_hostDomainPattern.hasMatch(text)) return true;
+  if (_stackTracePattern.hasMatch(text)) return true;
+  return _rawTechnicalErrorMarkers.any(lower.contains);
+}
+
+({CallAnalysisErrorType type, String message}) classifyCallAnalysisError(
+  String rawMessage, {
+  CallAnalysisErrorType declaredType = CallAnalysisErrorType.none,
+}) {
+  final trimmed = rawMessage.trim();
+  if (trimmed.isEmpty) {
+    final fallbackType = declaredType == CallAnalysisErrorType.network
+        ? CallAnalysisErrorType.network
+        : CallAnalysisErrorType.analysis;
+    return (
+      type: fallbackType,
+      message: fallbackType == CallAnalysisErrorType.network
+          ? _callAnalysisNetworkFallbackMessage
+          : _callAnalysisFailureFallbackMessage,
+    );
+  }
+  if (declaredType != CallAnalysisErrorType.none) {
+    final fallback = declaredType == CallAnalysisErrorType.network
+        ? _callAnalysisNetworkFallbackMessage
+        : _callAnalysisFailureFallbackMessage;
+    if (_containsRawNetworkError(trimmed) ||
+        _containsRawTechnicalError(trimmed)) {
+      return (type: declaredType, message: fallback);
+    }
+    return (type: declaredType, message: trimmed);
+  }
+  if (_containsRawNetworkError(trimmed)) {
+    return (
+      type: CallAnalysisErrorType.network,
+      message: _callAnalysisNetworkFallbackMessage,
+    );
+  }
+  if (_containsRawTechnicalError(trimmed)) {
+    return (
+      type: CallAnalysisErrorType.analysis,
+      message: _callAnalysisFailureFallbackMessage,
+    );
+  }
+  final lower = trimmed.toLowerCase();
+  final isVietnameseNetwork = _vietnameseNetworkHints.any(lower.contains);
+  return (
+    type: isVietnameseNetwork
+        ? CallAnalysisErrorType.network
+        : CallAnalysisErrorType.analysis,
+    message: trimmed,
+  );
+}
+
+String sanitizeCallAnalysisStatus(String rawStatus) {
+  final trimmed = rawStatus.trim();
+  if (trimmed.isEmpty) return '';
+  if (_containsRawNetworkError(trimmed)) {
+    return _callAnalysisNetworkFallbackMessage;
+  }
+  if (_containsRawTechnicalError(trimmed)) {
+    final lower = trimmed.toLowerCase();
+    return _vietnameseNetworkHints.any(lower.contains)
+        ? _callAnalysisNetworkFallbackMessage
+        : _callAnalysisFailureFallbackMessage;
+  }
+  return trimmed;
 }
 
 final _speakerLinePattern = RegExp(

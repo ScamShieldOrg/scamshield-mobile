@@ -1,0 +1,1010 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:scamshield_mobile/app/android_permissions.dart';
+import 'package:scamshield_mobile/app/app.dart';
+import 'package:scamshield_mobile/core/theme/app_theme.dart';
+import 'package:scamshield_mobile/data/models/auth_session.dart';
+import 'package:scamshield_mobile/data/models/auth_user.dart';
+import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
+import 'package:scamshield_mobile/data/services/session_storage_service.dart';
+import 'package:scamshield_mobile/ui/auth/login_screen.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
+import 'package:scamshield_mobile/ui/proto/call_screening_proto_screen.dart';
+import 'package:scamshield_mobile/ui/proto/message_watcher_proto_screen.dart';
+
+class _FakeAuthRepository extends AuthRepository {
+  _FakeAuthRepository({this.restoredSession})
+    : super(storageService: InMemorySessionStorageService());
+
+  final AuthSession? restoredSession;
+
+  @override
+  Future<AuthSession?> restoreSession() async => restoredSession;
+}
+
+class _FakePermissionGateway implements AndroidPermissionGateway {
+  _FakePermissionGateway(this.snapshot);
+
+  AndroidPermissionSnapshot snapshot;
+  final List<AndroidPermissionScope> requestedScopes = [];
+  int roleRequests = 0;
+  int openListenerSettingsCalls = 0;
+  int openAppSettingsCalls = 0;
+  int setTermsAcceptedCalls = 0;
+
+  AndroidPermissionSnapshot Function(
+    AndroidPermissionScope scope,
+    AndroidPermissionSnapshot current,
+  )?
+  onRequestScope;
+
+  AndroidPermissionSnapshot Function(AndroidPermissionSnapshot current)?
+  onRequestCallScreeningRole;
+
+  @override
+  Future<AndroidPermissionSnapshot> getStatus() async {
+    return snapshot.copyWith(openedSettings: false, busy: false);
+  }
+
+  @override
+  Future<AndroidPermissionSnapshot> setTermsAccepted(bool accepted) async {
+    setTermsAcceptedCalls += 1;
+    snapshot = snapshot.copyWith(
+      termsAccepted: accepted,
+      openedSettings: false,
+      busy: false,
+    );
+    return snapshot;
+  }
+
+  @override
+  Future<AndroidPermissionSnapshot> requestScope(
+    AndroidPermissionScope scope,
+  ) async {
+    requestedScopes.add(scope);
+    if (onRequestScope != null) {
+      snapshot = onRequestScope!(scope, snapshot);
+      return snapshot;
+    }
+    return snapshot.copyWith(openedSettings: false, busy: false);
+  }
+
+  @override
+  Future<AndroidPermissionSnapshot> requestCallScreeningRole() async {
+    roleRequests += 1;
+    if (onRequestCallScreeningRole != null) {
+      snapshot = onRequestCallScreeningRole!(snapshot);
+      return snapshot;
+    }
+    return snapshot.copyWith(openedSettings: false, busy: false);
+  }
+
+  @override
+  Future<bool> openNotificationListenerSettings() async {
+    openListenerSettingsCalls += 1;
+    return true;
+  }
+
+  @override
+  Future<bool> openAppSettings() async {
+    openAppSettingsCalls += 1;
+    return true;
+  }
+}
+
+class _FakeCallGateway implements CallAnalysisGateway {
+  _FakeCallGateway({
+    List<AnalyzedCallItem> calls = const [],
+    List<String> blacklist = const [],
+    this.callScreeningRoleHeld = false,
+    this.grantRoleOnRequest = true,
+    this.pendingOpenCallId,
+  }) : _calls = List<AnalyzedCallItem>.from(calls),
+       _blacklist = List<String>.from(blacklist);
+
+  final _events = StreamController<String>.broadcast();
+  final List<AnalyzedCallItem> _calls;
+  final List<String> _blacklist;
+  bool callScreeningRoleAvailable = true;
+  bool callScreeningRoleHeld;
+  bool callScreeningEnabled = true;
+  bool contactsPermissionGranted = false;
+  bool grantRoleOnRequest;
+  String? pendingOpenCallId;
+  int scanLatestCount = 0;
+  int roleRequestCount = 0;
+  int openSettingsCount = 0;
+  int contactsRequestCount = 0;
+  final List<(String, bool)> setBlockedCalls = [];
+
+  void dispose() {
+    _events.close();
+  }
+
+  @override
+  Stream<String> get events => _events.stream;
+
+  @override
+  Future<String?> consumePendingOpenCallId() async {
+    final id = pendingOpenCallId;
+    pendingOpenCallId = null;
+    return id;
+  }
+
+  @override
+  Future<PendingBlockedHistoryRequest?>
+  consumePendingOpenBlockedHistory() async => null;
+
+  @override
+  Future<CallAnalysisSnapshot> getStatus() async {
+    return CallAnalysisSnapshot(
+      autoSyncEnabled: true,
+      apiBaseUrl: 'http://127.0.0.1:8080',
+      recordingTreeUri: '',
+      lastScanStatus: '',
+      phoneStateGranted: true,
+      callLogGranted: true,
+      audioGranted: true,
+      notificationGranted: true,
+      callScreeningRoleAvailable: callScreeningRoleAvailable,
+      callScreeningRoleHeld: callScreeningRoleHeld,
+      callScreeningEnabled: callScreeningEnabled,
+      contactsPermissionGranted: contactsPermissionGranted,
+      analyzedCalls: List<AnalyzedCallItem>.unmodifiable(_calls),
+      playbackState: const AudioPlaybackState(),
+      blacklistedNumbers: List<String>.unmodifiable(_blacklist),
+    );
+  }
+
+  @override
+  Future<void> saveConfig({
+    required bool autoSyncEnabled,
+    required String apiBaseUrl,
+    int? historyTtlDays,
+  }) async {}
+
+  @override
+  Future<void> setActiveAccount(String? accountKey) async {}
+
+  @override
+  Future<void> setAuthToken(String? token, {String? apiBaseUrl}) async {}
+
+  @override
+  Future<void> uploadWithTranscript({
+    required String id,
+    required String transcript,
+  }) async {}
+
+  @override
+  Future<void> scanLatestNow() async {
+    scanLatestCount += 1;
+  }
+
+  @override
+  Future<void> retryAnalysis(String id) async {}
+
+  @override
+  Future<bool> deleteAnalyzedCall(String id) async => true;
+
+  @override
+  Future<void> clearAnalyzedCalls() async {
+    _calls.clear();
+  }
+
+  @override
+  Future<bool> requestCallScreeningRole() async {
+    roleRequestCount += 1;
+    if (grantRoleOnRequest) {
+      callScreeningRoleHeld = true;
+    }
+    return callScreeningRoleHeld;
+  }
+
+  @override
+  Future<bool?> setNumberBlocked(String number, {required bool blocked}) async {
+    setBlockedCalls.add((number, blocked));
+    final canonical = normalizeCanonicalCallNumber(number);
+    if (canonical.isEmpty) return null;
+    _blacklist.removeWhere(
+      (item) => normalizeCanonicalCallNumber(item) == canonical,
+    );
+    if (blocked) {
+      _blacklist.add(canonical);
+      callScreeningEnabled = true;
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  Future<bool> deleteBlockedCallHistory(String number) async => true;
+
+  @override
+  Future<bool> clearBlockedCallHistory() async => true;
+
+  @override
+  Future<bool> openCallScreeningSettings() async {
+    openSettingsCount += 1;
+    return true;
+  }
+
+  @override
+  Future<bool> requestContactsPermissionIfNeeded() async {
+    contactsRequestCount += 1;
+    return contactsPermissionGranted;
+  }
+
+  @override
+  Future<AudioPlaybackState> playAudio({
+    required String recordId,
+    required String audioUri,
+    required String filename,
+    double speed = 1.0,
+  }) async => const AudioPlaybackState();
+
+  @override
+  Future<AudioPlaybackState> pauseAudio() async => const AudioPlaybackState();
+
+  @override
+  Future<AudioPlaybackState> resumeAudio() async => const AudioPlaybackState();
+
+  @override
+  Future<AudioPlaybackState> seekAudio(int positionMs) async =>
+      const AudioPlaybackState();
+
+  @override
+  Future<AudioPlaybackState> setAudioSpeed(double speed) async =>
+      const AudioPlaybackState();
+
+  @override
+  Future<AudioPlaybackState> getPlaybackState() async =>
+      const AudioPlaybackState();
+
+  @override
+  Future<AudioPlaybackState> stopAudio() async => const AudioPlaybackState();
+}
+
+AndroidPermissionSnapshot _androidSnapshot({
+  bool termsAccepted = false,
+  AndroidPermissionState notifications = AndroidPermissionState.denied,
+  AndroidPermissionState sms = AndroidPermissionState.denied,
+  AndroidPermissionState notificationListener = AndroidPermissionState.denied,
+  AndroidPermissionState phoneState = AndroidPermissionState.denied,
+  AndroidPermissionState callLog = AndroidPermissionState.denied,
+  AndroidPermissionState audio = AndroidPermissionState.denied,
+  AndroidPermissionState callScreeningRole = AndroidPermissionState.denied,
+}) {
+  return AndroidPermissionSnapshot(
+    supported: true,
+    termsAccepted: termsAccepted,
+    notifications: notifications,
+    sms: sms,
+    notificationListener: notificationListener,
+    phoneState: phoneState,
+    callLog: callLog,
+    audio: audio,
+    callScreeningRole: callScreeningRole,
+  );
+}
+
+AnalyzedCallItem _sampleCallRecord({
+  String id = 'rec-1',
+  String number = '0901234567',
+}) {
+  final answered = DateTime(2026, 12, 12, 10, 0);
+  final ended = answered.add(const Duration(seconds: 25));
+  return AnalyzedCallItem(
+    id: id,
+    callNumber: number,
+    direction: CallDirection.incoming,
+    answeredAtMs: answered.millisecondsSinceEpoch,
+    endedAtMs: ended.millisecondsSinceEpoch,
+    durationSec: 25,
+    filename: '$number.m4a',
+    audioUri: 'content://media/external/audio/media/$id',
+    status: CallAnalysisStatus.completed,
+    verdict: CallVerdict.scamRisk,
+    riskScore: 95,
+    tierExecuted: 2,
+    scamType: 'Giả danh công an',
+    summary: 'Yêu cầu chuyển khoản xác minh tài khoản.',
+    transcript: 'A: Chuyển tiền ngay.',
+    evidence: const ['chuyển tiền'],
+    sttLatencyMs: 900,
+    aiLatencyMs: 50,
+    errorMessage: '',
+    updatedAtMs: ended.millisecondsSinceEpoch,
+  );
+}
+
+void _simulateResume(WidgetTester tester) {
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+  tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+}
+
+void main() {
+  testWidgets(
+    '1. First launch on Android gates HomeScreen with TermsConsentScreen, redirects unauthenticated users to LoginScreen on Xác nhận, and popping returns to HomeScreen',
+    (tester) async {
+      final permGateway = _FakePermissionGateway(_androidSnapshot())
+        ..onRequestScope = (scope, current) => current.copyWith(
+          notifications: AndroidPermissionState.granted,
+          sms: AndroidPermissionState.granted,
+        );
+      final callGateway = _FakeCallGateway();
+      addTearDown(callGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          authRepository: _FakeAuthRepository(),
+          restoreSessionOnStart: false,
+          permissionGateway: permGateway,
+          callAnalysisGateway: callGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Điều khoản và quyền bảo vệ'), findsOneWidget);
+      expect(find.text('Cấp quyền'), findsNothing);
+      expect(find.text('Xin quyền'), findsNothing);
+
+      final confirmFinder = find.byKey(
+        const Key('terms_consent_confirm_button'),
+      );
+      expect(tester.widget<FilledButton>(confirmFinder).onPressed, isNull);
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+
+      expect(permGateway.requestedScopes, [AndroidPermissionScope.mandatory]);
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(const Key('terms_consent_checkbox')))
+            .value,
+        isTrue,
+      );
+      expect(tester.widget<FilledButton>(confirmFinder).onPressed, isNotNull);
+
+      await tester.tap(confirmFinder);
+      await tester.pumpAndSettle();
+
+      expect(permGateway.setTermsAcceptedCalls, 1);
+      expect(find.text('Điều khoản và quyền bảo vệ'), findsNothing);
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.text('Đăng nhập'), findsWidgets);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.text('ScamShield'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '1b. Authenticated user goes straight to HomeScreen after confirming TermsConsentScreen without pushing LoginScreen',
+    (tester) async {
+      final permGateway = _FakePermissionGateway(_androidSnapshot())
+        ..onRequestScope = (scope, current) => current.copyWith(
+          notifications: AndroidPermissionState.granted,
+          sms: AndroidPermissionState.granted,
+        );
+      final callGateway = _FakeCallGateway();
+      addTearDown(callGateway.dispose);
+      final authRepo = _FakeAuthRepository(
+        restoredSession: const AuthSession(
+          accessToken: 'saved-access-token',
+          user: AuthUser(username: 'member@test.vn', role: 'REGISTERED_USER'),
+          rememberMe: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          authRepository: authRepo,
+          restoreSessionOnStart: true,
+          permissionGateway: permGateway,
+          callAnalysisGateway: callGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Điều khoản và quyền bảo vệ'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('terms_consent_confirm_button')));
+      await tester.pumpAndSettle();
+
+      expect(permGateway.setTermsAcceptedCalls, 1);
+      expect(find.text('Điều khoản và quyền bảo vệ'), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.text('ScamShield'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '2. Denying mandatory permissions auto-unchecks checkbox, shows missing permissions, and keeps Xác nhận disabled',
+    (tester) async {
+      final permGateway = _FakePermissionGateway(_androidSnapshot())
+        ..onRequestScope = (scope, current) => current.copyWith(
+          notifications: AndroidPermissionState.granted,
+          sms: AndroidPermissionState.denied,
+        );
+      final callGateway = _FakeCallGateway();
+      addTearDown(callGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          restoreSessionOnStart: false,
+          permissionGateway: permGateway,
+          callAnalysisGateway: callGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(const Key('terms_consent_checkbox')))
+            .value,
+        isFalse,
+      );
+      expect(
+        find.byKey(const Key('terms_consent_error_notice')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Tin nhắn SMS'), findsWidgets);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('terms_consent_confirm_button')),
+            )
+            .onPressed,
+        isNull,
+      );
+    },
+  );
+
+  testWidgets(
+    '3. Permanent denial opens App Settings and resuming with granted permissions auto-checks box and enables Xác nhận without looping',
+    (tester) async {
+      final permGateway =
+          _FakePermissionGateway(
+              _androidSnapshot(
+                notifications: AndroidPermissionState.permanentlyDenied,
+                sms: AndroidPermissionState.permanentlyDenied,
+              ),
+            )
+            ..onRequestScope = (scope, current) =>
+                current.copyWith(openedSettings: true);
+      final callGateway = _FakeCallGateway();
+      addTearDown(callGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          restoreSessionOnStart: false,
+          permissionGateway: permGateway,
+          callAnalysisGateway: callGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+
+      expect(permGateway.requestedScopes, [AndroidPermissionScope.mandatory]);
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(const Key('terms_consent_checkbox')))
+            .value,
+        isFalse,
+      );
+      expect(
+        find.byKey(const Key('terms_consent_error_notice')),
+        findsOneWidget,
+      );
+
+      permGateway.snapshot = permGateway.snapshot.copyWith(
+        notifications: AndroidPermissionState.granted,
+        sms: AndroidPermissionState.granted,
+        openedSettings: false,
+      );
+      _simulateResume(tester);
+      await tester.pumpAndSettle();
+
+      expect(permGateway.requestedScopes.length, 1);
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(const Key('terms_consent_checkbox')))
+            .value,
+        isTrue,
+      );
+      expect(find.byKey(const Key('terms_consent_error_notice')), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('terms_consent_confirm_button')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+    },
+  );
+
+  testWidgets(
+    '4. Revoking mandatory permissions in background re-shows TermsConsentScreen on resume, redirects unauthenticated users to LoginScreen, and avoids duplicating LoginScreen when already open',
+    (tester) async {
+      final coldCall = _sampleCallRecord(id: 'deep-hold-1');
+      final permGateway = _FakePermissionGateway(
+        _androidSnapshot(
+          termsAccepted: true,
+          notifications: AndroidPermissionState.granted,
+          sms: AndroidPermissionState.granted,
+        ),
+      );
+      final callGateway = _FakeCallGateway(calls: [coldCall]);
+      addTearDown(callGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          authRepository: _FakeAuthRepository(),
+          restoreSessionOnStart: false,
+          permissionGateway: permGateway,
+          callAnalysisGateway: callGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('ScamShield'), findsOneWidget);
+      expect(find.text('Khôi phục quyền bảo vệ'), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+
+      permGateway.snapshot = permGateway.snapshot.copyWith(
+        sms: AndroidPermissionState.denied,
+      );
+      _simulateResume(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Khôi phục quyền bảo vệ'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('terms_consent_confirm_button')),
+            )
+            .onPressed,
+        isNull,
+      );
+
+      permGateway.onRequestScope = (scope, current) =>
+          current.copyWith(sms: AndroidPermissionState.granted);
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Khôi phục quyền bảo vệ'), findsOneWidget);
+      final confirmButton = find.byKey(
+        const Key('terms_consent_confirm_button'),
+      );
+      expect(tester.widget<FilledButton>(confirmButton).onPressed, isNotNull);
+
+      await tester.tap(confirmButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Khôi phục quyền bảo vệ'), findsNothing);
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.text('Đăng nhập'), findsWidgets);
+
+      permGateway.snapshot = permGateway.snapshot.copyWith(
+        sms: AndroidPermissionState.denied,
+      );
+      _simulateResume(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Khôi phục quyền bảo vệ'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+      await tester.tap(confirmButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Khôi phục quyền bảo vệ'), findsNothing);
+      expect(find.byType(LoginScreen), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.text('ScamShield'), findsOneWidget);
+
+      await tester.tap(find.text('Menu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Đăng nhập'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LoginScreen), findsOneWidget);
+
+      permGateway.snapshot = permGateway.snapshot.copyWith(
+        sms: AndroidPermissionState.denied,
+      );
+      _simulateResume(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('Khôi phục quyền bảo vệ'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+      await tester.tap(confirmButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Khôi phục quyền bảo vệ'), findsNothing);
+      expect(find.byType(LoginScreen), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.text('ScamShield'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '4b. Cold-start deep link is held while TermsConsentScreen blocks and opens once gate clears',
+    (tester) async {
+      final coldCall = _sampleCallRecord(id: 'deep-hold-1');
+      final permGateway = _FakePermissionGateway(_androidSnapshot())
+        ..onRequestScope = (scope, current) => current.copyWith(
+          notifications: AndroidPermissionState.granted,
+          sms: AndroidPermissionState.granted,
+        );
+      final callGateway = _FakeCallGateway(
+        calls: [coldCall],
+        pendingOpenCallId: 'deep-hold-1',
+      );
+      addTearDown(callGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          authRepository: _FakeAuthRepository(),
+          restoreSessionOnStart: false,
+          permissionGateway: permGateway,
+          callAnalysisGateway: callGateway,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Điều khoản và quyền bảo vệ'), findsOneWidget);
+      expect(find.text('Chi tiết cuộc gọi'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('terms_consent_confirm_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Điều khoản và quyền bảo vệ'), findsNothing);
+      expect(find.byType(LoginScreen), findsNothing);
+      expect(find.text('Chi tiết cuộc gọi'), findsOneWidget);
+      expect(find.text('0901 234 567'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '5. CallAnalysisScreen places header above search row with refresh and settings buttons above filters, removes URL config and scan button from empty state and settings, and retries permissions on refresh',
+    (tester) async {
+      final permGateway =
+          _FakePermissionGateway(
+              _androidSnapshot(
+                termsAccepted: true,
+                notifications: AndroidPermissionState.granted,
+                sms: AndroidPermissionState.granted,
+              ),
+            )
+            ..onRequestScope = (scope, current) => current.copyWith(
+              phoneState: AndroidPermissionState.denied,
+              callLog: AndroidPermissionState.denied,
+              audio: AndroidPermissionState.denied,
+            );
+      final callGateway = _FakeCallGateway();
+      addTearDown(callGateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(
+            gateway: callGateway,
+            permissionGateway: permGateway,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(permGateway.requestedScopes, [AndroidPermissionScope.callRuntime]);
+      expect(permGateway.roleRequests, 1);
+
+      expect(find.text('Cấp quyền'), findsNothing);
+      expect(find.text('Xin quyền'), findsNothing);
+      expect(find.text('Chọn thư mục'), findsNothing);
+      expect(find.text('Quét bản ghi âm mới nhất'), findsNothing);
+      expect(
+        find.byKey(const Key('call_missing_permission_notice')),
+        findsOneWidget,
+      );
+
+      final headerTop = tester.getTopLeft(
+        find.text('Phân tích cuộc gọi lừa đảo'),
+      );
+      final searchFinder = find.byKey(const Key('call_analysis_search_field'));
+      final refreshFinder = find.byKey(
+        const Key('call_analysis_refresh_button'),
+      );
+      final settingsFinder = find.byKey(
+        const Key('call_analysis_settings_button'),
+      );
+      final filterFinder = find.byKey(const Key('filter_tab_all'));
+
+      final searchTop = tester.getTopLeft(searchFinder);
+      final filterTop = tester.getTopLeft(filterFinder);
+      expect(headerTop.dy, lessThan(searchTop.dy));
+      expect(searchTop.dy, lessThan(filterTop.dy));
+
+      final searchRect = tester.getRect(searchFinder);
+      final refreshRect = tester.getRect(refreshFinder);
+      final settingsRect = tester.getRect(settingsFinder);
+      expect(refreshRect.left, greaterThanOrEqualTo(searchRect.right));
+      expect(settingsRect.left, greaterThanOrEqualTo(refreshRect.right));
+      expect((refreshRect.center.dy - searchRect.center.dy).abs(), lessThan(8));
+      expect(
+        (settingsRect.center.dy - searchRect.center.dy).abs(),
+        lessThan(8),
+      );
+
+      _simulateResume(tester);
+      await tester.pumpAndSettle();
+      expect(permGateway.requestedScopes.length, 1);
+      expect(permGateway.roleRequests, 1);
+
+      await tester.tap(settingsFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('Xin quyền'), findsNothing);
+      expect(find.text('Chọn thư mục'), findsNothing);
+      expect(find.textContaining('Nguồn ghi âm'), findsNothing);
+      expect(find.text('Quét bản ghi âm mới nhất'), findsNothing);
+      expect(find.textContaining('URL Core Backend'), findsNothing);
+      expect(find.text('Chặn cuộc gọi: Thiếu'), findsOneWidget);
+      Navigator.of(
+        tester.element(find.text('Cài đặt phân tích cuộc gọi')),
+      ).pop();
+      await tester.pumpAndSettle();
+
+      await tester.tap(refreshFinder);
+      await tester.pumpAndSettle();
+      expect(permGateway.requestedScopes.length, 2);
+      expect(callGateway.scanLatestCount, 0);
+
+      ScaffoldMessenger.of(
+        tester.element(find.byType(CallAnalysisScreen)),
+      ).hideCurrentSnackBar();
+      await tester.pumpAndSettle();
+
+      permGateway.onRequestScope = (scope, current) => current.copyWith(
+        phoneState: AndroidPermissionState.granted,
+        callLog: AndroidPermissionState.granted,
+        audio: AndroidPermissionState.granted,
+      );
+      await tester.tap(refreshFinder);
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pumpAndSettle();
+      expect(permGateway.requestedScopes.length, 3);
+      expect(callGateway.scanLatestCount, 1);
+    },
+  );
+
+  testWidgets(
+    '6. CallAnalysisDetailScreen has no Bật chặn button and activates role on tapping action_toggle_blacklist when already blacklisted',
+    (tester) async {
+      final record = _sampleCallRecord(id: 'blk-1', number: '0901234567');
+      final callGateway = _FakeCallGateway(
+        calls: [record],
+        blacklist: const ['0901234567'],
+        callScreeningRoleHeld: false,
+        grantRoleOnRequest: true,
+      );
+      addTearDown(callGateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisDetailScreen(
+            initialRecord: record,
+            gateway: callGateway,
+            initialBlacklisted: true,
+            initialCallScreeningRoleHeld: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('action_enable_call_screening_role')),
+        findsNothing,
+      );
+      expect(find.text('Bật chặn'), findsNothing);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('action_toggle_blacklist')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('action_toggle_blacklist')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+
+      expect(callGateway.roleRequestCount, 1);
+      expect(callGateway.setBlockedCalls, [('0901234567', true)]);
+      expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsOneWidget);
+      expect(find.byKey(const Key('call_detail_blocked_pill')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    '7. Proto screens have zero permission buttons, auto-request on entry, and refresh cleanly on resume',
+    (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const watcherChannel = MethodChannel('scamshield/message_watcher');
+      const screeningChannel = MethodChannel('scamshield/call_screening');
+
+      messenger.setMockMethodCallHandler(watcherChannel, (call) async {
+        if (call.method == 'getStatus') {
+          return <String, Object?>{
+            'enabled': true,
+            'apiBaseUrl': 'http://10.0.2.2:8080/api',
+            'smsPrefixes': const <String>[],
+            'zaloWhitelist': const <String>[],
+            'smsPermissionGranted': true,
+            'notificationPermissionGranted': true,
+            'notificationListenerEnabled': false,
+          };
+        }
+        if (call.method == 'getLogs') return const <Object?>[];
+        return true;
+      });
+      messenger.setMockMethodCallHandler(screeningChannel, (call) async {
+        if (call.method == 'getStatus') {
+          return <String, Object?>{
+            'enabled': true,
+            'blacklist': const <String>[],
+            'callScreeningRoleHeld': false,
+            'notificationPermissionGranted': false,
+          };
+        }
+        if (call.method == 'getLogs') return const <Object?>[];
+        return true;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(watcherChannel, null);
+        messenger.setMockMethodCallHandler(screeningChannel, null);
+      });
+
+      final p1Gateway =
+          _FakePermissionGateway(
+              _androidSnapshot(
+                termsAccepted: true,
+                notifications: AndroidPermissionState.denied,
+                sms: AndroidPermissionState.denied,
+                notificationListener: AndroidPermissionState.denied,
+              ),
+            )
+            ..onRequestScope = (scope, current) => current.copyWith(
+              notifications: AndroidPermissionState.granted,
+              sms: AndroidPermissionState.granted,
+            );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: MessageWatcherProtoScreen(permissionGateway: p1Gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(p1Gateway.requestedScopes, [AndroidPermissionScope.mandatory]);
+      expect(p1Gateway.openListenerSettingsCalls, 1);
+      expect(find.text('Xin quyền SMS + Notif'), findsNothing);
+      expect(find.text('Mở Notification Access'), findsNothing);
+      expect(find.text('Listener: Chưa cấp'), findsOneWidget);
+
+      p1Gateway.snapshot = p1Gateway.snapshot.copyWith(
+        notificationListener: AndroidPermissionState.granted,
+      );
+      _simulateResume(tester);
+      await tester.pumpAndSettle();
+      expect(p1Gateway.openListenerSettingsCalls, 1);
+      expect(find.text('Listener: OK'), findsOneWidget);
+
+      final p2Gateway = _FakePermissionGateway(
+        _androidSnapshot(
+          termsAccepted: true,
+          notifications: AndroidPermissionState.denied,
+          sms: AndroidPermissionState.granted,
+          callScreeningRole: AndroidPermissionState.denied,
+        ),
+      );
+      p2Gateway.onRequestScope = (scope, current) =>
+          current.copyWith(notifications: AndroidPermissionState.granted);
+      p2Gateway.onRequestCallScreeningRole = (current) =>
+          current.copyWith(callScreeningRole: AndroidPermissionState.granted);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallScreeningProtoScreen(permissionGateway: p2Gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(p2Gateway.requestedScopes, [AndroidPermissionScope.notification]);
+      expect(p2Gateway.roleRequests, 1);
+      expect(find.text('Xin quyền Call Screening'), findsNothing);
+      expect(find.text('Xin quyền Thông báo'), findsNothing);
+      expect(find.text('Call Screening Role: OK'), findsOneWidget);
+      expect(find.text('Thông báo: OK'), findsOneWidget);
+    },
+  );
+
+  test(
+    '8. MethodChannelAndroidPermissionGateway parses wire status and falls back to unsupported on MissingPluginException',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('scamshield/android_permissions');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'getStatus') {
+          return <String, Object?>{
+            'supported': true,
+            'termsAccepted': false,
+            'notifications': 'granted',
+            'sms': 'permanently_denied',
+            'notificationListener': 'denied',
+            'phoneState': 'granted',
+            'callLog': 'denied',
+            'audio': 'granted',
+            'callScreeningRole': 'unavailable',
+          };
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      const gateway = MethodChannelAndroidPermissionGateway(forceChannel: true);
+      final parsed = await gateway.getStatus();
+      expect(parsed.supported, isTrue);
+      expect(parsed.termsAccepted, isFalse);
+      expect(parsed.notifications, AndroidPermissionState.granted);
+      expect(parsed.sms, AndroidPermissionState.permanentlyDenied);
+      expect(parsed.hasMandatoryPermanentlyDenied, isTrue);
+      expect(parsed.hasCallScreeningRoleSatisfied, isTrue);
+
+      messenger.setMockMethodCallHandler(channel, null);
+      final fallback = await gateway.getStatus();
+      expect(fallback.supported, isFalse);
+      expect(fallback.requiresTermsGate, isFalse);
+    },
+  );
+}
