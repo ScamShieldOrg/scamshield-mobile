@@ -16,6 +16,10 @@ import 'sms_sender_thread_screen.dart';
 import 'sms_status_badge.dart';
 import 'sms_watcher_settings_sheet.dart';
 
+enum _SmsChannelTab { sms, otherApps }
+
+enum _SmsTabIndicator { none, analyzing, newSafe, newScam }
+
 class SmsAnalysisScreen extends StatefulWidget {
   const SmsAnalysisScreen({
     super.key,
@@ -32,12 +36,19 @@ class SmsAnalysisScreen extends StatefulWidget {
   final SmsAnalysisGateway gateway;
   final AndroidPermissionGateway? permissionGateway;
 
+  @visibleForTesting
+  static void resetTabSeenStateForTest() {
+    _SmsAnalysisScreenState._lastSeenTimestampByTab.clear();
+  }
+
   @override
   State<SmsAnalysisScreen> createState() => _SmsAnalysisScreenState();
 }
 
 class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     with WidgetsBindingObserver {
+  static final Map<_SmsChannelTab, int> _lastSeenTimestampByTab = {};
+
   final _searchController = TextEditingController();
 
   late AndroidPermissionController _permissionController;
@@ -47,6 +58,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   bool _addSheetOpen = false;
 
   SmsAnalysisSnapshot? _snapshot;
+  _SmsChannelTab _activeTab = _SmsChannelTab.sms;
   String _searchQuery = '';
   bool _loading = true;
   bool _fabExtended = true;
@@ -152,6 +164,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     try {
       final snapshot = await widget.gateway.getStatus();
       if (!mounted) return;
+      _updateTabSeenOnSnapshot(snapshot);
       setState(() {
         _snapshot = snapshot;
         _loading = false;
@@ -165,9 +178,63 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     }
   }
 
+  List<WatchedSmsSenderSummary> _sendersForTab(
+    _SmsChannelTab tab, {
+    SmsAnalysisSnapshot? snapshot,
+  }) {
+    final source = snapshot ?? _snapshot;
+    final senders = source?.watchedSenders ?? const <WatchedSmsSenderSummary>[];
+    return senders
+        .where(
+          (sender) =>
+              tab == _SmsChannelTab.sms ? !sender.isZalo : sender.isZalo,
+        )
+        .toList(growable: false);
+  }
+
+  int _maxTimestampForTab(_SmsChannelTab tab, SmsAnalysisSnapshot snapshot) {
+    var maxTs = 0;
+    for (final sender in _sendersForTab(tab, snapshot: snapshot)) {
+      if (sender.latestReceivedAtMs > maxTs) {
+        maxTs = sender.latestReceivedAtMs;
+      }
+    }
+    return maxTs;
+  }
+
+  void _updateTabSeenOnSnapshot(SmsAnalysisSnapshot snapshot) {
+    for (final tab in _SmsChannelTab.values) {
+      final maxTs = _maxTimestampForTab(tab, snapshot);
+      if (tab == _activeTab || !_lastSeenTimestampByTab.containsKey(tab)) {
+        _lastSeenTimestampByTab[tab] = maxTs;
+      }
+    }
+  }
+
+  _SmsTabIndicator _indicatorForTab(_SmsChannelTab tab) {
+    if (tab == _activeTab) return _SmsTabIndicator.none;
+    final tabSenders = _sendersForTab(tab);
+    if (tabSenders.any(
+      (sender) =>
+          sender.hasAnalyzing || sender.latestBadge == SmsUiBadge.analyzing,
+    )) {
+      return _SmsTabIndicator.analyzing;
+    }
+    final lastSeen = _lastSeenTimestampByTab[tab] ?? 0;
+    final unseen = tabSenders
+        .where((sender) => sender.latestReceivedAtMs > lastSeen)
+        .toList(growable: false);
+    if (unseen.isEmpty) return _SmsTabIndicator.none;
+    if (unseen.any((sender) => sender.latestBadge == SmsUiBadge.scamRisk)) {
+      return _SmsTabIndicator.newScam;
+    }
+    return _SmsTabIndicator.newSafe;
+  }
+
   void _maybeAutoOpenAddSheet() {
     final current = _snapshot;
-    if (current == null ||
+    if (_activeTab != _SmsChannelTab.sms ||
+        current == null ||
         current.watchedSenders.isNotEmpty ||
         _didAutoOpenAddSheet ||
         _addSheetOpen ||
@@ -176,7 +243,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     }
     _didAutoOpenAddSheet = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _addSheetOpen) return;
+      if (!mounted || _addSheetOpen || _activeTab != _SmsChannelTab.sms) return;
       if (_snapshot?.watchedSenders.isNotEmpty ?? false) return;
       _openAddWatchedSenderSheet();
     });
@@ -232,14 +299,19 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   }
 
   Future<bool> _confirmAndRemoveSender(WatchedSmsSenderSummary sender) async {
+    final isZalo = sender.isZalo;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         final colors = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
-          title: const Text('Bỏ theo dõi đầu số này?'),
+          title: Text(
+            isZalo ? 'Xóa lịch sử Zalo này?' : 'Bỏ theo dõi đầu số này?',
+          ),
           content: Text(
-            'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ ${sender.displaySender}.',
+            isZalo
+                ? 'Xóa toàn bộ tin nhắn Zalo đã phân tích từ ${sender.displaySender}.'
+                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ ${sender.displaySender}.',
           ),
           actions: [
             TextButton(
@@ -252,7 +324,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                 foregroundColor: colors.onError,
               ),
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Bỏ theo dõi'),
+              child: Text(isZalo ? 'Xóa' : 'Bỏ theo dõi'),
             ),
           ],
         );
@@ -269,16 +341,31 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
-          SnackBar(content: Text('Đã bỏ theo dõi ${sender.displaySender}.')),
+          SnackBar(
+            content: Text(
+              isZalo
+                  ? 'Đã xóa lịch sử Zalo từ ${sender.displaySender}.'
+                  : 'Đã bỏ theo dõi ${sender.displaySender}.',
+            ),
+          ),
         );
     }
     return removed;
   }
 
-  List<WatchedSmsSenderSummary> get _filteredSenders {
+  List<WatchedSmsSenderSummary> get _channelSenders {
     final senders =
         _snapshot?.watchedSenders ?? const <WatchedSmsSenderSummary>[];
     return senders
+        .where(
+          (sender) =>
+              _activeTab == _SmsChannelTab.sms ? !sender.isZalo : sender.isZalo,
+        )
+        .toList(growable: false);
+  }
+
+  List<WatchedSmsSenderSummary> get _filteredSenders {
+    return _channelSenders
         .where((sender) => sender.matchesSearch(_searchQuery))
         .toList(growable: false);
   }
@@ -337,23 +424,29 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
         onSignOut: widget.onSignOut,
         onLightModeChanged: widget.onLightModeChanged,
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        key: const Key('sms_analysis_add_sender_fab'),
-        isExtended: _fabExtended,
-        onPressed: _openAddWatchedSenderSheet,
-        tooltip: 'Chọn đầu số SMS để theo dõi',
-        backgroundColor: isDark
-            ? const Color(0xFF223859)
-            : const Color(0xFFDCEBFF),
-        foregroundColor: isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid,
-        elevation: 3,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        icon: const Icon(Icons.add_rounded),
-        label: const Text(
-          'Theo dõi số',
-          style: TextStyle(fontWeight: FontWeight.w700),
-        ),
-      ),
+      floatingActionButton: _activeTab == _SmsChannelTab.sms
+          ? FloatingActionButton.extended(
+              key: const Key('sms_add_watched_fab'),
+              isExtended: _fabExtended,
+              onPressed: _openAddWatchedSenderSheet,
+              tooltip: 'Chọn đầu số SMS để theo dõi',
+              backgroundColor: isDark
+                  ? const Color(0xFF223859)
+                  : const Color(0xFFDCEBFF),
+              foregroundColor: isDark
+                  ? const Color(0xFF9ACCFF)
+                  : AppTheme.navyMid,
+              elevation: 3,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text(
+                'Theo dõi số',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            )
+          : null,
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -381,7 +474,9 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                       onChanged: (value) =>
                           setState(() => _searchQuery = value),
                       decoration: InputDecoration(
-                        hintText: 'Tìm kiếm đầu số hoặc tên người gửi...',
+                        hintText: _activeTab == _SmsChannelTab.sms
+                            ? 'Tìm kiếm đầu số hoặc tên người gửi'
+                            : 'Tìm kiếm người gửi hoặc ứng dụng',
                         prefixIcon: Icon(
                           Icons.search_rounded,
                           size: 20,
@@ -420,6 +515,30 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                     icon: const Icon(Icons.settings_outlined, size: 21),
                   ),
                 ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: _SmsChannelSegmentedTabs(
+                selected: _activeTab,
+                smsIndicator: _indicatorForTab(_SmsChannelTab.sms),
+                otherAppsIndicator: _indicatorForTab(_SmsChannelTab.otherApps),
+                onSelected: (tab) {
+                  if (tab == _activeTab) return;
+                  setState(() {
+                    _activeTab = tab;
+                    final currentSnapshot = _snapshot;
+                    if (currentSnapshot != null) {
+                      _lastSeenTimestampByTab[tab] = _maxTimestampForTab(
+                        tab,
+                        currentSnapshot,
+                      );
+                    }
+                    if (tab == _SmsChannelTab.sms) {
+                      _fabExtended = true;
+                    }
+                  });
+                },
               ),
             ),
             if (missingLabels.isNotEmpty)
@@ -499,22 +618,31 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
 
   Widget _buildEmptyState(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final hasAnyWatched = _snapshot?.watchedSenders.isNotEmpty ?? false;
-    final isFilteredEmpty = hasAnyWatched && _searchQuery.trim().isNotEmpty;
+    final hasAnyInTab = _channelSenders.isNotEmpty;
+    final isFilteredEmpty = hasAnyInTab && _searchQuery.trim().isNotEmpty;
+    final isOtherApps = _activeTab == _SmsChannelTab.otherApps;
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(28, 56, 28, 96),
       children: [
         Icon(
-          isFilteredEmpty ? Icons.search_off_rounded : Icons.sms_outlined,
+          isFilteredEmpty
+              ? Icons.search_off_rounded
+              : isOtherApps
+              ? Icons.forum_outlined
+              : Icons.sms_outlined,
           size: 46,
           color: colors.onSurfaceVariant,
         ),
         const SizedBox(height: 14),
         Text(
           isFilteredEmpty
-              ? 'Không tìm thấy đầu số phù hợp'
+              ? (isOtherApps
+                    ? 'Không tìm thấy người gửi phù hợp'
+                    : 'Không tìm thấy đầu số phù hợp')
+              : isOtherApps
+              ? 'Chưa có tin nhắn ứng dụng nào được phân tích'
               : 'Chưa có đầu số SMS nào được theo dõi',
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
@@ -523,6 +651,8 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
         Text(
           isFilteredEmpty
               ? 'Thử nhập từ khóa khác để tìm kiếm.'
+              : isOtherApps
+              ? 'Bật theo dõi ứng dụng nhắn tin như Zalo trong phần cài đặt để ScamShield tự động phân tích tin nhắn mới.'
               : 'Chọn các đầu số hoặc tên người gửi bạn muốn ScamShield tự động phân tích khi có tin nhắn mới đến.',
           textAlign: TextAlign.center,
           style: TextStyle(
@@ -541,6 +671,13 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                   },
                   child: const Text('Xóa tìm kiếm'),
                 )
+              : isOtherApps
+              ? FilledButton.icon(
+                  key: const Key('sms_other_apps_open_settings_button'),
+                  onPressed: _openSettingsSheet,
+                  icon: const Icon(Icons.settings_outlined, size: 18),
+                  label: const Text('Mở cài đặt'),
+                )
               : FilledButton.icon(
                   key: const Key('sms_empty_add_button'),
                   onPressed: _openAddWatchedSenderSheet,
@@ -549,6 +686,146 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                 ),
         ),
       ],
+    );
+  }
+}
+
+class _SmsChannelSegmentedTabs extends StatelessWidget {
+  const _SmsChannelSegmentedTabs({
+    required this.selected,
+    required this.onSelected,
+    this.smsIndicator = _SmsTabIndicator.none,
+    this.otherAppsIndicator = _SmsTabIndicator.none,
+  });
+
+  final _SmsChannelTab selected;
+  final ValueChanged<_SmsChannelTab> onSelected;
+  final _SmsTabIndicator smsIndicator;
+  final _SmsTabIndicator otherAppsIndicator;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final trackColor = isDark
+        ? const Color(0xFF1A2438)
+        : const Color(0xFFEEF1F6);
+    final activeBg = isDark ? const Color(0xFF2B3B58) : Colors.white;
+    final activeFg = isDark ? const Color(0xFFEAF1FF) : AppTheme.navy;
+    final inactiveFg = Theme.of(context).colorScheme.onSurfaceVariant;
+
+    Widget buildIndicator(_SmsChannelTab tab, _SmsTabIndicator indicator) {
+      switch (indicator) {
+        case _SmsTabIndicator.none:
+          return const SizedBox.shrink();
+        case _SmsTabIndicator.analyzing:
+          return Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: SizedBox(
+              key: Key('sms_tab_analyzing_indicator_${tab.name}'),
+              width: 10,
+              height: 10,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: isDark ? AppTheme.shieldBlue : AppTheme.blue,
+              ),
+            ),
+          );
+        case _SmsTabIndicator.newScam:
+        case _SmsTabIndicator.newSafe:
+          final dotColor = indicator == _SmsTabIndicator.newScam
+              ? AppTheme.error
+              : AppTheme.blue;
+          return Padding(
+            padding: const EdgeInsets.only(left: 6),
+            child: Container(
+              key: Key('sms_tab_new_indicator_${tab.name}'),
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+          );
+      }
+    }
+
+    Widget buildTab(
+      _SmsChannelTab tab,
+      String label,
+      Key key,
+      _SmsTabIndicator indicator,
+    ) {
+      final active = tab == selected;
+      return Expanded(
+        child: GestureDetector(
+          key: key,
+          onTap: () => onSelected(tab),
+          behavior: HitTestBehavior.opaque,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              color: active ? activeBg : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+              boxShadow: active && !isDark
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.06),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      color: active ? activeFg : inactiveFg,
+                    ),
+                  ),
+                ),
+                buildIndicator(tab, indicator),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: trackColor,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        children: [
+          buildTab(
+            _SmsChannelTab.sms,
+            'SMS',
+            const Key('sms_screen_tab_sms'),
+            smsIndicator,
+          ),
+          buildTab(
+            _SmsChannelTab.otherApps,
+            'Ứng dụng khác',
+            const Key('sms_screen_tab_other_apps'),
+            otherAppsIndicator,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -596,20 +873,56 @@ class _WatchedSmsSenderRow extends StatelessWidget {
                   Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          sender.displaySender,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: isScam
-                                ? (isDark
-                                      ? const Color(0xFFFCA5A5)
-                                      : AppTheme.error)
-                                : colors.onSurface,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                sender.displaySender,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: isScam
+                                      ? (isDark
+                                            ? const Color(0xFFFCA5A5)
+                                            : AppTheme.error)
+                                      : colors.onSurface,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (sender.isZalo) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                key: Key(
+                                  'watched_sender_zalo_badge_${sender.canonicalSender}',
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? const Color(0xFF1D3352)
+                                      : const Color(0xFFEAF3FF),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  'Zalo',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: isDark
+                                        ? const Color(0xFF9ACCFF)
+                                        : AppTheme.navyMid,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                       if (timeLabel.isNotEmpty) ...[
@@ -678,6 +991,22 @@ class _WatchedSmsSenderRow extends StatelessWidget {
                             ),
                           ),
                       ],
+                    ),
+                  ],
+                  if (latestBadge == SmsUiBadge.analyzing) ...[
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        key: Key(
+                          'watched_sender_analyzing_bar_${sender.canonicalSender}',
+                        ),
+                        minHeight: 2.5,
+                        color: isDark ? AppTheme.shieldBlue : AppTheme.blue,
+                        backgroundColor: isDark
+                            ? const Color(0xFF1F3250)
+                            : const Color(0xFFE0ECF8),
+                      ),
                     ),
                   ],
                 ],

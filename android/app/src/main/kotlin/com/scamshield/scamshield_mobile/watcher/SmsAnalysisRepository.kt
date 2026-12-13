@@ -227,9 +227,23 @@ class SmsAnalysisRepository internal constructor(
             val key = normalizeAccountKey(accountKey) ?: return false
             var deleted = false
             database.runInTransaction {
-                val deletedMsgs = dao.deleteMessagesForSender(key, canonical)
-                val deletedSender = dao.deleteWatchedSender(key, canonical)
-                deleted = deletedSender > 0 || deletedMsgs > 0
+                if (canonical.startsWith("ZALO:", ignoreCase = true)) {
+                    val deletedPrefixed = dao.deleteMessagesForSender(key, canonical)
+                    val legacyCanonical = canonical.substring(5).trim()
+                    var deletedLegacy = 0
+                    if (legacyCanonical.isNotEmpty()) {
+                        val legacyZalo = dao.getMessagesForSender(key, legacyCanonical)
+                            .filter { it.source == AnalyzedSmsEntity.SOURCE_ZALO }
+                        for (msg in legacyZalo) {
+                            deletedLegacy += dao.deleteMessageById(key, msg.id)
+                        }
+                    }
+                    deleted = deletedPrefixed > 0 || deletedLegacy > 0
+                } else {
+                    val deletedMsgs = dao.deleteMessagesForSender(key, canonical)
+                    val deletedSender = dao.deleteWatchedSender(key, canonical)
+                    deleted = deletedSender > 0 || deletedMsgs > 0
+                }
             }
             if (deleted) {
                 notifyListeners()
@@ -256,8 +270,16 @@ class SmsAnalysisRepository internal constructor(
     ): List<Map<String, Any?>> {
         val key = normalizeAccountKey(accountKey) ?: return emptyList()
         val watched = dao.getWatchedSenders(key)
-        if (watched.isEmpty()) return emptyList()
-        val messagesBySender = dao.getAllMessagesForAccount(key).groupBy { it.canonicalSender }
+        val allMessages = dao.getAllMessagesForAccount(key)
+        val smsMessagesBySender = allMessages
+            .filter { it.source != AnalyzedSmsEntity.SOURCE_ZALO }
+            .groupBy { it.canonicalSender }
+        val zaloMessagesBySender = allMessages
+            .filter { it.source == AnalyzedSmsEntity.SOURCE_ZALO }
+            .groupBy { canonicalizeZaloSender(it.canonicalSender.ifBlank { it.rawSender }) }
+            .filterKeys { it.isNotEmpty() }
+
+        if (watched.isEmpty() && zaloMessagesBySender.isEmpty()) return emptyList()
 
         data class SummaryRow(
             val sortKeyMs: Long,
@@ -265,8 +287,8 @@ class SmsAnalysisRepository internal constructor(
             val map: Map<String, Any?>,
         )
 
-        val rows = watched.map { sender ->
-            val messages = messagesBySender[sender.canonicalSender].orEmpty()
+        val smsRows = watched.map { sender ->
+            val messages = smsMessagesBySender[sender.canonicalSender].orEmpty()
             val latest = messages.maxWithOrNull(
                 compareBy<AnalyzedSmsEntity> { it.receivedAtMs }
                     .thenBy { it.updatedAtMs }
@@ -287,6 +309,7 @@ class SmsAnalysisRepository internal constructor(
                 sortKeyMs = maxOf(latestTimestampMs, sender.createdAtMs),
                 canonicalSender = sender.canonicalSender,
                 map = mapOf(
+                    "source" to AnalyzedSmsEntity.SOURCE_SMS,
                     "canonicalSender" to sender.canonicalSender,
                     "displaySender" to sender.displaySender,
                     "rawSender" to sender.displaySender,
@@ -307,7 +330,55 @@ class SmsAnalysisRepository internal constructor(
             )
         }
 
-        return rows
+        val zaloRows = zaloMessagesBySender.mapNotNull { (canonical, messages) ->
+            val latest = messages.maxWithOrNull(
+                compareBy<AnalyzedSmsEntity> { it.receivedAtMs }
+                    .thenBy { it.updatedAtMs }
+                    .thenBy { it.id },
+            ) ?: return@mapNotNull null
+            val earliest = messages.minWithOrNull(
+                compareBy<AnalyzedSmsEntity> { it.receivedAtMs }
+                    .thenBy { it.updatedAtMs }
+                    .thenBy { it.id },
+            ) ?: latest
+            val displayName = latest.rawSender.trim().ifBlank { "Zalo" }
+            val scamCount = messages.count { msg ->
+                msg.status == AnalyzedSmsEntity.STATUS_COMPLETED &&
+                    MessageFilter.isHighRiskVerdict(msg.verdict)
+            }
+            val unanalyzedCount = messages.count { msg ->
+                msg.status != AnalyzedSmsEntity.STATUS_COMPLETED
+            }
+            val hasAnalyzing = messages.any { msg ->
+                msg.status == AnalyzedSmsEntity.STATUS_ANALYZING
+            }
+            val latestTimestampMs = latest.receivedAtMs
+            SummaryRow(
+                sortKeyMs = maxOf(latestTimestampMs, earliest.receivedAtMs),
+                canonicalSender = canonical,
+                map = mapOf(
+                    "source" to AnalyzedSmsEntity.SOURCE_ZALO,
+                    "canonicalSender" to canonical,
+                    "displaySender" to displayName,
+                    "rawSender" to displayName,
+                    "contactName" to "",
+                    "createdAtMs" to earliest.receivedAtMs,
+                    "addedAtMs" to earliest.receivedAtMs,
+                    "updatedAtMs" to latest.updatedAtMs,
+                    "messageCount" to messages.size,
+                    "latestMessageId" to latest.id,
+                    "latestBody" to latest.body,
+                    "latestTimestampMs" to latestTimestampMs,
+                    "latestStatus" to latest.status,
+                    "latestVerdict" to latest.verdict.ifBlank { null },
+                    "scamCount" to scamCount,
+                    "unanalyzedCount" to unanalyzedCount,
+                    "hasAnalyzing" to hasAnalyzing,
+                ),
+            )
+        }
+
+        return (smsRows + zaloRows)
             .sortedWith(
                 compareByDescending<SummaryRow> { it.sortKeyMs }
                     .thenBy { it.canonicalSender },
@@ -344,7 +415,33 @@ class SmsAnalysisRepository internal constructor(
         val canonical = MessageFilter.normalizeSender(canonicalSender)
             .ifEmpty { canonicalSender.trim() }
         if (canonical.isEmpty()) return emptyList()
+        if (canonical.startsWith("ZALO:", ignoreCase = true)) {
+            val prefixed = dao.getMessagesForSender(key, canonical)
+            val legacyCanonical = canonical.substring(5).trim()
+            val legacy = if (legacyCanonical.isNotEmpty()) {
+                dao.getMessagesForSender(key, legacyCanonical)
+                    .filter { it.source == AnalyzedSmsEntity.SOURCE_ZALO }
+            } else {
+                emptyList()
+            }
+            if (legacy.isEmpty()) return prefixed
+            return (prefixed + legacy)
+                .distinctBy { it.id }
+                .sortedWith(compareBy<AnalyzedSmsEntity> { it.receivedAtMs }.thenBy { it.id })
+        }
         return dao.getMessagesForSender(key, canonical)
+            .filter { it.source != AnalyzedSmsEntity.SOURCE_ZALO }
+    }
+
+    private fun canonicalizeZaloSender(rawOrCanonical: String): String {
+        val trimmed = rawOrCanonical.trim()
+        val withoutPrefix = if (trimmed.startsWith("ZALO:", ignoreCase = true)) {
+            trimmed.substring(5).trim()
+        } else {
+            trimmed
+        }
+        val normalized = MessageFilter.normalizeSender(withoutPrefix).ifEmpty { withoutPrefix }
+        return if (normalized.isEmpty()) "" else "ZALO:$normalized"
     }
 
     fun getMessageById(

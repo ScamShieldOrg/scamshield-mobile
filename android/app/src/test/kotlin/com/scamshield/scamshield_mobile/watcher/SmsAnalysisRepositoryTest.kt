@@ -1,5 +1,6 @@
 package com.scamshield.scamshield_mobile.watcher
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -467,6 +468,356 @@ class SmsAnalysisRepositoryTest {
                 launchIntent.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID),
             )
         } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun backgroundClientAnalyzesHighRiskZaloPersistsRecordAndPostsDeepLinkAlert() {
+        assertTrue(repository.saveSettings(smsEnabled = true, zaloEnabled = true, zaloWhitelist = listOf("Gia dinh")))
+        WatcherStore.saveAuthToken(context, "jwt-zalo-token")
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/scam-checks") { exchange ->
+            val requestBody = String(exchange.requestBody.readBytes(), Charsets.UTF_8)
+            val isScam = requestBody.contains("chuyển tiền")
+            val payload = if (isScam) {
+                """
+                {
+                  "isSuccess": true,
+                  "data": {
+                    "checkId": 888,
+                    "verdict": "SCAM_RISK",
+                    "decidedByStage": "AI_TIER_2",
+                    "categoryCode": "SOCIAL_ENGINEERING",
+                    "confidence": 0.93,
+                    "explanation": "Dấu hiệu lừa đảo chuyển tiền qua Zalo.",
+                    "safetyGuidance": "Gọi xác nhận trực tiếp trước khi chuyển tiền.",
+                    "aiDetails": {
+                      "tierExecuted": 2,
+                      "verdict": {
+                        "riskLevel": "SCAM_RISK",
+                        "riskScore": 93.0,
+                        "scamType": "Lừa đảo mạo danh người quen",
+                        "summary": "Tin nhắn Zalo yêu cầu chuyển tiền đáng ngờ."
+                      }
+                    }
+                  }
+                }
+                """.trimIndent()
+            } else {
+                """
+                {
+                  "isSuccess": true,
+                  "data": {
+                    "checkId": 889,
+                    "verdict": "LOW_RISK",
+                    "decidedByStage": "AI_TIER_1",
+                    "explanation": "Tin nhắn trò chuyện bình thường."
+                  }
+                }
+                """.trimIndent()
+            }.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        try {
+            WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
+
+            // Low-risk Zalo message persists to DB and posts safe notification with deep-link recordId
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.ZALO,
+                    sender = "Hiếu San",
+                    body = "Chiều nay 3h họp nhóm ở văn phòng nhé",
+                    receivedAtMs = 10_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val safeMessages = repository.getMessagesForSender("ZALO:HIẾU SAN")
+            assertEquals(1, safeMessages.size)
+            val safeRecord = safeMessages.single()
+            assertEquals(AnalyzedSmsEntity.SOURCE_ZALO, safeRecord.source)
+            assertEquals("LOW_RISK", safeRecord.verdict)
+            assertEquals("Hiếu San", safeRecord.rawSender)
+
+            val safeSbn = manager.activeNotifications.firstOrNull {
+                it.id == ScamShieldNotificationPublisher.ID_WATCHER_ALERT &&
+                    it.tag == "watcher_sms:${safeRecord.id}"
+            }
+            assertNotNull(safeSbn)
+            val safeTitle = safeSbn!!.notification.extras
+                .getCharSequence(Notification.EXTRA_TITLE)
+                ?.toString()
+                .orEmpty()
+            assertEquals("Tin nhắn Zalo an toàn: Hiếu San", safeTitle)
+            val safeLaunchIntent = shadowOf(safeSbn.notification.contentIntent).savedIntent
+            assertEquals(ScamShieldNotificationPublisher.ACTION_OPEN_SMS_DETAIL, safeLaunchIntent.action)
+            assertEquals(
+                safeRecord.id,
+                safeLaunchIntent.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID),
+            )
+
+            // High-risk Zalo message from same sender persists with SOURCE_ZALO and posts alert notification with recordId
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.ZALO,
+                    sender = "Hiếu San",
+                    body = "hế lô thằng cu e chuyển tiền vào tài khoản của t nhé",
+                    receivedAtMs = 20_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+
+            val watcherSbn = manager.activeNotifications.firstOrNull {
+                it.id == ScamShieldNotificationPublisher.ID_WATCHER_ALERT &&
+                    it.tag != "watcher_sms:${safeRecord.id}"
+            }
+            assertNotNull(watcherSbn)
+            val alertTitle = watcherSbn!!.notification.extras
+                .getCharSequence(Notification.EXTRA_TITLE)
+                ?.toString()
+                .orEmpty()
+            assertEquals("Cảnh báo Zalo lừa đảo: Hiếu San", alertTitle)
+            val launchIntent = shadowOf(watcherSbn.notification.contentIntent).savedIntent
+            assertEquals(ScamShieldNotificationPublisher.ACTION_OPEN_SMS_DETAIL, launchIntent.action)
+            val recordId = launchIntent.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID)
+            assertNotNull(recordId)
+            assertTrue(recordId!!.isNotBlank())
+
+            val persisted = repository.getMessageById(recordId)
+            assertNotNull(persisted)
+            assertEquals(AnalyzedSmsEntity.SOURCE_ZALO, persisted!!.source)
+            assertEquals("ZALO:HIẾU SAN", persisted.canonicalSender)
+            assertEquals(AnalyzedSmsEntity.STATUS_COMPLETED, persisted.status)
+            assertEquals("SCAM_RISK", persisted.verdict)
+            assertEquals("Hiếu San", persisted.rawSender)
+            assertEquals("hế lô thằng cu e chuyển tiền vào tài khoản của t nhé", persisted.body)
+            assertEquals("888", persisted.checkId)
+            assertEquals(93.0, persisted.riskScore, 0.001)
+
+            // Summary includes Zalo sender even when watched_sms_senders is empty
+            val summaries = repository.getWatchedSenderSummaries()
+            assertEquals(1, summaries.size)
+            val zaloSummary = summaries.single()
+            assertEquals(AnalyzedSmsEntity.SOURCE_ZALO, zaloSummary["source"])
+            assertEquals("ZALO:HIẾU SAN", zaloSummary["canonicalSender"])
+            assertEquals("Hiếu San", zaloSummary["displaySender"])
+            assertEquals("Hiếu San", zaloSummary["rawSender"])
+            assertEquals(2, zaloSummary["messageCount"])
+            assertEquals(1, zaloSummary["scamCount"])
+            assertEquals("hế lô thằng cu e chuyển tiền vào tài khoản của t nhé", zaloSummary["latestBody"])
+            assertEquals(20_000L, zaloSummary["latestTimestampMs"])
+            assertEquals("SCAM_RISK", zaloSummary["latestVerdict"])
+
+            // Thread lookup and deletion work cleanly for Zalo canonicals
+            val allZaloForSender = repository.getMessagesForSender("ZALO:HIẾU SAN")
+            assertEquals(2, allZaloForSender.size)
+            assertEquals(listOf("LOW_RISK", "SCAM_RISK"), allZaloForSender.map { it.verdict })
+
+            assertTrue(repository.removeWatchedSender("ZALO:HIẾU SAN"))
+            assertTrue(repository.getMessagesForSender("ZALO:HIẾU SAN").isEmpty())
+            assertTrue(repository.getWatchedSenderSummaries().isEmpty())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun summariesCombineSmsAndZaloWithoutCollisionAndSortByLatestTimestamp() {
+        nowMs.set(5_000L)
+        repository.addWatchedSenders(listOf(WatchedSenderInput("Hiếu San")))
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-1",
+                canonicalSender = "HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_SMS,
+                body = "Tin SMS thuong",
+                receivedAtMs = 10_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                updatedAtMs = 10_100L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-1",
+                canonicalSender = "ZALO:HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "Tin Zalo canh bao",
+                receivedAtMs = 30_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 30_100L,
+            ),
+        )
+
+        val summaries = repository.getWatchedSenderSummaries()
+        assertEquals(2, summaries.size)
+        assertEquals(AnalyzedSmsEntity.SOURCE_ZALO, summaries[0]["source"])
+        assertEquals("ZALO:HIẾU SAN", summaries[0]["canonicalSender"])
+        assertEquals("Hiếu San", summaries[0]["displaySender"])
+        assertEquals(1, summaries[0]["messageCount"])
+        assertEquals(1, summaries[0]["scamCount"])
+
+        assertEquals(AnalyzedSmsEntity.SOURCE_SMS, summaries[1]["source"])
+        assertEquals("HIẾU SAN", summaries[1]["canonicalSender"])
+        assertEquals("Hiếu San", summaries[1]["displaySender"])
+        assertEquals(1, summaries[1]["messageCount"])
+        assertEquals(0, summaries[1]["scamCount"])
+    }
+
+    @Test
+    fun legacyUnprefixedAndPrefixedZaloRecordsMergeIntoSingleThreadAndDeleteTogether() {
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-legacy",
+                canonicalSender = "HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "mai bamos 15h chỗ cũ nhé cu",
+                receivedAtMs = 10_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 10_100L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-prefixed",
+                canonicalSender = "ZALO:HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "tin moi hon",
+                receivedAtMs = 20_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 20_100L,
+            ),
+        )
+
+        val summaries = repository.getWatchedSenderSummaries()
+        assertEquals(1, summaries.size)
+        assertEquals("ZALO:HIẾU SAN", summaries.single()["canonicalSender"])
+        assertEquals(2, summaries.single()["messageCount"])
+        assertEquals("tin moi hon", summaries.single()["latestBody"])
+
+        val messages = repository.getMessagesForSender("ZALO:HIẾU SAN")
+        assertEquals(listOf("zalo-legacy", "zalo-prefixed"), messages.map { it.id })
+
+        assertTrue(repository.removeWatchedSender("ZALO:HIẾU SAN"))
+        assertTrue(repository.getMessagesForSender("ZALO:HIẾU SAN").isEmpty())
+        assertTrue(repository.getWatchedSenderSummaries().isEmpty())
+    }
+
+    @Test
+    fun backgroundClientZaloPersistsAnalyzingBeforeHttpResponseAndHandlesFailure() {
+        assertTrue(repository.saveSettings(smsEnabled = true, zaloEnabled = true, zaloWhitelist = emptyList()))
+        WatcherStore.saveAuthToken(context, "jwt-zalo-loading")
+
+        val observedInFlightStatuses = CopyOnWriteArrayList<Pair<String?, Boolean?>>()
+        val failNext = AtomicInteger(0)
+        val notifications = AtomicInteger(0)
+        val listener: () -> Unit = { notifications.incrementAndGet() }
+        repository.addListener(listener)
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/scam-checks") { exchange ->
+            val inFlightSummary = repository.getWatchedSenderSummaries()
+                .firstOrNull { it["canonicalSender"] == "ZALO:HIẾU SAN" }
+            observedInFlightStatuses.add(
+                (inFlightSummary?.get("latestStatus") as? String) to
+                    (inFlightSummary?.get("hasAnalyzing") as? Boolean),
+            )
+            exchange.requestBody.readBytes()
+            if (failNext.get() == 1) {
+                val errPayload = """{"message":"Backend unavailable"}""".toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(500, errPayload.size.toLong())
+                exchange.responseBody.use { it.write(errPayload) }
+            } else {
+                val okPayload = """
+                    {
+                      "isSuccess": true,
+                      "data": {
+                        "checkId": 901,
+                        "verdict": "SCAM_RISK",
+                        "decidedByStage": "AI_TIER_1",
+                        "explanation": "Lừa đảo."
+                      }
+                    }
+                """.trimIndent().toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, okPayload.size.toLong())
+                exchange.responseBody.use { it.write(okPayload) }
+            }
+        }
+        server.start()
+        try {
+            WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
+
+            // 1. Success path: STATUS_ANALYZING persisted before HTTP response, then STATUS_COMPLETED
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.ZALO,
+                    sender = "Hiếu San",
+                    body = "Chuyển tiền gấp nhé",
+                    receivedAtMs = 10_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+            assertEquals(
+                listOf(AnalyzedSmsEntity.STATUS_ANALYZING to true),
+                observedInFlightStatuses,
+            )
+            assertTrue("Expected at least 2 store notifications (analyzing + completed)", notifications.get() >= 2)
+            val completedRecord = repository.getMessagesForSender("ZALO:HIẾU SAN").single()
+            assertEquals(AnalyzedSmsEntity.STATUS_COMPLETED, completedRecord.status)
+            assertEquals("SCAM_RISK", completedRecord.verdict)
+
+            // 2. HTTP error path: STATUS_ANALYZING persisted before HTTP response, then STATUS_FAILED
+            failNext.set(1)
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.ZALO,
+                    sender = "Hiếu San",
+                    body = "Tin nhắn lỗi máy chủ",
+                    receivedAtMs = 20_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+            assertEquals(
+                listOf(
+                    AnalyzedSmsEntity.STATUS_ANALYZING to true,
+                    AnalyzedSmsEntity.STATUS_ANALYZING to true,
+                ),
+                observedInFlightStatuses,
+            )
+            val messages = repository.getMessagesForSender("ZALO:HIẾU SAN")
+            assertEquals(2, messages.size)
+            val failedRecord = messages.last()
+            assertEquals(AnalyzedSmsEntity.STATUS_FAILED, failedRecord.status)
+            assertEquals(AnalyzedSmsEntity.ERROR_TYPE_ANALYSIS, failedRecord.errorType)
+            assertTrue(failedRecord.errorMessage.isNotBlank())
+        } finally {
+            repository.removeListener(listener)
             server.stop(0)
         }
     }

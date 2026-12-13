@@ -144,6 +144,13 @@ class _FakeSmsAnalysisGateway implements SmsAnalysisGateway {
     emitEvent('records_changed');
   }
 
+  void setWatchedSenders(List<WatchedSmsSenderSummary> next) {
+    _watchedSenders
+      ..clear()
+      ..addAll(next);
+    emitEvent('records_changed');
+  }
+
   void dispose() {
     _events.close();
   }
@@ -689,6 +696,10 @@ void main() {
   });
 
   group('SmsAnalysisScreen & 3-tier UI', () {
+    setUp(() {
+      SmsAnalysisScreen.resetTabSeenStateForTest();
+    });
+
     testWidgets(
       '1. Empty watched list auto-opens AddWatchedSmsSenderSheet once and shows empty state after dismiss',
       (tester) async {
@@ -740,7 +751,7 @@ void main() {
     );
 
     testWidgets(
-      '2. AddWatchedSmsSenderSheet supports multi-select recent senders + manual alphanumeric/number input without showing SMS bodies',
+      '2. AddWatchedSmsSenderSheet supports default single-tap watch/unwatch and inline manual watch with zero checkboxes',
       (tester) async {
         final smsGateway = _FakeSmsAnalysisGateway(
           watchedSenders: const [
@@ -784,54 +795,266 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.byKey(const Key('sms_analysis_add_sender_fab')));
+        await tester.tap(find.byKey(const Key('sms_add_watched_fab')));
         await tester.pumpAndSettle();
 
+        // Zero checkboxes in default mode
+        expect(find.byType(Checkbox), findsNothing);
         expect(
-          find.byKey(const Key('recent_sms_watched_badge_MOBIFONE')),
+          find.byKey(const Key('recent_sms_unwatch_button_MOBIFONE')),
           findsOneWidget,
         );
-        expect(find.text('Đang theo dõi'), findsOneWidget);
+        expect(
+          find.byKey(const Key('recent_sms_watch_button_1899')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('recent_sms_watch_button_0987654321')),
+          findsOneWidget,
+        );
 
+        // Already-watched row has dimmed details (0.56) and full-opacity button
+        final watchedRowOpacity = tester.widget<Opacity>(
+          find.descendant(
+            of: find.byKey(const Key('recent_sms_row_MOBIFONE')),
+            matching: find.byType(Opacity),
+          ),
+        );
+        expect(watchedRowOpacity.opacity, closeTo(0.56, 0.001));
+
+        // Inline manual watch action card
         await tester.enterText(
           find.byKey(const Key('add_watched_sms_input')),
           'BoCT-KMTTQG',
         );
         await tester.pumpAndSettle();
-
-        await tester.tap(
-          find.byKey(const Key('add_watched_sms_manual_add_button')),
-        );
-        await tester.pumpAndSettle();
         expect(
-          find.byKey(const Key('manual_sms_chip_BOCT-KMTTQG')),
+          find.byKey(const Key('add_watched_manual_action_card')),
           findsOneWidget,
         );
-
-        await tester.tap(find.byKey(const Key('recent_sms_checkbox_1899')));
-        await tester.pumpAndSettle();
-        final secondCheckbox = find.byKey(
-          const Key('recent_sms_checkbox_0987654321'),
-        );
-        await tester.ensureVisible(secondCheckbox);
-        await tester.pumpAndSettle();
-        await tester.tap(secondCheckbox);
-        await tester.pumpAndSettle();
-
-        expect(find.text('Theo dõi (3) đầu số'), findsOneWidget);
         await tester.tap(
-          find.byKey(const Key('add_watched_sms_submit_button')),
+          find.byKey(const Key('add_watched_manual_watch_button')),
         );
         await tester.pumpAndSettle();
 
         expect(smsGateway.addWatchedCalls, hasLength(1));
-        final submitted = smsGateway.addWatchedCalls.single;
         expect(
-          submitted.map((s) => normalizeSmsSender(s.rawSender)).toSet(),
-          equals({'1899', '0987654321', 'BOCT-KMTTQG'}),
+          normalizeSmsSender(smsGateway.addWatchedCalls.last.single.rawSender),
+          'BOCT-KMTTQG',
         );
+
+        // Single-tap watch on recent unwatched sender 1899 in-place
+        await tester.tap(find.byKey(const Key('recent_sms_watch_button_1899')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('recent_sms_unwatch_button_1899')),
+          findsOneWidget,
+        );
+
+        // Single-tap unwatch on MOBIFONE opens confirmation dialog and unwatches in-place
+        await tester.tap(
+          find.byKey(const Key('recent_sms_unwatch_button_MOBIFONE')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Bỏ theo dõi đầu số này?'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('confirm_unwatch_sms_dialog_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(smsGateway.removedSenders, contains('MOBIFONE'));
+        expect(
+          find.byKey(const Key('recent_sms_watch_button_MOBIFONE')),
+          findsOneWidget,
+        );
+
+        // Close sheet and verify parent screen synced immediately
+        await tester.tap(find.byKey(const Key('add_watched_sms_close_button')));
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const Key('watched_sender_row_BOCT-KMTTQG')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('watched_sender_row_1899')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('watched_sender_row_MOBIFONE')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      '2b. AddWatchedSmsSenderSheet 200ms hold enters same-kind multi-select with left-side ticks, blocks opposite kind, and supports Chọn hết + batch watch/unwatch',
+      (tester) async {
+        final smsGateway = _FakeSmsAnalysisGateway(
+          watchedSenders: const [
+            WatchedSmsSenderSummary(
+              canonicalSender: 'MOBIFONE',
+              rawSender: 'MobiFone',
+            ),
+            WatchedSmsSenderSummary(
+              canonicalSender: 'VIETTEL',
+              rawSender: 'Viettel',
+            ),
+          ],
+          recentResult: const RecentSmsSenderListResult(
+            items: [
+              RecentSmsSenderItem(
+                canonicalSender: 'MOBIFONE',
+                rawSender: 'MobiFone',
+                latestTimestampMs: 1765000000000,
+              ),
+              RecentSmsSenderItem(
+                canonicalSender: 'VIETTEL',
+                rawSender: 'Viettel',
+                latestTimestampMs: 1765000000500,
+              ),
+              RecentSmsSenderItem(
+                canonicalSender: '1899',
+                rawSender: '1899',
+                latestTimestampMs: 1765000001000,
+              ),
+              RecentSmsSenderItem(
+                canonicalSender: '0987654321',
+                rawSender: '0987654321',
+                contactName: 'Người lạ',
+                latestTimestampMs: 1765000002000,
+              ),
+            ],
+          ),
+        );
+        final permGateway = _FakePermissionGateway();
+        addTearDown(smsGateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SmsAnalysisScreen(
+              gateway: smsGateway,
+              permissionGateway: permGateway,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('sms_add_watched_fab')));
+        await tester.pumpAndSettle();
+
+        // 200ms hold on unwatched row 1899 enters unwatched multi-select
+        final row1899 = find.byKey(const Key('recent_sms_row_1899'));
+        final hold1 = await tester.startGesture(tester.getCenter(row1899));
+        await tester.pump(const Duration(milliseconds: 220));
+        await hold1.up();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(Checkbox), findsNothing);
+        expect(find.text('Đã chọn 1 đầu số'), findsOneWidget);
+        expect(
+          find.byKey(const Key('recent_sms_selected_tick_1899')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('recent_sms_selected_tick_0987654321')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('recent_sms_watch_button_1899')),
+          findsNothing,
+        );
+
+        // Opposite-kind watched row is dimmed to 0.4 and ignores tap
+        final oppositeOpacity = tester.widget<Opacity>(
+          find
+              .descendant(
+                of: find.byKey(const Key('recent_sms_row_MOBIFONE')),
+                matching: find.byType(Opacity),
+              )
+              .first,
+        );
+        expect(oppositeOpacity.opacity, closeTo(0.4, 0.001));
+        await tester.tap(find.byKey(const Key('recent_sms_row_MOBIFONE')));
+        await tester.pumpAndSettle();
+        expect(find.text('Đã chọn 1 đầu số'), findsOneWidget);
+        expect(
+          find.byKey(const Key('recent_sms_selected_tick_MOBIFONE')),
+          findsNothing,
+        );
+
+        // Chọn hết selects all unwatched items (1899 + 0987654321)
+        await tester.tap(
+          find.byKey(const Key('add_watched_select_all_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Đã chọn 2 đầu số'), findsOneWidget);
+        expect(find.text('Theo dõi (2) đầu số'), findsOneWidget);
+        expect(
+          find.byKey(const Key('recent_sms_selected_tick_0987654321')),
+          findsOneWidget,
+        );
+
+        // Batch watch submits in-place and exits multi-select
+        await tester.tap(
+          find.byKey(const Key('add_watched_sms_submit_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(smsGateway.addWatchedCalls, hasLength(1));
+        expect(
+          smsGateway.addWatchedCalls.single
+              .map((s) => normalizeSmsSender(s.rawSender))
+              .toSet(),
+          equals({'1899', '0987654321'}),
+        );
+        expect(
+          find.byKey(const Key('add_watched_sms_submit_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('recent_sms_unwatch_button_1899')),
+          findsOneWidget,
+        );
+
+        // 200ms hold on watched row MOBIFONE enters watched multi-select
+        final rowMobi = find.byKey(const Key('recent_sms_row_MOBIFONE'));
+        final hold2 = await tester.startGesture(tester.getCenter(rowMobi));
+        await tester.pump(const Duration(milliseconds: 220));
+        await hold2.up();
+        await tester.pumpAndSettle();
+
+        expect(find.text('Đã chọn 1 đầu số'), findsOneWidget);
+        expect(
+          find.byKey(const Key('recent_sms_selected_tick_MOBIFONE')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('recent_sms_row_VIETTEL')));
+        await tester.pumpAndSettle();
+        expect(find.text('Đã chọn 2 đầu số'), findsOneWidget);
+        expect(find.text('Bỏ theo dõi (2) đầu số'), findsOneWidget);
+
+        // Batch unwatch opens confirmation dialog and removes selected in-place
+        await tester.tap(
+          find.byKey(const Key('add_watched_sms_submit_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Bỏ theo dõi 2 đầu số này?'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('confirm_unwatch_sms_dialog_button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(smsGateway.removedSenders, containsAll(['MOBIFONE', 'VIETTEL']));
+        expect(
+          find.byKey(const Key('add_watched_sms_submit_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('recent_sms_watch_button_MOBIFONE')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('recent_sms_watch_button_VIETTEL')),
           findsOneWidget,
         );
       },
@@ -1101,8 +1324,89 @@ void main() {
     );
 
     testWidgets(
-      '5. Settings sheet configures SMS & Zalo switches, whitelist, and opens Notification Listener settings on demand',
+      '4b. Tier 1 VISOBERT reasonsJson metadata maps are stripped from evidence, resolvedHighlights, and SmsAnalysisDetailScreen',
       (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final item = AnalyzedSmsItem.fromMap({
+          'id': 'sms-tier1-visobert',
+          'source': 'SMS',
+          'canonicalSender': '0782513469',
+          'rawSender': '+84782513469',
+          'body': 'Chúc mừng bạn trúng thưởng, bấm link nhận quà ngay.',
+          'receivedAtMs': now,
+          'status': 'COMPLETED',
+          'verdict': 'SCAM_RISK',
+          'riskScore': 94,
+          'tierExecuted': 1,
+          'decidedByStage': 'VISOBERT',
+          'summary': 'Tin nhắn có dấu hiệu lừa đảo.',
+          'reasonsJson': jsonEncode([
+            {'code': 'AI_VERDICT', 'sourceStage': 'VISOBERT', 'detail': null},
+            {
+              'code': 'AI_SCAN_ID',
+              'sourceStage': 'VISOBERT',
+              'detail': 'SC-20261213-3E7D31',
+            },
+          ]),
+        });
+
+        expect(item.evidence, isEmpty);
+        expect(item.resolvedHighlights, isEmpty);
+
+        const directTechnicalItem = AnalyzedSmsItem(
+          id: 'sms-direct-tech',
+          canonicalSender: '0782513469',
+          rawSender: '0782513469',
+          body: 'Vui lòng chuyển khoản ngay.',
+          receivedAtMs: 1700000000000,
+          status: SmsAnalysisStatus.completed,
+          verdict: 'SCAM_RISK',
+          evidence: [
+            '{code: AI_VERDICT, sourceStage: VISOBERT, detail: null}',
+            'AI_VERDICT',
+            'AI_SCAN_ID',
+            'SC-20261213-3E7D31',
+            'VISOBERT',
+            '[REDACTED]',
+            'chuyển khoản ngay',
+          ],
+        );
+        expect(
+          directTechnicalItem.resolvedHighlights.map((h) => h.phrase).toList(),
+          ['chuyển khoản ngay'],
+        );
+
+        final smsGateway = _FakeSmsAnalysisGateway(messages: [item]);
+        addTearDown(smsGateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SmsAnalysisDetailScreen(
+              initialRecord: item,
+              gateway: smsGateway,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('Từ khóa nhạy cảm'), findsNothing);
+        expect(find.textContaining('{code: AI_VERDICT'), findsNothing);
+        expect(find.textContaining('AI_SCAN_ID'), findsNothing);
+        expect(find.textContaining('Dấu hiệu dẫn dụ tâm lý'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      '5. Settings sheet renders 3-app messaging card with collapsed Zalo whitelist dropdown and persists edits after collapsing',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 780);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
         final smsGateway = _FakeSmsAnalysisGateway(
           watchedSenders: const [
             WatchedSmsSenderSummary(canonicalSender: '1899', rawSender: '1899'),
@@ -1134,6 +1438,28 @@ void main() {
           find.byKey(const Key('sms_watcher_settings_sheet')),
           findsOneWidget,
         );
+        expect(find.text('Ứng dụng nhắn tin được theo dõi'), findsOneWidget);
+        expect(find.text('Zalo'), findsOneWidget);
+        expect(find.text('Messenger'), findsOneWidget);
+        expect(find.text('WhatsApp'), findsOneWidget);
+        expect(find.text('Sắp ra mắt'), findsNWidgets(2));
+
+        final messengerSwitch = tester.widget<Switch>(
+          find.byKey(const Key('sms_settings_messenger_switch')),
+        );
+        expect(messengerSwitch.value, isFalse);
+        expect(messengerSwitch.onChanged, isNull);
+
+        final whatsappSwitch = tester.widget<Switch>(
+          find.byKey(const Key('sms_settings_whatsapp_switch')),
+        );
+        expect(whatsappSwitch.value, isFalse);
+        expect(whatsappSwitch.onChanged, isNull);
+
+        expect(
+          find.byKey(const Key('sms_settings_zalo_whitelist_field')),
+          findsNothing,
+        );
 
         await tester.tap(
           find.byKey(const Key('sms_settings_zalo_enabled_switch')),
@@ -1146,11 +1472,25 @@ void main() {
         await tester.pumpAndSettle();
         expect(permGateway.openListenerSettingsCalls, 1);
 
-        await tester.enterText(
-          find.byKey(const Key('sms_settings_zalo_whitelist_field')),
-          'Gia đình, Mẹ, Công ty',
+        final gearButton = find.byKey(
+          const Key('sms_settings_zalo_gear_button'),
         );
+        await tester.ensureVisible(gearButton);
+        await tester.tap(gearButton);
         await tester.pumpAndSettle();
+
+        final whitelistField = find.byKey(
+          const Key('sms_settings_zalo_whitelist_field'),
+        );
+        expect(whitelistField, findsOneWidget);
+
+        await tester.enterText(whitelistField, 'Gia đình, Mẹ, Công ty');
+        await tester.pumpAndSettle();
+        expect(find.text('Đang bỏ qua 3 mục'), findsOneWidget);
+
+        await tester.tap(gearButton);
+        await tester.pumpAndSettle();
+        expect(whitelistField, findsNothing);
 
         final saveButton = find.byKey(const Key('sms_settings_save_button'));
         await tester.ensureVisible(saveButton);
@@ -1340,6 +1680,422 @@ void main() {
           find.text('Tin nhắn mở trực tiếp từ thông báo khi khởi động.'),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'SmsAnalysisScreen splits SMS and Ứng dụng khác tabs, hides FAB on Ứng dụng khác, and supports Zalo search, thread, detail, and empty settings CTA',
+      (tester) async {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final smsSummary = WatchedSmsSenderSummary(
+          source: 'SMS',
+          canonicalSender: '0987654321',
+          rawSender: '0987654321',
+          messageCount: 1,
+          latestMessageId: 'sms-1',
+          latestBodyPreview: 'Tin nhắn SMS thường',
+          latestReceivedAtMs: nowMs - 60000,
+          latestStatus: SmsAnalysisStatus.completed,
+          latestVerdict: 'LOW_RISK',
+        );
+        final zaloSummary = WatchedSmsSenderSummary.fromMap({
+          'source': 'ZALO',
+          'canonicalSender': 'ZALO:HIẾU SAN',
+          'displaySender': 'Hiếu San',
+          'rawSender': 'Hiếu San',
+          'messageCount': 2,
+          'scamCount': 1,
+          'latestMessageId': 'zalo-2',
+          'latestBody': 'Chuyển tiền gấp vào tài khoản này nhé',
+          'latestTimestampMs': nowMs,
+          'latestStatus': 'COMPLETED',
+          'latestVerdict': 'SCAM_RISK',
+        });
+        expect(zaloSummary.isZalo, isTrue);
+        expect(zaloSummary.displaySender, 'Hiếu San');
+        expect(zaloSummary.matchesSearch('zalo'), isTrue);
+        expect(zaloSummary.matchesSearch('Hiếu'), isTrue);
+
+        final smsGateway = _FakeSmsAnalysisGateway(
+          watchedSenders: [zaloSummary, smsSummary],
+          messages: [
+            AnalyzedSmsItem(
+              id: 'zalo-1',
+              source: 'ZALO',
+              canonicalSender: 'ZALO:HIẾU SAN',
+              rawSender: 'Hiếu San',
+              body: 'Chiều nay đi uống cà phê không?',
+              receivedAtMs: nowMs - 120000,
+              status: SmsAnalysisStatus.completed,
+              verdict: 'LOW_RISK',
+              riskScore: 8,
+            ),
+            AnalyzedSmsItem(
+              id: 'zalo-2',
+              source: 'ZALO',
+              canonicalSender: 'ZALO:HIẾU SAN',
+              rawSender: 'Hiếu San',
+              body: 'Chuyển tiền gấp vào tài khoản này nhé',
+              receivedAtMs: nowMs,
+              status: SmsAnalysisStatus.completed,
+              verdict: 'SCAM_RISK',
+              riskScore: 94,
+              summary: 'Tin nhắn Zalo có dấu hiệu mạo danh vay tiền.',
+            ),
+          ],
+        );
+        final permGateway = _FakePermissionGateway();
+        addTearDown(smsGateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SmsAnalysisScreen(
+              gateway: smsGateway,
+              permissionGateway: permGateway,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Default SMS tab shows only SMS sender + FAB
+        expect(find.byKey(const Key('sms_screen_tab_sms')), findsOneWidget);
+        expect(
+          find.byKey(const Key('sms_screen_tab_other_apps')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('sms_add_watched_fab')), findsOneWidget);
+        expect(find.text('0987 654 321'), findsOneWidget);
+        expect(find.text('Hiếu San'), findsNothing);
+
+        // Switch to Ứng dụng khác tab -> hides FAB, shows Zalo sender only
+        await tester.tap(find.byKey(const Key('sms_screen_tab_other_apps')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('sms_add_watched_fab')), findsNothing);
+        expect(find.text('Hiếu San'), findsOneWidget);
+        expect(find.text('0987 654 321'), findsNothing);
+        expect(
+          find.byKey(const Key('watched_sender_zalo_badge_ZALO:HIẾU SAN')),
+          findsOneWidget,
+        );
+
+        // Search by "zalo" keeps Zalo sender
+        await tester.enterText(
+          find.byKey(const Key('sms_analysis_search_field')),
+          'zalo',
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Hiếu San'), findsOneWidget);
+
+        // Open Zalo sender thread
+        await tester.tap(
+          find.byKey(const Key('watched_sender_row_ZALO:HIẾU SAN')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SmsSenderThreadScreen), findsOneWidget);
+        expect(find.byKey(const Key('sms_thread_zalo_badge')), findsOneWidget);
+        expect(find.text('Zalo · Tin nhắn đã phân tích'), findsOneWidget);
+        expect(find.text('Chiều nay đi uống cà phê không?'), findsOneWidget);
+        expect(
+          find.text('Chuyển tiền gấp vào tài khoản này nhé'),
+          findsOneWidget,
+        );
+
+        // Tap Zalo message -> opens detail screen with Zalo title
+        await tester.tap(find.byKey(const Key('sms_thread_bubble_zalo-2')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SmsAnalysisDetailScreen), findsOneWidget);
+        expect(find.text('Chi tiết phân tích Zalo'), findsOneWidget);
+
+        // Pop back to thread and verify Zalo delete dialog copy
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('sms_thread_unwatch_button')));
+        await tester.pumpAndSettle();
+        expect(find.text('Xóa lịch sử Zalo này?'), findsOneWidget);
+        expect(find.text('Xóa'), findsOneWidget);
+
+        // Confirm delete Zalo history -> returns to empty Ứng dụng khác tab with Mở cài đặt CTA
+        await tester.tap(find.text('Xóa'));
+        await tester.pumpAndSettle();
+        // Clear search query to inspect empty state
+        await tester.enterText(
+          find.byKey(const Key('sms_analysis_search_field')),
+          '',
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Chưa có tin nhắn ứng dụng nào được phân tích'),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const Key('sms_other_apps_open_settings_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('sms_watcher_settings_sheet')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Analyzing SMS and Zalo rows show spinner badge + LinearProgressIndicator and thread bubble shows loading bar',
+      (tester) async {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final analyzingSmsSummary = WatchedSmsSenderSummary(
+          source: 'SMS',
+          canonicalSender: '0987654321',
+          rawSender: '0987654321',
+          messageCount: 2,
+          latestMessageId: 'sms-live-1',
+          latestBodyPreview: 'Tin nhắn SMS đang kiểm tra',
+          latestReceivedAtMs: nowMs,
+          latestStatus: SmsAnalysisStatus.completed,
+          latestVerdict: 'LOW_RISK',
+          hasAnalyzing: true,
+        );
+        expect(analyzingSmsSummary.latestBadge, SmsUiBadge.analyzing);
+
+        final analyzingZaloSummary = WatchedSmsSenderSummary(
+          source: 'ZALO',
+          canonicalSender: 'ZALO:HIẾU SAN',
+          rawSender: 'Hiếu San',
+          messageCount: 1,
+          latestMessageId: 'zalo-live-1',
+          latestBodyPreview: 'Tin nhắn Zalo đang kiểm tra',
+          latestReceivedAtMs: nowMs,
+          latestStatus: SmsAnalysisStatus.analyzing,
+          hasAnalyzing: true,
+        );
+
+        final smsGateway = _FakeSmsAnalysisGateway(
+          watchedSenders: [analyzingSmsSummary, analyzingZaloSummary],
+          messages: [
+            AnalyzedSmsItem(
+              id: 'zalo-live-1',
+              source: 'ZALO',
+              canonicalSender: 'ZALO:HIẾU SAN',
+              rawSender: 'Hiếu San',
+              body: 'Tin nhắn Zalo đang kiểm tra',
+              receivedAtMs: nowMs,
+              status: SmsAnalysisStatus.analyzing,
+            ),
+          ],
+        );
+        final permGateway = _FakePermissionGateway();
+        addTearDown(smsGateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SmsAnalysisScreen(
+              gateway: smsGateway,
+              permissionGateway: permGateway,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // SMS tab shows Đang phân tích badge + LinearProgressIndicator
+        expect(find.text('Đang phân tích'), findsOneWidget);
+        expect(
+          find.byKey(const Key('watched_sender_analyzing_bar_0987654321')),
+          findsOneWidget,
+        );
+
+        // Switch to Ứng dụng khác tab -> Zalo row shows Đang phân tích + LinearProgressIndicator
+        await tester.tap(find.byKey(const Key('sms_screen_tab_other_apps')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.text('Đang phân tích'), findsOneWidget);
+        expect(
+          find.byKey(const Key('watched_sender_analyzing_bar_ZALO:HIẾU SAN')),
+          findsOneWidget,
+        );
+
+        // Open Zalo sender thread -> bubble shows Đang phân tích + LinearProgressIndicator
+        await tester.tap(
+          find.byKey(const Key('watched_sender_row_ZALO:HIẾU SAN')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.byType(SmsSenderThreadScreen), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(SmsSenderThreadScreen),
+            matching: find.text('Đang phân tích'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(SmsSenderThreadScreen),
+            matching: find.byKey(
+              const Key('sms_thread_analyzing_bar_zalo-live-1'),
+            ),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Per-tab indicators show analyzing spinner, scam/safe new dots on inactive tab, and clear on tab tap',
+      (tester) async {
+        final baseMs = 1765000000000;
+        final initialSms = WatchedSmsSenderSummary(
+          source: 'SMS',
+          canonicalSender: '0987654321',
+          rawSender: '0987654321',
+          messageCount: 1,
+          latestMessageId: 'sms-1',
+          latestBodyPreview: 'Tin SMS cũ',
+          latestReceivedAtMs: baseMs,
+          latestStatus: SmsAnalysisStatus.completed,
+          latestVerdict: 'LOW_RISK',
+        );
+
+        final smsGateway = _FakeSmsAnalysisGateway(
+          watchedSenders: [initialSms],
+        );
+        final permGateway = _FakePermissionGateway();
+        addTearDown(smsGateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SmsAnalysisScreen(
+              gateway: smsGateway,
+              permissionGateway: permGateway,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // No indicators initially
+        expect(
+          find.byKey(const Key('sms_tab_analyzing_indicator_otherApps')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('sms_tab_new_indicator_otherApps')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('sms_tab_new_indicator_sms')),
+          findsNothing,
+        );
+
+        // 1. While on SMS tab, new Zalo message starts analyzing -> analyzing spinner on otherApps tab
+        smsGateway.setWatchedSenders([
+          initialSms,
+          WatchedSmsSenderSummary(
+            source: 'ZALO',
+            canonicalSender: 'ZALO:HIẾU SAN',
+            rawSender: 'Hiếu San',
+            messageCount: 1,
+            latestMessageId: 'zalo-1',
+            latestBodyPreview: 'Chuyển tiền gấp',
+            latestReceivedAtMs: baseMs + 10000,
+            latestStatus: SmsAnalysisStatus.analyzing,
+            hasAnalyzing: true,
+          ),
+        ]);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(
+          find.byKey(const Key('sms_tab_analyzing_indicator_otherApps')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('sms_tab_new_indicator_otherApps')),
+          findsNothing,
+        );
+
+        // 2. Zalo finishes as SCAM_RISK -> red dot on otherApps tab
+        smsGateway.setWatchedSenders([
+          initialSms,
+          WatchedSmsSenderSummary(
+            source: 'ZALO',
+            canonicalSender: 'ZALO:HIẾU SAN',
+            rawSender: 'Hiếu San',
+            messageCount: 1,
+            scamCount: 1,
+            latestMessageId: 'zalo-1',
+            latestBodyPreview: 'Chuyển tiền gấp',
+            latestReceivedAtMs: baseMs + 10000,
+            latestStatus: SmsAnalysisStatus.completed,
+            latestVerdict: 'SCAM_RISK',
+            hasAnalyzing: false,
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('sms_tab_analyzing_indicator_otherApps')),
+          findsNothing,
+        );
+        final scamDotFinder = find.byKey(
+          const Key('sms_tab_new_indicator_otherApps'),
+        );
+        expect(scamDotFinder, findsOneWidget);
+        final scamDot = tester.widget<Container>(scamDotFinder);
+        expect((scamDot.decoration as BoxDecoration).color, AppTheme.error);
+
+        // 3. Tapping Ứng dụng khác clears the dot
+        await tester.tap(find.byKey(const Key('sms_screen_tab_other_apps')));
+        await tester.pumpAndSettle();
+
+        expect(scamDotFinder, findsNothing);
+
+        // 4. While on Ứng dụng khác tab, a new safe SMS arrives -> blue dot on SMS tab
+        smsGateway.setWatchedSenders([
+          WatchedSmsSenderSummary(
+            source: 'SMS',
+            canonicalSender: '0987654321',
+            rawSender: '0987654321',
+            messageCount: 2,
+            latestMessageId: 'sms-2',
+            latestBodyPreview: 'Tin SMS mới an toàn',
+            latestReceivedAtMs: baseMs + 20000,
+            latestStatus: SmsAnalysisStatus.completed,
+            latestVerdict: 'LOW_RISK',
+          ),
+          WatchedSmsSenderSummary(
+            source: 'ZALO',
+            canonicalSender: 'ZALO:HIẾU SAN',
+            rawSender: 'Hiếu San',
+            messageCount: 1,
+            scamCount: 1,
+            latestMessageId: 'zalo-1',
+            latestBodyPreview: 'Chuyển tiền gấp',
+            latestReceivedAtMs: baseMs + 10000,
+            latestStatus: SmsAnalysisStatus.completed,
+            latestVerdict: 'SCAM_RISK',
+          ),
+        ]);
+        await tester.pumpAndSettle();
+
+        final smsDotFinder = find.byKey(const Key('sms_tab_new_indicator_sms'));
+        expect(smsDotFinder, findsOneWidget);
+        final smsDot = tester.widget<Container>(smsDotFinder);
+        expect((smsDot.decoration as BoxDecoration).color, AppTheme.blue);
+
+        // 5. Tapping SMS clears its dot
+        await tester.tap(find.byKey(const Key('sms_screen_tab_sms')));
+        await tester.pumpAndSettle();
+
+        expect(smsDotFinder, findsNothing);
       },
     );
   });

@@ -120,14 +120,19 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
 
   Future<void> _confirmUnwatch() async {
     if (_unwatching) return;
+    final isZalo = widget.sender.isZalo;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         final colors = Theme.of(dialogContext).colorScheme;
         return AlertDialog(
-          title: const Text('Bỏ theo dõi đầu số này?'),
+          title: Text(
+            isZalo ? 'Xóa lịch sử Zalo này?' : 'Bỏ theo dõi đầu số này?',
+          ),
           content: Text(
-            'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ ${widget.sender.displaySender}.',
+            isZalo
+                ? 'Xóa toàn bộ tin nhắn Zalo đã phân tích từ ${widget.sender.displaySender}.'
+                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ ${widget.sender.displaySender}.',
           ),
           actions: [
             TextButton(
@@ -140,7 +145,7 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
                 foregroundColor: colors.onError,
               ),
               onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Bỏ theo dõi'),
+              child: Text(isZalo ? 'Xóa' : 'Bỏ theo dõi'),
             ),
           ],
         );
@@ -158,9 +163,11 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
-            const SnackBar(
+            SnackBar(
               content: Text(
-                'Không thể bỏ theo dõi đầu số này. Vui lòng thử lại.',
+                isZalo
+                    ? 'Không thể xóa lịch sử Zalo này. Vui lòng thử lại.'
+                    : 'Không thể bỏ theo dõi đầu số này. Vui lòng thử lại.',
               ),
             ),
           );
@@ -172,9 +179,11 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'Không thể bỏ theo dõi đầu số này. Vui lòng thử lại.',
+              isZalo
+                  ? 'Không thể xóa lịch sử Zalo này. Vui lòng thử lại.'
+                  : 'Không thể bỏ theo dõi đầu số này. Vui lòng thử lại.',
             ),
           ),
         );
@@ -189,7 +198,11 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final secondary = widget.sender.secondarySenderLabel;
+    final isDark = theme.brightness == Brightness.dark;
+    final isZalo = widget.sender.isZalo;
+    final secondary = isZalo
+        ? 'Zalo · Tin nhắn đã phân tích'
+        : widget.sender.secondarySenderLabel;
 
     return Scaffold(
       appBar: AppBar(
@@ -207,14 +220,46 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    widget.sender.displaySender,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          widget.sender.displaySender,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (isZalo) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          key: const Key('sms_thread_zalo_badge'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? const Color(0xFF1D3352)
+                                : const Color(0xFFEAF3FF),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            'Zalo',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: isDark
+                                  ? const Color(0xFF9ACCFF)
+                                  : AppTheme.navyMid,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                   if (secondary != null)
                     Text(
@@ -234,9 +279,13 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
         actions: [
           IconButton(
             key: const Key('sms_thread_unwatch_button'),
-            tooltip: 'Bỏ theo dõi đầu số này',
+            tooltip: isZalo ? 'Xóa lịch sử Zalo' : 'Bỏ theo dõi đầu số này',
             onPressed: _unwatching ? null : _confirmUnwatch,
-            icon: const Icon(Icons.notifications_off_outlined),
+            icon: Icon(
+              isZalo
+                  ? Icons.delete_outline_rounded
+                  : Icons.notifications_off_outlined,
+            ),
           ),
         ],
       ),
@@ -319,7 +368,9 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
         ),
         const SizedBox(height: 8),
         Text(
-          'Chỉ tự động phân tích SMS mới đến từ đầu số này kể từ lúc đăng ký theo dõi.',
+          widget.sender.isZalo
+              ? 'Chưa có tin nhắn Zalo nào được phân tích từ người gửi này.'
+              : 'Chỉ tự động phân tích SMS mới đến từ đầu số này kể từ lúc đăng ký theo dõi.',
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 14,
@@ -411,6 +462,20 @@ class _SmsTimelineBubble extends StatelessWidget {
                       ),
                     ],
                   ),
+                  if (item.isAnalyzing) ...[
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        key: Key('sms_thread_analyzing_bar_${item.id}'),
+                        minHeight: 2.5,
+                        color: isDark ? AppTheme.shieldBlue : AppTheme.blue,
+                        backgroundColor: isDark
+                            ? const Color(0xFF1F3250)
+                            : const Color(0xFFE0ECF8),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

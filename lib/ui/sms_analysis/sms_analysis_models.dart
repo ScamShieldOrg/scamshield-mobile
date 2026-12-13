@@ -220,6 +220,7 @@ ManualSmsSenderValidation validateManualSmsSender(String raw) {
 @immutable
 class WatchedSmsSenderSummary {
   const WatchedSmsSenderSummary({
+    this.source = 'SMS',
     required this.canonicalSender,
     required this.rawSender,
     this.contactName = '',
@@ -234,6 +235,7 @@ class WatchedSmsSenderSummary {
     this.hasAnalyzing = false,
   });
 
+  final String source;
   final String canonicalSender;
   final String rawSender;
   final String contactName;
@@ -248,7 +250,12 @@ class WatchedSmsSenderSummary {
   final bool hasAnalyzing;
 
   factory WatchedSmsSenderSummary.fromMap(Map<String, dynamic> map) {
-    final rawSender = ((map['rawSender'] as String?) ?? '').trim();
+    final source = ((map['source'] as String?) ?? 'SMS').trim().toUpperCase();
+    final rawSender =
+        ((map['rawSender'] as String?) ??
+                (map['displaySender'] as String?) ??
+                '')
+            .trim();
     final canonicalRaw = ((map['canonicalSender'] as String?) ?? '').trim();
     final canonical = canonicalRaw.isNotEmpty
         ? normalizeSmsSender(canonicalRaw)
@@ -272,6 +279,7 @@ class WatchedSmsSenderSummary {
         0;
 
     return WatchedSmsSenderSummary(
+      source: source.isNotEmpty ? source : 'SMS',
       canonicalSender: canonical,
       rawSender: rawSender.isNotEmpty ? rawSender : canonical,
       contactName: ((map['contactName'] as String?) ?? '').trim(),
@@ -289,11 +297,34 @@ class WatchedSmsSenderSummary {
     );
   }
 
+  bool get isZalo => source == 'ZALO';
+
   bool get hasContactName => contactName.trim().isNotEmpty;
 
-  String get formattedSender => formatSmsSenderDisplay(
-    rawSender.trim().isNotEmpty ? rawSender : canonicalSender,
-  );
+  String get _cleanSenderForDisplay {
+    final raw = rawSender.trim();
+    if (raw.isNotEmpty) {
+      if (isZalo && raw.toUpperCase().startsWith('ZALO:')) {
+        final stripped = raw.substring(5).trim();
+        return stripped.isNotEmpty ? stripped : 'Zalo';
+      }
+      return raw;
+    }
+    final canonical = canonicalSender.trim();
+    if (isZalo && canonical.toUpperCase().startsWith('ZALO:')) {
+      final stripped = canonical.substring(5).trim();
+      return stripped.isNotEmpty ? stripped : 'Zalo';
+    }
+    return canonical;
+  }
+
+  String get formattedSender {
+    final clean = _cleanSenderForDisplay;
+    if (isZalo) {
+      return clean.isNotEmpty ? clean : 'Zalo';
+    }
+    return formatSmsSenderDisplay(clean);
+  }
 
   String get displaySender =>
       hasContactName ? contactName.trim() : formattedSender;
@@ -313,14 +344,13 @@ class WatchedSmsSenderSummary {
       latestReceivedAtMs > 0;
 
   SmsUiBadge? get latestBadge {
-    if (!hasMessages && latestStatus == null && !hasAnalyzing) {
+    if (hasAnalyzing) {
+      return SmsUiBadge.analyzing;
+    }
+    if (!hasMessages && latestStatus == null) {
       return null;
     }
-    final status =
-        latestStatus ??
-        (hasAnalyzing
-            ? SmsAnalysisStatus.analyzing
-            : SmsAnalysisStatus.completed);
+    final status = latestStatus ?? SmsAnalysisStatus.completed;
     return resolveSmsUiBadge(status: status, verdict: latestVerdict);
   }
 
@@ -331,6 +361,9 @@ class WatchedSmsSenderSummary {
   bool matchesSearch(String query) {
     final trimmed = query.trim().toLowerCase();
     if (trimmed.isEmpty) return true;
+    if (isZalo && 'zalo'.contains(trimmed)) {
+      return true;
+    }
     final canonicalQuery = normalizeSmsSender(query);
     if (canonicalQuery.isNotEmpty &&
         canonicalSender.toLowerCase().contains(canonicalQuery.toLowerCase())) {
@@ -342,6 +375,36 @@ class WatchedSmsSenderSummary {
         canonicalSender.toLowerCase().contains(trimmed) ||
         latestBodyPreview.toLowerCase().contains(trimmed);
   }
+}
+
+final _technicalAuditCodePattern = RegExp(r'^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$');
+final _technicalScanIdPattern = RegExp(
+  r'^SC-[A-Z0-9-]+$',
+  caseSensitive: false,
+);
+const _technicalStageTokens = <String>{
+  'VISOBERT',
+  'BLACKLIST',
+  'WHITELIST',
+  'UNKNOWN',
+  'COUNCIL',
+};
+
+bool isInvalidSmsEvidencePhrase(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return true;
+  if (isPlaceholderOrRedactedPhrase(trimmed)) return true;
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    return true;
+  }
+  if (trimmed.contains('sourceStage:') || trimmed.contains('"sourceStage"')) {
+    return true;
+  }
+  if (_technicalScanIdPattern.hasMatch(trimmed)) return true;
+  if (_technicalAuditCodePattern.hasMatch(trimmed)) return true;
+  if (_technicalStageTokens.contains(trimmed)) return true;
+  return false;
 }
 
 @immutable
@@ -406,8 +469,11 @@ class AnalyzedSmsItem {
     final evidence = <String>[];
     if (rawEvidence != null) {
       for (final item in rawEvidence) {
-        final cleaned = item?.toString().trim() ?? '';
-        if (cleaned.isNotEmpty) evidence.add(cleaned);
+        if (item is! String) continue;
+        final cleaned = item.trim();
+        if (!isInvalidSmsEvidencePhrase(cleaned)) {
+          evidence.add(cleaned);
+        }
       }
     }
     if (evidence.isEmpty) {
@@ -417,8 +483,11 @@ class AnalyzedSmsItem {
           final decoded = jsonDecode(rawReasonsJson);
           if (decoded is List) {
             for (final item in decoded) {
-              final cleaned = item?.toString().trim() ?? '';
-              if (cleaned.isNotEmpty) evidence.add(cleaned);
+              if (item is! String) continue;
+              final cleaned = item.trim();
+              if (!isInvalidSmsEvidencePhrase(cleaned)) {
+                evidence.add(cleaned);
+              }
             }
           }
         } catch (_) {}
@@ -531,7 +600,7 @@ class AnalyzedSmsItem {
     final seen = <String>{};
     for (final raw in evidence) {
       final phrase = raw.trim();
-      if (isPlaceholderOrRedactedPhrase(phrase)) continue;
+      if (isInvalidSmsEvidencePhrase(phrase)) continue;
       final key = phrase.toLowerCase();
       if (!seen.add(key)) continue;
       list.add(
@@ -545,7 +614,7 @@ class AnalyzedSmsItem {
         ),
       );
     }
-    return list;
+    return list.isEmpty ? const [] : list;
   }
 }
 
@@ -694,7 +763,9 @@ class SmsAnalysisSnapshot {
     final canonical = normalizeSmsSender(rawSender);
     if (canonical.isEmpty) return false;
     return watchedSenders.any(
-      (entry) => normalizeSmsSender(entry.canonicalSender) == canonical,
+      (entry) =>
+          !entry.isZalo &&
+          normalizeSmsSender(entry.canonicalSender) == canonical,
     );
   }
 

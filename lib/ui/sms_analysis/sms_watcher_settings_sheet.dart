@@ -28,6 +28,7 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
   late bool _smsEnabled;
   late bool _zaloEnabled;
   late final TextEditingController _whitelistController;
+  bool _zaloWhitelistExpanded = false;
   bool _saving = false;
 
   @override
@@ -215,41 +216,26 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                     side: BorderSide(color: borderColor),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                    padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         const Text(
-                          'Theo dõi tin nhắn Zalo',
+                          'Ứng dụng nhắn tin được theo dõi',
                           style: TextStyle(
                             fontSize: 14.5,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
                         const SizedBox(height: 4),
-                        SwitchListTile(
-                          key: const Key('sms_settings_zalo_enabled_switch'),
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text(
-                            'Bật theo dõi thông báo Zalo',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
+                        Text(
+                          'Cần bật quyền Truy cập thông báo Android để cảnh báo tin nhắn đáng ngờ.',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: colors.onSurfaceVariant,
                           ),
-                          subtitle: Text(
-                            'Cần bật quyền Truy cập thông báo Android để cảnh báo tin nhắn Zalo đáng ngờ.',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                          value: _zaloEnabled,
-                          onChanged: _saving
-                              ? null
-                              : (value) => setState(() => _zaloEnabled = value),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 10),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
@@ -296,22 +282,115 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 12),
-                        TextField(
-                          key: const Key('sms_settings_zalo_whitelist_field'),
-                          controller: _whitelistController,
-                          enabled: !_saving,
-                          decoration: InputDecoration(
-                            labelText:
-                                'Danh sách Zalo bỏ qua (phân cách bằng dấu phẩy)',
-                            hintText: 'VD: Gia đình, Mẹ, Công ty',
-                            filled: true,
-                            fillColor: isDark
-                                ? const Color(0xFF141D2E)
-                                : Colors.white,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
+                        Divider(height: 24, color: borderColor),
+                        _MessagingAppRow(
+                          icon: Icons.chat_bubble_outline_rounded,
+                          title: 'Zalo',
+                          subtitle: _parseWhitelist().isNotEmpty
+                              ? 'Đang bỏ qua ${_parseWhitelist().length} mục'
+                              : 'Cảnh báo tin nhắn Zalo đáng ngờ',
+                          enabled: true,
+                          isDark: isDark,
+                          borderColor: borderColor,
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                key: const Key('sms_settings_zalo_gear_button'),
+                                tooltip: 'Cài đặt danh sách bỏ qua',
+                                onPressed: _saving
+                                    ? null
+                                    : () => setState(
+                                        () => _zaloWhitelistExpanded =
+                                            !_zaloWhitelistExpanded,
+                                      ),
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(
+                                  minWidth: 36,
+                                  minHeight: 36,
+                                ),
+                                icon: Icon(
+                                  Icons.settings_outlined,
+                                  size: 20,
+                                  color: _zaloWhitelistExpanded
+                                      ? (isDark
+                                            ? const Color(0xFF9ACCFF)
+                                            : AppTheme.blue)
+                                      : colors.onSurfaceVariant,
+                                ),
+                              ),
+                              Switch(
+                                key: const Key(
+                                  'sms_settings_zalo_enabled_switch',
+                                ),
+                                value: _zaloEnabled,
+                                onChanged: _saving
+                                    ? null
+                                    : (value) =>
+                                          setState(() => _zaloEnabled = value),
+                              ),
+                            ],
+                          ),
+                        ),
+                        AnimatedSize(
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          alignment: Alignment.topCenter,
+                          child: _zaloWhitelistExpanded
+                              ? Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: 10,
+                                    bottom: 4,
+                                  ),
+                                  child: TextField(
+                                    key: const Key(
+                                      'sms_settings_zalo_whitelist_field',
+                                    ),
+                                    controller: _whitelistController,
+                                    enabled: !_saving,
+                                    onChanged: (_) => setState(() {}),
+                                    decoration: InputDecoration(
+                                      labelText:
+                                          'Danh sách Zalo bỏ qua (phân cách bằng dấu phẩy)',
+                                      hintText: 'VD: Gia đình, Mẹ, Công ty',
+                                      filled: true,
+                                      fillColor: isDark
+                                          ? const Color(0xFF141D2E)
+                                          : Colors.white,
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                        Divider(height: 18, color: borderColor),
+                        _MessagingAppRow(
+                          icon: Icons.forum_outlined,
+                          title: 'Messenger',
+                          comingSoon: true,
+                          enabled: false,
+                          isDark: isDark,
+                          borderColor: borderColor,
+                          trailing: const Switch(
+                            key: Key('sms_settings_messenger_switch'),
+                            value: false,
+                            onChanged: null,
+                          ),
+                        ),
+                        Divider(height: 18, color: borderColor),
+                        _MessagingAppRow(
+                          icon: Icons.mark_chat_unread_outlined,
+                          title: 'WhatsApp',
+                          comingSoon: true,
+                          enabled: false,
+                          isDark: isDark,
+                          borderColor: borderColor,
+                          trailing: const Switch(
+                            key: Key('sms_settings_whatsapp_switch'),
+                            value: false,
+                            onChanged: null,
                           ),
                         ),
                       ],
@@ -353,6 +432,108 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
           ),
         );
       },
+    );
+  }
+}
+
+class _MessagingAppRow extends StatelessWidget {
+  const _MessagingAppRow({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.comingSoon = false,
+    required this.enabled,
+    required this.isDark,
+    required this.borderColor,
+    required this.trailing,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool comingSoon;
+  final bool enabled;
+  final bool isDark;
+  final Color borderColor;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final badgeBg = enabled
+        ? (isDark ? const Color(0xFF1D3352) : const Color(0xFFEAF3FF))
+        : (isDark ? const Color(0xFF202B40) : AppTheme.muted);
+    final badgeBorder = enabled
+        ? (isDark ? const Color(0xFF33527F) : const Color(0xFFBFD9FA))
+        : borderColor;
+    final iconColor = enabled
+        ? (isDark ? const Color(0xFF9ACCFF) : AppTheme.blue)
+        : colors.onSurfaceVariant;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: badgeBg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: badgeBorder),
+          ),
+          child: Icon(icon, size: 18, color: iconColor),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: enabled ? FontWeight.w700 : FontWeight.w600,
+                  color: enabled ? colors.onSurface : colors.onSurfaceVariant,
+                ),
+              ),
+              if (comingSoon) ...[
+                const SizedBox(height: 3),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF232F46) : AppTheme.muted,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Text(
+                    'Sắp ra mắt',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ] else if (subtitle != null && subtitle!.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  subtitle!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(width: 6),
+        trailing,
+      ],
     );
   }
 }

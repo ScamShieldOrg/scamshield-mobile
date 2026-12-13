@@ -12,6 +12,7 @@ import com.scamshield.scamshield_mobile.voip.PostCallNotificationContent
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationFormatter
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -342,7 +343,7 @@ class ScamShieldNotificationPublisherTest {
             postCallChild.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
         assertEquals(
-            "0988777666\nGiả danh ngân hàng\n\nNội dung: Vui lòng bấm liên kết xác minh tài khoản ngay.",
+            "\"Vui lòng bấm liên kết xác minh tài khoản ngay.\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
             watcherChild.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
 
@@ -360,7 +361,7 @@ class ScamShieldNotificationPublisherTest {
         )
         assertEquals(
             listOf(
-                "Cảnh báo SMS: SCAM_RISK - 0988777666",
+                "Cảnh báo SMS lừa đảo: 0988 777 666",
                 postCallContent.title,
                 "Đã chặn cuộc gọi lừa đảo: 0782513469",
             ),
@@ -612,6 +613,169 @@ class ScamShieldNotificationPublisherTest {
         assertEquals(
             "Đã tự động xóa 4 cuộc gọi cũ hơn 7 ngày theo cài đặt của bạn.",
             child.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+    }
+
+    @Test
+    fun watcherAlertNotificationFormatterFormatsSmsAndZaloCleanlyWithoutTechnicalStrings() {
+        val longBody =
+            "Chúc mừng quý khách trúng thưởng 50 triệu đồng.\nVui lòng bấm vào đường dẫn nhận quà và cung cấp mã OTP ngay lập tức để hoàn tất thủ tục!"
+        val smsContent = WatcherAlertNotificationFormatter.format(
+            sourceName = "SMS",
+            sender = "+84782513469",
+            body = longBody,
+        )
+        assertEquals("Cảnh báo SMS lừa đảo: 0782 513 469", smsContent.title)
+        assertFalse(smsContent.title.contains("SCAM_RISK"))
+        assertFalse(smsContent.contentText.contains("SCAM_RISK"))
+        assertFalse(smsContent.contentText.contains("độ tự tin"))
+        assertTrue(smsContent.contentText.contains("...\" · Chạm để xem chi tiết."))
+        assertTrue(smsContent.bigText.endsWith("\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."))
+        val preview = WatcherAlertNotificationFormatter.formatBodyPreview(longBody)
+        assertTrue(preview.length <= WatcherAlertNotificationFormatter.MAX_PREVIEW_LENGTH)
+        assertTrue(preview.endsWith("..."))
+
+        assertEquals(
+            "0782 513 469",
+            WatcherAlertNotificationFormatter.formatSender("84782513469"),
+        )
+        assertEquals(
+            "0782 513 469",
+            WatcherAlertNotificationFormatter.formatSender("0782513469"),
+        )
+        assertEquals(
+            "BCD QUOCGIA",
+            WatcherAlertNotificationFormatter.formatSender("  BCD   QUOCGIA "),
+        )
+        assertEquals(
+            "Cảnh báo SMS lừa đảo",
+            WatcherAlertNotificationFormatter.format("SMS", "   ", "").title,
+        )
+        assertEquals(
+            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            WatcherAlertNotificationFormatter.format("SMS", "", "   ").contentText,
+        )
+        assertEquals(
+            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            WatcherAlertNotificationFormatter.format("SMS", "", "   ").bigText,
+        )
+
+        val zaloContent = WatcherAlertNotificationFormatter.format(
+            sourceName = "ZALO",
+            sender = "Ku Hiếu",
+            body = "Chuyển gấp 5 triệu vào STK 123456 nhé",
+        )
+        assertEquals("Cảnh báo Zalo lừa đảo: Ku Hiếu", zaloContent.title)
+        assertEquals(
+            "\"Chuyển gấp 5 triệu vào STK 123456 nhé\" · Chạm để xem chi tiết.",
+            zaloContent.contentText,
+        )
+        assertEquals(
+            "\"Chuyển gấp 5 triệu vào STK 123456 nhé\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            zaloContent.bigText,
+        )
+    }
+
+    @Test
+    fun postWatcherAlertUsesFormattedCopyAndDeepLinksToSmsDetailWhenRecordIdPresent() {
+        val coordinator = newCoordinator()
+
+        coordinator.postWatcherAlert(
+            context = context,
+            sourceName = "SMS",
+            sender = "+84782513469",
+            verdict = "SCAM_RISK",
+            summary = "Xử lý trực tiếp tại thiết bị với độ tự tin 98.5%",
+            body = "Tài khoản của bạn bị khóa, vui lòng xác minh ngay.",
+            recordId = "sms-rec-42",
+        )
+
+        val childSbn = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_WATCHER_ALERT
+        }
+        assertEquals("watcher_sms:sms-rec-42", childSbn.tag)
+        val child = childSbn.notification
+        val title = child.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = child.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val bigText = child.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+
+        assertEquals("Cảnh báo SMS lừa đảo: 0782 513 469", title)
+        assertEquals(
+            "\"Tài khoản của bạn bị khóa, vui lòng xác minh ngay.\" · Chạm để xem chi tiết.",
+            text,
+        )
+        assertEquals(
+            "\"Tài khoản của bạn bị khóa, vui lòng xác minh ngay.\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            bigText,
+        )
+        assertFalse(title.contains("SCAM_RISK"))
+        assertFalse(text.contains("độ tự tin"))
+        assertFalse(bigText.contains("độ tự tin"))
+
+        val launchIntent = shadowOf(child.contentIntent).savedIntent
+        assertEquals(ScamShieldNotificationPublisher.ACTION_OPEN_SMS_DETAIL, launchIntent.action)
+        assertEquals(
+            "sms-rec-42",
+            launchIntent.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID),
+        )
+    }
+
+    @Test
+    fun watcherAlertNotificationFormatterFormatsSafeSmsAndSafeZaloWithBrandAccent() {
+        val safeSms = WatcherAlertNotificationFormatter.format(
+            sourceName = "SMS",
+            sender = "+84782513469",
+            body = "Hẹn gặp bạn lúc 19h tối nay nhé.",
+            verdict = "LOW_RISK",
+        )
+        assertEquals("Tin nhắn SMS an toàn: 0782 513 469", safeSms.title)
+        assertEquals(
+            "\"Hẹn gặp bạn lúc 19h tối nay nhé.\" · Chưa phát hiện dấu hiệu lừa đảo.",
+            safeSms.contentText,
+        )
+        assertEquals(
+            "\"Hẹn gặp bạn lúc 19h tối nay nhé.\"\nChưa phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết.",
+            safeSms.bigText,
+        )
+        assertFalse(safeSms.isAlert)
+        assertEquals(ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR, safeSms.accentColorArgb)
+
+        val safeZalo = WatcherAlertNotificationFormatter.format(
+            sourceName = "ZALO",
+            sender = "Hh",
+            body = "Chiều nay 3h họp nhóm ở văn phòng nhé",
+            verdict = "SAFE",
+        )
+        assertEquals("Tin nhắn Zalo an toàn: Hh", safeZalo.title)
+        assertTrue(safeZalo.contentText.contains("Chưa phát hiện dấu hiệu lừa đảo"))
+        assertFalse(safeZalo.isAlert)
+        assertEquals(ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR, safeZalo.accentColorArgb)
+
+        val blankSafe = WatcherAlertNotificationFormatter.format(
+            sourceName = "SMS",
+            sender = "   ",
+            body = "   ",
+            verdict = "HAM",
+        )
+        assertEquals("Tin nhắn SMS an toàn", blankSafe.title)
+        assertEquals("Chưa phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết.", blankSafe.contentText)
+        assertEquals("Chưa phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết.", blankSafe.bigText)
+
+        val coordinator = newCoordinator()
+        coordinator.postWatcherAlert(
+            context = context,
+            sourceName = "SMS",
+            sender = "+84782513469",
+            verdict = "LOW_RISK",
+            summary = "Tin nhắn bình thường",
+            body = "Hẹn gặp bạn lúc 19h tối nay nhé.",
+            recordId = "sms-safe-9",
+        )
+        val safeSbn = manager.activeNotifications.single { it.tag == "watcher_sms:sms-safe-9" }
+        assertEquals(ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR, safeSbn.notification.color)
+        assertEquals(
+            "Tin nhắn SMS an toàn: 0782 513 469",
+            safeSbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
         )
     }
 }

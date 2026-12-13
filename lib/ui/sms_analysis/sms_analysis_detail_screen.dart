@@ -280,7 +280,9 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
       detectedPhones: tier2?.detectedPhones ?? const [],
       isOfficialHotline: false,
       urgencyKeywords: tier2?.urgencyKeywords ?? const [],
-      fallbackKeywords: _record.evidence,
+      fallbackKeywords: _record.evidence
+          .where((phrase) => !isInvalidSmsEvidencePhrase(phrase))
+          .toList(growable: false),
       isSafeVerdict: _record.isSafe,
     );
   }
@@ -358,9 +360,11 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
     return Scaffold(
       appBar: AppBar(
         centerTitle: true,
-        title: const Text(
-          'Chi tiết phân tích SMS',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+        title: Text(
+          _record.source == 'ZALO'
+              ? 'Chi tiết phân tích Zalo'
+              : 'Chi tiết phân tích SMS',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
         ),
         actions: [
           IconButton(
@@ -644,9 +648,18 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
                       ],
                     ),
                     const SizedBox(height: 10),
-                    const ClipRRect(
-                      borderRadius: BorderRadius.all(Radius.circular(999)),
-                      child: LinearProgressIndicator(minHeight: 6),
+                    ClipRRect(
+                      borderRadius: const BorderRadius.all(
+                        Radius.circular(999),
+                      ),
+                      child: LinearProgressIndicator(
+                        key: const Key('sms_detail_analyzing_bar'),
+                        minHeight: 6,
+                        color: isDark ? AppTheme.shieldBlue : AppTheme.blue,
+                        backgroundColor: isDark
+                            ? const Color(0xFF1F3250)
+                            : const Color(0xFFE0ECF8),
+                      ),
                     ),
                   ],
                 ),

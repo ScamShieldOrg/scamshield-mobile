@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/android_permissions.dart';
@@ -71,6 +73,8 @@ class AddWatchedSmsSenderSheet extends StatefulWidget {
       _AddWatchedSmsSenderSheetState();
 }
 
+enum _MultiSelectKind { unwatched, watched }
+
 class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     with WidgetsBindingObserver {
   final _inputController = TextEditingController();
@@ -79,9 +83,8 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
 
   late SmsAnalysisSnapshot _snapshot;
   List<RecentSmsSenderItem> _recentItems = const [];
-  final Set<String> _selectedRecentCanonicals = <String>{};
-  final Map<String, ({String rawSender, String displaySender})> _manualSenders =
-      {};
+  _MultiSelectKind? _selectionKind;
+  final Set<String> _selectedCanonicals = <String>{};
 
   String _query = '';
   bool _loading = true;
@@ -89,6 +92,36 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
   bool _smsPermissionGranted = true;
   bool _requestingPermission = false;
   bool _submitting = false;
+
+  bool get _isMultiSelectActive =>
+      _selectionKind != null && _selectedCanonicals.isNotEmpty;
+
+  _MultiSelectKind _kindForItem(RecentSmsSenderItem item) {
+    return _snapshot.isSenderWatched(item.canonicalSender)
+        ? _MultiSelectKind.watched
+        : _MultiSelectKind.unwatched;
+  }
+
+  void _clearMultiSelectState() {
+    _selectionKind = null;
+    _selectedCanonicals.clear();
+  }
+
+  void _reconcileSelectionWithItems(List<RecentSmsSenderItem> items) {
+    final kind = _selectionKind;
+    if (kind == null) {
+      _selectedCanonicals.clear();
+      return;
+    }
+    final validCanonicals = items
+        .where((item) => _kindForItem(item) == kind)
+        .map((item) => item.canonicalSender)
+        .toSet();
+    _selectedCanonicals.removeWhere((c) => !validCanonicals.contains(c));
+    if (_selectedCanonicals.isEmpty) {
+      _selectionKind = null;
+    }
+  }
 
   @override
   void initState() {
@@ -103,6 +136,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     super.didUpdateWidget(oldWidget);
     if (widget.initialSnapshot != oldWidget.initialSnapshot) {
       _snapshot = widget.initialSnapshot;
+      _reconcileSelectionWithItems(_recentItems);
     }
   }
 
@@ -153,16 +187,10 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
         maxItems: widget.maxItems,
       );
       if (!mounted) return;
-      final availableCanonicals = result.items
-          .where((item) => !_snapshot.isSenderWatched(item.canonicalSender))
-          .map((item) => item.canonicalSender)
-          .toSet();
       setState(() {
         _recentItems = result.items;
         _smsPermissionGranted = result.smsPermissionGranted;
-        _selectedRecentCanonicals.removeWhere(
-          (canonical) => !availableCanonicals.contains(canonical),
-        );
+        _reconcileSelectionWithItems(result.items);
         _loading = false;
       });
     } catch (_) {
@@ -199,132 +227,320 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     }
   }
 
-  void _toggleRecentSelection(RecentSmsSenderItem item) {
-    if (_submitting || _snapshot.isSenderWatched(item.canonicalSender)) {
+  void _enterMultiSelect(RecentSmsSenderItem item) {
+    if (_submitting) return;
+    final itemKind = _kindForItem(item);
+    if (_selectionKind != null && _selectionKind != itemKind) {
+      return;
+    }
+    _messengerKey.currentState?.hideCurrentSnackBar();
+    HapticFeedback.selectionClick();
+    setState(() {
+      _selectionKind = itemKind;
+      _selectedCanonicals.add(item.canonicalSender);
+    });
+  }
+
+  void _toggleSelection(RecentSmsSenderItem item) {
+    final kind = _selectionKind;
+    if (_submitting || kind == null || _kindForItem(item) != kind) {
       return;
     }
     setState(() {
-      if (!_selectedRecentCanonicals.add(item.canonicalSender)) {
-        _selectedRecentCanonicals.remove(item.canonicalSender);
-      } else {
-        _manualSenders.remove(item.canonicalSender);
+      if (!_selectedCanonicals.add(item.canonicalSender)) {
+        _selectedCanonicals.remove(item.canonicalSender);
+        if (_selectedCanonicals.isEmpty) {
+          _selectionKind = null;
+        }
       }
     });
   }
 
-  void _addManualSender(ManualSmsSenderValidation validation) {
+  void _toggleSelectAllVisible(
+    Set<String> visibleEligibleCanonicals, {
+    required bool allSelected,
+  }) {
+    if (_submitting ||
+        _selectionKind == null ||
+        visibleEligibleCanonicals.isEmpty) {
+      return;
+    }
+    setState(() {
+      if (allSelected) {
+        _selectedCanonicals.removeAll(visibleEligibleCanonicals);
+        if (_selectedCanonicals.isEmpty) {
+          _selectionKind = null;
+        }
+      } else {
+        _selectedCanonicals.addAll(visibleEligibleCanonicals);
+      }
+    });
+  }
+
+  SmsAnalysisSnapshot _snapshotWithWatchedDelta({
+    Iterable<({String rawSender, String contactName})> addedTargets = const [],
+    Iterable<String> removedCanonicals = const [],
+  }) {
+    final removeSet = removedCanonicals
+        .map(normalizeSmsSender)
+        .where((c) => c.isNotEmpty)
+        .toSet();
+    final nextSenders = <WatchedSmsSenderSummary>[
+      for (final existing in _snapshot.watchedSenders)
+        if (existing.isZalo ||
+            !removeSet.contains(normalizeSmsSender(existing.canonicalSender)))
+          existing,
+    ];
+    final existingCanonicals = nextSenders
+        .where((s) => !s.isZalo)
+        .map((s) => normalizeSmsSender(s.canonicalSender))
+        .toSet();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final added in addedTargets) {
+      final canonical = normalizeSmsSender(added.rawSender);
+      if (canonical.isNotEmpty && existingCanonicals.add(canonical)) {
+        nextSenders.add(
+          WatchedSmsSenderSummary(
+            canonicalSender: canonical,
+            rawSender: added.rawSender,
+            contactName: added.contactName,
+            addedAtMs: nowMs,
+          ),
+        );
+      }
+    }
+    return SmsAnalysisSnapshot(
+      smsEnabled: _snapshot.smsEnabled,
+      zaloEnabled: _snapshot.zaloEnabled,
+      zaloWhitelist: _snapshot.zaloWhitelist,
+      apiBaseUrl: _snapshot.apiBaseUrl,
+      smsPermissionGranted: _snapshot.smsPermissionGranted,
+      notificationPermissionGranted: _snapshot.notificationPermissionGranted,
+      notificationListenerEnabled: _snapshot.notificationListenerEnabled,
+      contactsPermissionGranted: _snapshot.contactsPermissionGranted,
+      watchedSenders: List<WatchedSmsSenderSummary>.unmodifiable(nextSenders),
+    );
+  }
+
+  Future<bool> _confirmUnwatchDialog({
+    required String title,
+    required String content,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final colors = Theme.of(dialogContext).colorScheme;
+        return AlertDialog(
+          title: Text(title),
+          content: Text(content),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              key: const Key('confirm_unwatch_sms_dialog_button'),
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.error,
+                foregroundColor: colors.onError,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Bỏ theo dõi'),
+            ),
+          ],
+        );
+      },
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _watchSingleRecentItem(RecentSmsSenderItem item) async {
+    if (_submitting || _snapshot.isSenderWatched(item.canonicalSender)) return;
+    _inputFocusNode.unfocus();
+    await _executeWatchTargets([
+      (rawSender: item.rawSender, contactName: item.contactName),
+    ], singleDisplayLabel: item.displayTitle);
+  }
+
+  Future<void> _watchManualSender(ManualSmsSenderValidation validation) async {
     if (_submitting || !validation.isValid) return;
-    final canonical = validation.canonicalSender;
-    if (_snapshot.isSenderWatched(canonical)) {
+    if (_snapshot.isSenderWatched(validation.canonicalSender)) {
       _showSnackBar(
-        'Đầu số ${validation.displaySender} đã có trong danh sách theo dõi.',
+        '${validation.displaySender} đã có trong danh sách theo dõi.',
       );
       return;
     }
-    final matchingRecent = _recentItems
-        .where((item) => item.canonicalSender == canonical)
-        .firstOrNull;
-    setState(() {
-      if (matchingRecent != null) {
-        _selectedRecentCanonicals.add(matchingRecent.canonicalSender);
-        _manualSenders.remove(canonical);
-      } else {
-        _manualSenders[canonical] = (
-          rawSender: validation.cleanedInput,
-          displaySender: validation.displaySender,
-        );
-      }
+    _inputFocusNode.unfocus();
+    final ok = await _executeWatchTargets([
+      (rawSender: validation.cleanedInput, contactName: ''),
+    ], singleDisplayLabel: validation.displaySender);
+    if (ok && mounted) {
       _inputController.clear();
-      _query = '';
-    });
-  }
-
-  void _removeManualSender(String canonical) {
-    if (_submitting) return;
-    setState(() {
-      _manualSenders.remove(canonical);
-    });
-  }
-
-  void _clearAllSelections() {
-    if (_submitting) return;
-    setState(() {
-      _selectedRecentCanonicals.clear();
-      _manualSenders.clear();
-    });
-  }
-
-  List<({String rawSender, String contactName})> _collectTargetsToSubmit(
-    ManualSmsSenderValidation validation,
-  ) {
-    final targetsByCanonical =
-        <String, ({String rawSender, String contactName})>{};
-
-    for (final item in _recentItems) {
-      if (_selectedRecentCanonicals.contains(item.canonicalSender) &&
-          !_snapshot.isSenderWatched(item.canonicalSender)) {
-        targetsByCanonical[item.canonicalSender] = (
-          rawSender: item.rawSender,
-          contactName: item.contactName,
-        );
-      }
+      setState(() => _query = '');
     }
-
-    for (final entry in _manualSenders.entries) {
-      if (!_snapshot.isSenderWatched(entry.key)) {
-        targetsByCanonical.putIfAbsent(
-          entry.key,
-          () => (rawSender: entry.value.rawSender, contactName: ''),
-        );
-      }
-    }
-
-    if (validation.isValid &&
-        !_snapshot.isSenderWatched(validation.canonicalSender)) {
-      final matchingRecent = _recentItems
-          .where((item) => item.canonicalSender == validation.canonicalSender)
-          .firstOrNull;
-      targetsByCanonical.putIfAbsent(
-        validation.canonicalSender,
-        () => (
-          rawSender: matchingRecent?.rawSender ?? validation.cleanedInput,
-          contactName: matchingRecent?.contactName ?? '',
-        ),
-      );
-    }
-
-    return targetsByCanonical.values.toList(growable: false);
   }
 
-  Future<void> _submitSelection(ManualSmsSenderValidation validation) async {
-    if (_submitting) return;
-    final targets = _collectTargetsToSubmit(validation);
-    if (targets.isEmpty) return;
+  Future<void> _confirmAndUnwatchRecentItem(RecentSmsSenderItem item) async {
+    if (_submitting || !_snapshot.isSenderWatched(item.canonicalSender)) return;
+    _inputFocusNode.unfocus();
+    final confirmed = await _confirmUnwatchDialog(
+      title: 'Bỏ theo dõi đầu số này?',
+      content:
+          'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ ${item.displayTitle}.',
+    );
+    if (!confirmed || !mounted) return;
+    await _executeUnwatchCanonicals([
+      item.canonicalSender,
+    ], singleDisplayLabel: item.displayTitle);
+  }
+
+  Future<void> _submitSelected() async {
+    final kind = _selectionKind;
+    if (_submitting || kind == null || _selectedCanonicals.isEmpty) return;
     _inputFocusNode.unfocus();
 
+    final selectedItems = _recentItems
+        .where(
+          (item) =>
+              _selectedCanonicals.contains(item.canonicalSender) &&
+              _kindForItem(item) == kind,
+        )
+        .toList(growable: false);
+    if (selectedItems.isEmpty) {
+      setState(_clearMultiSelectState);
+      return;
+    }
+
+    switch (kind) {
+      case _MultiSelectKind.unwatched:
+        final targets = [
+          for (final item in selectedItems)
+            (rawSender: item.rawSender, contactName: item.contactName),
+        ];
+        await _executeWatchTargets(
+          targets,
+          singleDisplayLabel: selectedItems.length == 1
+              ? selectedItems.single.displayTitle
+              : null,
+        );
+      case _MultiSelectKind.watched:
+        final count = selectedItems.length;
+        final confirmed = await _confirmUnwatchDialog(
+          title: 'Bỏ theo dõi $count đầu số này?',
+          content:
+              'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ $count đầu số đã chọn.',
+        );
+        if (!confirmed || !mounted) return;
+        await _executeUnwatchCanonicals(
+          selectedItems.map((item) => item.canonicalSender).toList(),
+          singleDisplayLabel: count == 1
+              ? selectedItems.single.displayTitle
+              : null,
+        );
+    }
+  }
+
+  Future<bool> _executeWatchTargets(
+    List<({String rawSender, String contactName})> targets, {
+    String? singleDisplayLabel,
+  }) async {
+    if (_submitting || targets.isEmpty) return false;
     setState(() => _submitting = true);
     try {
       final addedCount = await widget.gateway.addWatchedSenders(targets);
-      if (!mounted) return;
+      if (!mounted) return false;
       if (addedCount <= 0) {
         _showSnackBar('Không thể thêm đầu số theo dõi. Vui lòng thử lại.');
+        return false;
+      }
+
+      SmsAnalysisSnapshot nextSnapshot;
+      try {
+        nextSnapshot = await widget.gateway.getStatus();
+      } catch (_) {
+        nextSnapshot = _snapshotWithWatchedDelta(addedTargets: targets);
+      }
+      if (!mounted) return true;
+      setState(() {
+        _snapshot = nextSnapshot;
+        _clearMultiSelectState();
+      });
+
+      if (widget.onChanged != null) {
+        try {
+          await widget.onChanged!();
+        } catch (_) {}
+      }
+      if (!mounted) return true;
+      final message = targets.length == 1
+          ? 'Đã thêm ${singleDisplayLabel ?? formatSmsSenderDisplay(targets.single.rawSender)} vào danh sách theo dõi.'
+          : 'Đã thêm $addedCount đầu số vào danh sách theo dõi.';
+      _showSnackBar(message);
+      return true;
+    } catch (_) {
+      if (!mounted) return false;
+      _showSnackBar('Không thể lưu danh sách theo dõi SMS. Vui lòng thử lại.');
+      return false;
+    } finally {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
+  }
+
+  Future<void> _executeUnwatchCanonicals(
+    List<String> canonicals, {
+    String? singleDisplayLabel,
+  }) async {
+    if (_submitting || canonicals.isEmpty) return;
+    setState(() => _submitting = true);
+    try {
+      final removed = <String>[];
+      for (final canonical in canonicals) {
+        final ok = await widget.gateway.removeWatchedSender(canonical);
+        if (ok) {
+          removed.add(canonical);
+        }
+      }
+      if (!mounted) return;
+      if (removed.isEmpty) {
+        _showSnackBar(
+          canonicals.length == 1
+              ? 'Không thể bỏ theo dõi đầu số này. Vui lòng thử lại.'
+              : 'Không thể bỏ theo dõi các đầu số đã chọn. Vui lòng thử lại.',
+        );
         return;
       }
+
+      SmsAnalysisSnapshot nextSnapshot;
+      try {
+        nextSnapshot = await widget.gateway.getStatus();
+      } catch (_) {
+        nextSnapshot = _snapshotWithWatchedDelta(removedCanonicals: removed);
+      }
+      if (!mounted) return;
+      setState(() {
+        _snapshot = nextSnapshot;
+        _clearMultiSelectState();
+      });
+
       if (widget.onChanged != null) {
         try {
           await widget.onChanged!();
         } catch (_) {}
       }
       if (!mounted) return;
-      final message = addedCount == 1
-          ? 'Đã thêm ${formatSmsSenderDisplay(targets.first.rawSender)} vào danh sách theo dõi SMS.'
-          : 'Đã thêm $addedCount đầu số vào danh sách theo dõi SMS.';
-      Navigator.of(context).pop(
-        AddWatchedSmsSendersResult(addedCount: addedCount, message: message),
-      );
+      final message = canonicals.length == 1
+          ? 'Đã bỏ theo dõi ${singleDisplayLabel ?? formatSmsSenderDisplay(canonicals.single)}.'
+          : 'Đã bỏ theo dõi ${removed.length} đầu số.';
+      _showSnackBar(message);
     } catch (_) {
       if (!mounted) return;
-      _showSnackBar('Không thể lưu danh sách theo dõi SMS. Vui lòng thử lại.');
+      _showSnackBar(
+        canonicals.length == 1
+            ? 'Không thể bỏ theo dõi đầu số này. Vui lòng thử lại.'
+            : 'Không thể bỏ theo dõi các đầu số đã chọn. Vui lòng thử lại.',
+      );
     } finally {
       if (mounted) {
         setState(() => _submitting = false);
@@ -358,20 +574,27 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
         : _recentItems
               .where((item) => item.matchesQuery(_query))
               .toList(growable: false);
-
+    final exactMatchesRecent =
+        validation.isValid &&
+        _recentItems.any(
+          (item) => item.canonicalSender == validation.canonicalSender,
+        );
+    final showManualPanel = validation.isValid && !exactMatchesRecent;
     final manualAlreadyWatched =
-        validation.isValid &&
+        showManualPanel &&
         _snapshot.isSenderWatched(validation.canonicalSender);
-    final manualAlreadyQueued =
-        validation.isValid &&
-        (_manualSenders.containsKey(validation.canonicalSender) ||
-            _selectedRecentCanonicals.contains(validation.canonicalSender));
-    final canAddManual =
-        validation.isValid && !manualAlreadyWatched && !manualAlreadyQueued;
 
-    final pendingTargets = _collectTargetsToSubmit(validation);
-    final hasAnySelection =
-        _selectedRecentCanonicals.isNotEmpty || _manualSenders.isNotEmpty;
+    final multiSelectActive = _isMultiSelectActive;
+    final activeSelectionKind = multiSelectActive ? _selectionKind : null;
+    final visibleEligibleCanonicals = activeSelectionKind == null
+        ? const <String>{}
+        : filteredRecent
+              .where((item) => _kindForItem(item) == activeSelectionKind)
+              .map((item) => item.canonicalSender)
+              .toSet();
+    final allVisibleEligibleSelected =
+        visibleEligibleCanonicals.isNotEmpty &&
+        visibleEligibleCanonicals.every(_selectedCanonicals.contains);
 
     return AnimatedPadding(
       duration: const Duration(milliseconds: 140),
@@ -404,91 +627,51 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
                   _buildHeader(colors, isDark),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            key: const Key('add_watched_sms_input'),
-                            controller: _inputController,
-                            focusNode: _inputFocusNode,
-                            keyboardType: TextInputType.text,
-                            textInputAction: TextInputAction.done,
-                            onChanged: (value) =>
-                                setState(() => _query = value),
-                            onSubmitted: (_) {
-                              if (canAddManual) {
-                                _addManualSender(validation);
-                              }
-                            },
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            decoration: InputDecoration(
-                              hintText:
-                                  'Nhập số, đầu số hoặc tên (VD: MobiFone)',
-                              prefixIcon: Icon(
-                                Icons.sms_outlined,
-                                size: 20,
-                                color: colors.onSurfaceVariant,
-                              ),
-                              suffixIcon: _query.isNotEmpty
-                                  ? IconButton(
-                                      key: const Key(
-                                        'add_watched_sms_clear_input',
-                                      ),
-                                      tooltip: 'Xóa nội dung nhập',
-                                      icon: const Icon(
-                                        Icons.close_rounded,
-                                        size: 18,
-                                      ),
-                                      onPressed: () {
-                                        _inputController.clear();
-                                        setState(() => _query = '');
-                                      },
-                                    )
-                                  : null,
-                              filled: true,
-                              fillColor: inputFill,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 12,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                          ),
+                    child: TextField(
+                      key: const Key('add_watched_sms_input'),
+                      controller: _inputController,
+                      focusNode: _inputFocusNode,
+                      keyboardType: TextInputType.text,
+                      textInputAction: TextInputAction.done,
+                      onChanged: (value) => setState(() => _query = value),
+                      onSubmitted: (_) {
+                        if (showManualPanel && !manualAlreadyWatched) {
+                          _watchManualSender(validation);
+                        }
+                      },
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: 'Nhập số, đầu số hoặc tên (VD: MobiFone)',
+                        prefixIcon: Icon(
+                          Icons.sms_outlined,
+                          size: 20,
+                          color: colors.onSurfaceVariant,
                         ),
-                        const SizedBox(width: 8),
-                        FilledButton(
-                          key: const Key('add_watched_sms_manual_add_button'),
-                          onPressed: (!_submitting && canAddManual)
-                              ? () => _addManualSender(validation)
-                              : null,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: isDark
-                                ? const Color(0xFF9ACCFF)
-                                : AppTheme.navy,
-                            foregroundColor: isDark
-                                ? const Color(0xFF0B2545)
-                                : Colors.white,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 13,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          child: const Text(
-                            'Thêm',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
+                        suffixIcon: _query.isNotEmpty
+                            ? IconButton(
+                                key: const Key('add_watched_sms_clear_input'),
+                                tooltip: 'Xóa nội dung nhập',
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: () {
+                                  _inputController.clear();
+                                  setState(() => _query = '');
+                                },
+                              )
+                            : null,
+                        filled: true,
+                        fillColor: inputFill,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
                         ),
-                      ],
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
                     ),
                   ),
                   if (validation.isInvalid)
@@ -503,108 +686,100 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
                               : AppTheme.error,
                         ),
                       ),
-                    )
-                  else if (manualAlreadyWatched)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                      child: Text(
-                        '${validation.displaySender} đã có trong danh sách theo dõi.',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
                     ),
                   Divider(height: 1, color: dividerColor),
                   Expanded(
                     child: ListView(
                       padding: EdgeInsets.only(
                         top: 10,
-                        bottom: pendingTargets.isNotEmpty
-                            ? 16
-                            : safeBottom + 20,
+                        bottom: multiSelectActive ? 16 : safeBottom + 20,
                       ),
                       children: [
-                        if (_manualSenders.isNotEmpty) ...[
+                        if (showManualPanel)
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Đầu số nhập thủ công (${_manualSenders.length})',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: colors.onSurfaceVariant,
+                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                            child: manualAlreadyWatched
+                                ? _ManualAlreadyWatchedNotice(
+                                    displaySender: validation.displaySender,
+                                  )
+                                : _ManualWatchActionCard(
+                                    displaySender: validation.displaySender,
+                                    busy: _submitting,
+                                    onWatch: () =>
+                                        _watchManualSender(validation),
                                   ),
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    for (final entry in _manualSenders.entries)
-                                      InputChip(
-                                        key: Key(
-                                          'manual_sms_chip_${entry.key}',
-                                        ),
-                                        label: Text(
-                                          entry.value.displaySender,
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.w700,
-                                            color: isDark
-                                                ? const Color(0xFFEAF1FF)
-                                                : AppTheme.navyMid,
-                                          ),
-                                        ),
-                                        backgroundColor: isDark
-                                            ? const Color(0xFF1D3352)
-                                            : const Color(0xFFEAF3FF),
-                                        side: BorderSide(
-                                          color: isDark
-                                              ? const Color(0xFF33527F)
-                                              : const Color(0xFFBFD9FA),
-                                        ),
-                                        onDeleted: _submitting
-                                            ? null
-                                            : () => _removeManualSender(
-                                                entry.key,
-                                              ),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
                           ),
-                          Divider(height: 1, color: dividerColor),
-                          const SizedBox(height: 10),
-                        ],
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
+                          padding: const EdgeInsets.fromLTRB(16, 2, 12, 6),
                           child: Row(
                             children: [
                               Expanded(
                                 child: Text(
-                                  'Đầu số SMS gần đây',
+                                  multiSelectActive
+                                      ? 'Đã chọn ${_selectedCanonicals.length} đầu số'
+                                      : 'Đầu số SMS gần đây',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700,
-                                    color: colors.onSurfaceVariant,
+                                    color: multiSelectActive
+                                        ? (isDark
+                                              ? const Color(0xFF9ACCFF)
+                                              : AppTheme.navy)
+                                        : colors.onSurfaceVariant,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
                                   ),
                                 ),
                               ),
-                              if (hasAnySelection)
+                              if (multiSelectActive) ...[
+                                if (visibleEligibleCanonicals.isNotEmpty)
+                                  TextButton(
+                                    key: const Key(
+                                      'add_watched_select_all_button',
+                                    ),
+                                    onPressed: _submitting
+                                        ? null
+                                        : () => _toggleSelectAllVisible(
+                                            visibleEligibleCanonicals,
+                                            allSelected:
+                                                allVisibleEligibleSelected,
+                                          ),
+                                    style: TextButton.styleFrom(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      minimumSize: Size.zero,
+                                      tapTargetSize:
+                                          MaterialTapTargetSize.shrinkWrap,
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    child: Text(
+                                      allVisibleEligibleSelected
+                                          ? 'Bỏ chọn hết'
+                                          : 'Chọn hết',
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
                                 TextButton(
-                                  key: const Key('add_watched_sms_clear_all'),
+                                  key: const Key('add_watched_clear_selection'),
                                   onPressed: _submitting
                                       ? null
-                                      : _clearAllSelections,
+                                      : () => setState(_clearMultiSelectState),
                                   style: TextButton.styleFrom(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 8,
                                       vertical: 4,
                                     ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
                                     visualDensity: VisualDensity.compact,
                                   ),
                                   child: const Text(
@@ -615,6 +790,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
                                     ),
                                   ),
                                 ),
+                              ],
                             ],
                           ),
                         ),
@@ -643,7 +819,10 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
                             ),
                           )
                         else if (filteredRecent.isEmpty)
-                          _buildEmptyRecent(colors)
+                          _buildEmptyRecent(
+                            colors,
+                            showManualPanel: showManualPanel,
+                          )
                         else
                           for (var i = 0; i < filteredRecent.length; i++) ...[
                             if (i > 0)
@@ -658,24 +837,32 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
                               alreadyWatched: _snapshot.isSenderWatched(
                                 filteredRecent[i].canonicalSender,
                               ),
-                              selected: _selectedRecentCanonicals.contains(
-                                filteredRecent[i].canonicalSender,
-                              ),
+                              selectionKind: activeSelectionKind,
+                              selected:
+                                  activeSelectionKind ==
+                                      _kindForItem(filteredRecent[i]) &&
+                                  _selectedCanonicals.contains(
+                                    filteredRecent[i].canonicalSender,
+                                  ),
                               disabled: _submitting,
-                              onTap: () =>
-                                  _toggleRecentSelection(filteredRecent[i]),
+                              onTap: () => _toggleSelection(filteredRecent[i]),
+                              onLongPress: () =>
+                                  _enterMultiSelect(filteredRecent[i]),
+                              onWatch: () =>
+                                  _watchSingleRecentItem(filteredRecent[i]),
+                              onUnwatch: () => _confirmAndUnwatchRecentItem(
+                                filteredRecent[i],
+                              ),
                             ),
                           ],
                       ],
                     ),
                   ),
-                  if (pendingTargets.isNotEmpty)
+                  if (multiSelectActive)
                     _buildBottomCtaBar(
                       isDark: isDark,
                       dividerColor: dividerColor,
                       safeBottom: safeBottom,
-                      targetCount: pendingTargets.length,
-                      onSubmit: () => _submitSelection(validation),
                     ),
                 ],
               ),
@@ -786,8 +973,25 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     );
   }
 
-  Widget _buildEmptyRecent(ColorScheme colors) {
+  Widget _buildEmptyRecent(
+    ColorScheme colors, {
+    required bool showManualPanel,
+  }) {
     final isFiltered = _query.trim().isNotEmpty;
+    if (isFiltered && showManualPanel) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+        child: Text(
+          'Không tìm thấy đầu số này trong lịch sử SMS gần đây.',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            height: 1.4,
+            color: colors.onSurfaceVariant,
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
       child: Column(
@@ -809,7 +1013,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
           const SizedBox(height: 6),
           Text(
             isFiltered
-                ? 'Bạn có thể nhấn nút "Thêm" ở ô phía trên để theo dõi trực tiếp đầu số này.'
+                ? 'Nhập số điện thoại, đầu số hoặc tên người gửi hợp lệ ở ô phía trên để theo dõi trực tiếp.'
                 : 'Bạn có thể nhập trực tiếp số điện thoại, đầu số (VD: 1899) hoặc tên người gửi (VD: MobiFone) ở ô phía trên.',
             textAlign: TextAlign.center,
             style: TextStyle(
@@ -827,9 +1031,16 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     required bool isDark,
     required Color dividerColor,
     required double safeBottom,
-    required int targetCount,
-    required VoidCallback onSubmit,
   }) {
+    final kind = _selectionKind;
+    if (kind == null || _selectedCanonicals.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final count = _selectedCanonicals.length;
+    final label = switch (kind) {
+      _MultiSelectKind.unwatched => 'Theo dõi ($count) đầu số',
+      _MultiSelectKind.watched => 'Bỏ theo dõi ($count) đầu số',
+    };
     return Container(
       padding: EdgeInsets.fromLTRB(16, 10, 16, safeBottom + 12),
       decoration: BoxDecoration(
@@ -838,7 +1049,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
       ),
       child: FilledButton(
         key: const Key('add_watched_sms_submit_button'),
-        onPressed: _submitting ? null : onSubmit,
+        onPressed: _submitting ? null : _submitSelected,
         style: FilledButton.styleFrom(
           backgroundColor: isDark ? const Color(0xFF223859) : AppTheme.navy,
           foregroundColor: isDark ? const Color(0xFFEAF1FF) : Colors.white,
@@ -854,13 +1065,158 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
                 child: CircularProgressIndicator(strokeWidth: 2.2),
               )
             : Text(
-                'Theo dõi ($targetCount) đầu số',
+                label,
                 style: const TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
                   fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
+      ),
+    );
+  }
+}
+
+class _ManualWatchActionCard extends StatelessWidget {
+  const _ManualWatchActionCard({
+    required this.displaySender,
+    required this.busy,
+    required this.onWatch,
+  });
+
+  final String displaySender;
+  final bool busy;
+  final VoidCallback onWatch;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF1D3352) : const Color(0xFFEAF3FF);
+    final border = isDark ? const Color(0xFF33527F) : const Color(0xFFBFD9FA);
+    final titleColor = isDark ? const Color(0xFFEAF1FF) : AppTheme.navy;
+    final subtitleColor = isDark ? const Color(0xFFBED8F8) : AppTheme.navyLight;
+
+    return Material(
+      key: const Key('add_watched_manual_action_card'),
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: busy ? null : onWatch,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 20,
+                backgroundColor: isDark
+                    ? const Color(0xFF29466E)
+                    : const Color(0xFFD5E8FF),
+                foregroundColor: isDark
+                    ? const Color(0xFF9ACCFF)
+                    : AppTheme.navyMid,
+                child: const Icon(Icons.sms_outlined, size: 19),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Theo dõi $displaySender',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w800,
+                        color: titleColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Thêm trực tiếp đầu số hoặc tên người gửi vừa nhập',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: subtitleColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                key: const Key('add_watched_manual_watch_button'),
+                onPressed: busy ? null : onWatch,
+                style: FilledButton.styleFrom(
+                  backgroundColor: isDark
+                      ? const Color(0xFF9ACCFF)
+                      : AppTheme.navy,
+                  foregroundColor: isDark
+                      ? const Color(0xFF0B2545)
+                      : Colors.white,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text(
+                  'Theo dõi',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ManualAlreadyWatchedNotice extends StatelessWidget {
+  const _ManualAlreadyWatchedNotice({required this.displaySender});
+
+  final String displaySender;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF232D40) : AppTheme.muted;
+    final border = isDark ? const Color(0xFF35435A) : AppTheme.border;
+    final fg = isDark ? const Color(0xFFCFD8E6) : AppTheme.mutedInk;
+
+    return Container(
+      key: const Key('add_watched_manual_already_watched_notice'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: border),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.notifications_active_outlined, size: 18, color: fg),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '$displaySender đã có trong danh sách theo dõi.',
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: fg,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -953,24 +1309,44 @@ class _RecentSmsSenderRow extends StatelessWidget {
   const _RecentSmsSenderRow({
     required this.item,
     required this.alreadyWatched,
+    required this.selectionKind,
     required this.selected,
     required this.disabled,
     required this.onTap,
+    required this.onLongPress,
+    required this.onWatch,
+    required this.onUnwatch,
   });
+
+  static const _kLongPressDuration = Duration(milliseconds: 200);
 
   final RecentSmsSenderItem item;
   final bool alreadyWatched;
+  final _MultiSelectKind? selectionKind;
   final bool selected;
   final bool disabled;
   final VoidCallback onTap;
+  final VoidCallback onLongPress;
+  final VoidCallback onWatch;
+  final VoidCallback onUnwatch;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final borderColor = isDark ? const Color(0xFF2B3850) : AppTheme.border;
     final latestAt = item.latestAt;
     final timeLabel = latestAt != null ? formatSmsListTime(latestAt) : '';
+
+    final itemKind = alreadyWatched
+        ? _MultiSelectKind.watched
+        : _MultiSelectKind.unwatched;
+    final inMultiSelect = selectionKind != null;
+    final isEligibleInMultiSelect = inMultiSelect && selectionKind == itemKind;
+    final isOppositeKind = inMultiSelect && selectionKind != itemKind;
+    final canLongPress = !inMultiSelect && !disabled;
+    final canTap = isEligibleInMultiSelect && !disabled;
 
     final details = Row(
       children: [
@@ -1028,64 +1404,111 @@ class _RecentSmsSenderRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       child: Row(
         children: [
+          if (inMultiSelect && selected) ...[
+            Container(
+              key: Key('recent_sms_selected_tick_${item.canonicalSender}'),
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF9ACCFF) : AppTheme.navy,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.check_rounded,
+                size: 16,
+                color: isDark ? const Color(0xFF0B2545) : Colors.white,
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
           Expanded(
-            child: alreadyWatched
-                ? Opacity(opacity: 0.62, child: details)
+            child: !inMultiSelect && alreadyWatched
+                ? Opacity(opacity: 0.56, child: details)
                 : details,
           ),
-          const SizedBox(width: 8),
-          if (alreadyWatched)
-            Container(
-              key: Key('recent_sms_watched_badge_${item.canonicalSender}'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF1D3352)
-                    : const Color(0xFFEAF3FF),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: isDark
-                      ? const Color(0xFF33527F)
-                      : const Color(0xFFBFD9FA),
+          if (!inMultiSelect) ...[
+            const SizedBox(width: 8),
+            if (alreadyWatched)
+              OutlinedButton(
+                key: Key('recent_sms_unwatch_button_${item.canonicalSender}'),
+                onPressed: disabled ? null : onUnwatch,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: colors.onSurface,
+                  side: BorderSide(color: borderColor),
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                ),
+                child: const Text(
+                  'Đang theo dõi',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              )
+            else
+              FilledButton.icon(
+                key: Key('recent_sms_watch_button_${item.canonicalSender}'),
+                onPressed: disabled ? null : onWatch,
+                style: FilledButton.styleFrom(
+                  backgroundColor: isDark
+                      ? const Color(0xFF223859)
+                      : AppTheme.navy,
+                  foregroundColor: isDark
+                      ? const Color(0xFFEAF1FF)
+                      : Colors.white,
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text(
+                  'Theo dõi',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                 ),
               ),
-              child: Text(
-                'Đang theo dõi',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid,
-                ),
-              ),
-            )
-          else
-            Checkbox(
-              key: Key('recent_sms_checkbox_${item.canonicalSender}'),
-              value: selected,
-              onChanged: disabled ? null : (_) => onTap(),
-              activeColor: isDark ? const Color(0xFF9ACCFF) : AppTheme.navy,
-              checkColor: isDark ? const Color(0xFF0B2545) : Colors.white,
-              visualDensity: VisualDensity.compact,
-            ),
+          ],
         ],
       ),
     );
 
+    final rowBody = Material(
+      color: selected
+          ? (isDark
+                ? const Color(0xFF1D3352).withValues(alpha: 0.55)
+                : const Color(0xFFEAF3FF).withValues(alpha: 0.7))
+          : Colors.transparent,
+      child: InkWell(onTap: canTap ? onTap : null, child: rowContent),
+    );
+
+    final interactiveRow = RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: canLongPress
+          ? <Type, GestureRecognizerFactory>{
+              LongPressGestureRecognizer:
+                  GestureRecognizerFactoryWithHandlers<
+                    LongPressGestureRecognizer
+                  >(
+                    () => LongPressGestureRecognizer(
+                      duration: _kLongPressDuration,
+                    ),
+                    (instance) {
+                      instance.onLongPress = onLongPress;
+                    },
+                  ),
+            }
+          : const <Type, GestureRecognizerFactory>{},
+      child: rowBody,
+    );
+
     return KeyedSubtree(
       key: Key('recent_sms_row_${item.canonicalSender}'),
-      child: alreadyWatched
-          ? rowContent
-          : InkWell(
-              onTap: disabled ? null : onTap,
-              child: ColoredBox(
-                color: selected
-                    ? (isDark
-                          ? const Color(0xFF1D3352).withValues(alpha: 0.55)
-                          : const Color(0xFFEAF3FF).withValues(alpha: 0.7))
-                    : Colors.transparent,
-                child: rowContent,
-              ),
-            ),
+      child: isOppositeKind
+          ? Opacity(opacity: 0.4, child: interactiveRow)
+          : interactiveRow,
     );
   }
 }

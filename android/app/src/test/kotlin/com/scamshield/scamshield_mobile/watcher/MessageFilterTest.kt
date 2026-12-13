@@ -184,26 +184,107 @@ class MessageFilterTest {
     }
 
     @Test
-    fun zaloPrefilterAcceptsUrlOrBankAccountAndSkipsBenign() {
+    fun zaloAcceptsEligibleMessagesAndSkipsShortNonTextTruncatedOrDuplicate() {
         val dedup = DedupCache(5_000L)
-        val benign = MessageFilter.evaluate(
-            message = IncomingMessage(MessageChannelSource.ZALO, "Khach hang", "Chieu nay 3h hop nhe", 1_000L),
+        val eligible = MessageFilter.evaluate(
+            message = IncomingMessage(
+                MessageChannelSource.ZALO,
+                "Khach hang",
+                "hế lô thằng cu e chuyển tiền vào tài khoản của t nhé",
+                1_000L,
+            ),
             config = defaultConfig,
             dedupCache = dedup,
         )
-        val withUrl = MessageFilter.evaluate(
-            message = IncomingMessage(MessageChannelSource.ZALO, "Khach hang", "Nhan qua tai http://bit.ly/fake", 2_000L),
+        assertEquals(FilterDecision.Accept("zalo_eligible"), eligible)
+
+        val duplicate = MessageFilter.evaluate(
+            message = IncomingMessage(
+                MessageChannelSource.ZALO,
+                "khach hang",
+                "  hế lô thằng cu e chuyển tiền vào tài khoản của t nhé ",
+                3_000L,
+            ),
             config = defaultConfig,
             dedupCache = dedup,
         )
-        val withBank = MessageFilter.evaluate(
-            message = IncomingMessage(MessageChannelSource.ZALO, "Khach hang", "Chuyen vao 19034567890123", 3_000L),
+        assertEquals(FilterDecision.Skip("duplicate_within_5s"), duplicate)
+
+        val disabled = MessageFilter.evaluate(
+            message = IncomingMessage(
+                MessageChannelSource.ZALO,
+                "Khach hang",
+                "hế lô thằng cu e chuyển tiền vào tài khoản của t nhé",
+                10_000L,
+            ),
+            config = defaultConfig.copy(enabled = false),
+            dedupCache = dedup,
+        )
+        assertEquals(FilterDecision.Skip("watcher_disabled"), disabled)
+
+        val shortOk = MessageFilter.evaluate(
+            message = IncomingMessage(MessageChannelSource.ZALO, "Khach hang", "ok", 11_000L),
             config = defaultConfig,
             dedupCache = dedup,
         )
-        assertEquals(FilterDecision.Skip("zalo_prefilter_benign"), benign)
-        assertTrue(withUrl is FilterDecision.Accept)
-        assertTrue(withBank is FilterDecision.Accept)
+        val shortVi = MessageFilter.evaluate(
+            message = IncomingMessage(MessageChannelSource.ZALO, "Khach hang", "ừ em", 12_000L),
+            config = defaultConfig,
+            dedupCache = dedup,
+        )
+        val emojiOnly = MessageFilter.evaluate(
+            message = IncomingMessage(MessageChannelSource.ZALO, "Khach hang", "😂😂😂👍🔥🎉", 13_000L),
+            config = defaultConfig,
+            dedupCache = dedup,
+        )
+        assertEquals(FilterDecision.Skip("zalo_too_short"), shortOk)
+        assertEquals(FilterDecision.Skip("zalo_too_short"), shortVi)
+        assertEquals(FilterDecision.Skip("zalo_too_short"), emojiOnly)
+
+        val truncatedEllipsisChar = MessageFilter.evaluate(
+            message = IncomingMessage(
+                MessageChannelSource.ZALO,
+                "Khach hang",
+                "a".repeat(119) + "\u2026",
+                14_000L,
+            ),
+            config = defaultConfig,
+            dedupCache = dedup,
+        )
+        val truncatedThreeDots = MessageFilter.evaluate(
+            message = IncomingMessage(
+                MessageChannelSource.ZALO,
+                "Khach hang",
+                "b".repeat(117) + "...",
+                15_000L,
+            ),
+            config = defaultConfig,
+            dedupCache = dedup,
+        )
+        val tooLong = MessageFilter.evaluate(
+            message = IncomingMessage(
+                MessageChannelSource.ZALO,
+                "Khach hang",
+                "c".repeat(1001),
+                16_000L,
+            ),
+            config = defaultConfig,
+            dedupCache = dedup,
+        )
+        val shortTrailingDots = MessageFilter.evaluate(
+            message = IncomingMessage(
+                MessageChannelSource.ZALO,
+                "Khach hang",
+                "chuyển tiền gấp nhé...",
+                17_000L,
+            ),
+            config = defaultConfig,
+            dedupCache = dedup,
+        )
+        assertEquals(FilterDecision.Skip("zalo_truncated_or_too_long"), truncatedEllipsisChar)
+        assertEquals(FilterDecision.Skip("zalo_truncated_or_too_long"), truncatedThreeDots)
+        assertEquals(FilterDecision.Skip("zalo_truncated_or_too_long"), tooLong)
+        assertEquals(FilterDecision.Accept("zalo_eligible"), shortTrailingDots)
     }
 
     @Test
