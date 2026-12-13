@@ -219,7 +219,9 @@ ManualSmsSenderValidation validateManualSmsSender(String raw) {
 
 @immutable
 class WatchedSmsSenderSummary {
+  final bool isWatched;
   const WatchedSmsSenderSummary({
+    this.isWatched = true,
     this.source = 'SMS',
     required this.canonicalSender,
     required this.rawSender,
@@ -279,6 +281,7 @@ class WatchedSmsSenderSummary {
         0;
 
     return WatchedSmsSenderSummary(
+      isWatched: map['isWatched'] as bool? ?? true,
       source: source.isNotEmpty ? source : 'SMS',
       canonicalSender: canonical,
       rawSender: rawSender.isNotEmpty ? rawSender : canonical,
@@ -764,6 +767,7 @@ class SmsAnalysisSnapshot {
     if (canonical.isEmpty) return false;
     return watchedSenders.any(
       (entry) =>
+          entry.isWatched &&
           !entry.isZalo &&
           normalizeSmsSender(entry.canonicalSender) == canonical,
     );

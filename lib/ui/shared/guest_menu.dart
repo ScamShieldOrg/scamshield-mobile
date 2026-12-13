@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/protection_sync_model.dart';
+import 'protection_options.dart';
 import '../../data/models/auth_user.dart';
 import '../auth/profile_screen.dart';
 import '../auth/login_screen.dart';
@@ -54,6 +56,7 @@ class GuestMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final authState = context.watch<AuthState?>();
+    final sync = context.watch<ProtectionSyncModel?>();
     final isSignedIn = authState != null
         ? authState.session != null
         : user != null || onSignOut != null;
@@ -222,6 +225,36 @@ class GuestMenu extends StatelessWidget {
                           ]);
                         },
                       ),
+                  if (isSignedIn &&
+                      sync != null &&
+                      sync.options != null &&
+                      sync.owner != null)
+                    ListTile(
+                      leading: const _MenuIcon(icon: Icons.cloud_sync_outlined),
+                      title: const Text('Đồng bộ dữ liệu'),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                      ),
+                      subtitle: Text(
+                        sync.failed
+                            ? 'Chưa đồng bộ được, sẽ tự thử lại'
+                            : sync.busy
+                            ? 'Đang đồng bộ…'
+                            : sync.options!.length > 1
+                            ? 'Đã bật'
+                            : 'Đã tắt',
+                      ),
+                      onTap: () {
+                        final navigator = Navigator.of(context);
+                        navigator.pop();
+                        showProtectionOptions(
+                          navigator.overlay!.context,
+                          sync,
+                          sync.owner!,
+                        );
+                      },
+                    ),
                   if (isSignedIn)
                     ListTile(
                       leading: const _MenuIcon(

@@ -2378,7 +2378,7 @@ void main() {
     );
 
     testWidgets(
-      'SMS unwatch confirmation dialogs disclose history deletion across sheet, screen, and thread',
+      'SMS unwatch confirmation dialogs disclose history retention across sheet, screen, and thread',
       (tester) async {
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         final watched = WatchedSmsSenderSummary(
@@ -2439,7 +2439,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          find.textContaining('giữ lịch sử phân tích'),
           findsOneWidget,
         );
         await tester.tap(find.text('Hủy'));
@@ -2455,7 +2455,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          find.textContaining('giữ lịch sử phân tích'),
           findsOneWidget,
         );
         await tester.tap(find.text('Hủy'));
@@ -2472,7 +2472,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          find.textContaining('giữ lịch sử phân tích'),
           findsOneWidget,
         );
         await tester.tap(find.text('Hủy'));
@@ -2486,7 +2486,7 @@ void main() {
         await tester.tap(find.byKey(const Key('sms_thread_unwatch_button')));
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          find.textContaining('giữ lịch sử phân tích'),
           findsOneWidget,
         );
       },

@@ -654,6 +654,7 @@ object ScamCheckBackgroundClient {
 
         val payload = JSONObject().apply {
             put("inputType", "MESSAGE")
+            put("mobileAnalysis", true)
             put("content", content)
         }
         val response = postAuthenticatedScamCheckJson(

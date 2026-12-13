@@ -246,7 +246,7 @@ class CallScreeningMigrationTest {
             .allowMainThreadQueries()
             .build()
         try {
-            db.openHelper.writableDatabase.execSQL("PRAGMA user_version = 3;")
+            db.openHelper.writableDatabase.execSQL("PRAGMA user_version = 4;")
         } finally {
             db.close()
         }

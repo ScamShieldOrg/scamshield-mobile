@@ -379,7 +379,7 @@ class CallScreeningResponderTest {
             val repo = newRepository(seededDb)
             assertTrue(repo.setActiveAccount("user:1"))
             assertEquals(true, repo.setNumberBlocked("0947979716", blocked = true))
-            seededDb.openHelper.writableDatabase.execSQL("PRAGMA user_version = 3;")
+            seededDb.openHelper.writableDatabase.execSQL("PRAGMA user_version = 4;")
         } finally {
             seededDb.close()
         }

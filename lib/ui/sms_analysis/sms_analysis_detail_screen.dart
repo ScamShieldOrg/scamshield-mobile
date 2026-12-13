@@ -163,7 +163,7 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
         return AlertDialog(
           title: const Text('Xóa tin nhắn này?'),
           content: const Text(
-            'Tin nhắn và kết quả phân tích sẽ bị xóa khỏi lịch sử theo dõi trên thiết bị này.',
+            'Xóa kết quả khỏi thiết bị này. Nếu đang đồng bộ tin nhắn, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. Dữ liệu gốc trên máy chủ vẫn được giữ.',
           ),
           actions: [
             TextButton(
@@ -487,6 +487,15 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
   }) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    if (_record.body.isEmpty && _record.id.startsWith('cloud:MESSAGE:')) {
+      return const ListTile(
+        leading: Icon(Icons.cloud_done_outlined),
+        title: Text('Kết quả đã đồng bộ'),
+        subtitle: Text(
+          'Nội dung tin nhắn gốc không được đồng bộ sang thiết bị này.',
+        ),
+      );
+    }
     final bodySurface = isDark
         ? const Color(0xFF1F2A40)
         : const Color(0xFFF3F6FB);
@@ -976,16 +985,18 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
             onTap: _openReportScreen,
           ),
           Divider(height: 1, indent: 54, color: borderColor),
-          ListTile(
-            key: const Key('sms_detail_action_copy'),
-            leading: const Icon(Icons.copy_rounded),
-            title: const Text(
-              'Sao chép nội dung tin nhắn',
-              style: TextStyle(fontWeight: FontWeight.w600),
+          if (_record.body.isNotEmpty) ...[
+            ListTile(
+              key: const Key('sms_detail_action_copy'),
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text(
+                'Sao chép nội dung tin nhắn',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              onTap: _copyBody,
             ),
-            onTap: _copyBody,
-          ),
-          Divider(height: 1, indent: 54, color: borderColor),
+            Divider(height: 1, indent: 54, color: borderColor),
+          ],
           ListTile(
             key: const Key('sms_detail_action_delete'),
             leading: Icon(Icons.delete_outline_rounded, color: dangerColor),

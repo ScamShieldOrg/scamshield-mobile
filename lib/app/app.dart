@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:scamshield_mobile/app/protection_sync_model.dart';
+import 'package:scamshield_mobile/ui/shared/protection_options.dart';
 import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
 import 'package:scamshield_mobile/app/user_quota_state.dart';
@@ -67,6 +69,27 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   late final MyReportsRepository _myReportsRepository;
   late final ValueNotifier<ThemeMode> _themeMode;
   late final AuthState _authState;
+  late final ProtectionSyncModel _sync;
+  bool _asking = false;
+
+  Future<bool> _prompt(String owner) async {
+    final navigator = _navigatorKey.currentState;
+    if (!mounted ||
+        _asking ||
+        navigator == null ||
+        _isPermissionGateBlocking ||
+        _authState.isLoginScreenOpen) {
+      return false;
+    }
+    _asking = true;
+    try {
+      await showProtectionOptions(navigator.overlay!.context, _sync, owner);
+      return true;
+    } finally {
+      _asking = false;
+    }
+  }
+
   late AndroidPermissionController _permissionController;
 
   StreamSubscription<String>? _callEventSub;
@@ -104,6 +127,8 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     WidgetsBinding.instance.addObserver(this);
     _authRepository = widget.authRepository ?? AuthRepository();
     _authState = AuthState(authRepository: _authRepository);
+    _sync = ProtectionSyncModel(_authState, _prompt);
+    _sync.listenForChanges();
     _authState.addListener(_onAuthStateChanged);
     _userQuotaRepository =
         widget.userQuotaRepository ??
@@ -183,6 +208,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.inactive) {
+      _sync.foreground(state == AppLifecycleState.resumed);
+    }
     if (state == AppLifecycleState.resumed) {
       _permissionController.refresh();
     }
@@ -204,6 +232,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     _permissionController.removeListener(_onPermissionStateChanged);
     _permissionController.dispose();
     _authState.removeListener(_onAuthStateChanged);
+    _sync.dispose();
     _authState.dispose();
     _themeMode.dispose();
     super.dispose();
@@ -524,6 +553,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   void _onAuthStateChanged() {
+    _sync.sessionChanged();
     _syncNativeCallAuth(_authState);
     _syncNativeSmsAuth(_authState);
   }
@@ -684,6 +714,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
         Provider<DisputeRepository>.value(value: _disputeRepository),
         Provider<MyReportsRepository>.value(value: _myReportsRepository),
         Provider<SmsAnalysisGateway>.value(value: widget.smsAnalysisGateway),
+        ChangeNotifierProvider<ProtectionSyncModel>.value(value: _sync),
         ChangeNotifierProvider<AuthState>.value(value: _authState),
         ChangeNotifierProvider<AndroidPermissionController>.value(
           value: _permissionController,

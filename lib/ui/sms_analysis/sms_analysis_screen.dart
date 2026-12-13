@@ -312,8 +312,8 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
           ),
           content: Text(
             isZalo
-                ? 'Xóa toàn bộ tin nhắn Zalo đã phân tích từ ${sender.displaySender}.'
-                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu của ${sender.displaySender}.',
+                ? 'Nếu đang đồng bộ tin nhắn, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. Xóa lịch sử Zalo từ ${sender.displaySender}.'
+                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và giữ lịch sử phân tích của ${sender.displaySender}.',
           ),
           actions: [
             TextButton(
@@ -352,7 +352,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
           ),
         );
     }
-    return removed;
+    return removed && isZalo;
   }
 
   List<WatchedSmsSenderSummary> get _channelSenders {
@@ -590,7 +590,10 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                                       key: ValueKey(
                                         'watched_sender_dismiss_${sender.canonicalSender}',
                                       ),
-                                      direction: DismissDirection.endToStart,
+                                      direction:
+                                          sender.isWatched || sender.isZalo
+                                          ? DismissDirection.endToStart
+                                          : DismissDirection.none,
                                       confirmDismiss: (_) =>
                                           _confirmAndRemoveSender(sender),
                                       background: Container(
@@ -852,6 +855,8 @@ class _WatchedSmsSenderRow extends StatelessWidget {
     final timeLabel = latestAt != null ? formatSmsListTime(latestAt) : '';
     final previewText = sender.latestBodyPreview.isNotEmpty
         ? sender.latestBodyPreview
+        : sender.latestMessageId.startsWith('cloud:MESSAGE:')
+        ? 'Kết quả đã đồng bộ'
         : 'Chưa có tin nhắn mới từ khi theo dõi';
 
     return InkWell(
@@ -899,6 +904,11 @@ class _WatchedSmsSenderRow extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            if (!sender.isWatched && !sender.isZalo)
+                              const Icon(
+                                Icons.notifications_off_outlined,
+                                size: 16,
+                              ),
                             if (sender.isZalo) ...[
                               const SizedBox(width: 6),
                               Container(
