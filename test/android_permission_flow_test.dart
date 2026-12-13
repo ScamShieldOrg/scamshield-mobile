@@ -16,8 +16,9 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.d
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_block_dialog.dart';
-import 'package:scamshield_mobile/ui/proto/call_screening_proto_screen.dart';
-import 'package:scamshield_mobile/ui/proto/message_watcher_proto_screen.dart';
+import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_channel.dart';
+import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_models.dart';
+import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_screen.dart';
 
 class _FakeAuthRepository extends AuthRepository {
   _FakeAuthRepository({this.restoredSession})
@@ -309,6 +310,91 @@ class _FakeCallGateway implements CallAnalysisGateway {
 
   @override
   Future<AudioPlaybackState> stopAudio() async => const AudioPlaybackState();
+}
+
+class _FakeSmsGateway implements SmsAnalysisGateway {
+  _FakeSmsGateway({List<WatchedSmsSenderSummary> watchedSenders = const []})
+    : _watchedSenders = List<WatchedSmsSenderSummary>.from(watchedSenders);
+
+  final _events = StreamController<String>.broadcast();
+  final List<WatchedSmsSenderSummary> _watchedSenders;
+
+  void dispose() {
+    _events.close();
+  }
+
+  @override
+  Stream<String> get events => _events.stream;
+
+  @override
+  Future<SmsAnalysisSnapshot> getStatus() async {
+    return SmsAnalysisSnapshot(
+      smsEnabled: true,
+      zaloEnabled: false,
+      zaloWhitelist: const [],
+      apiBaseUrl: 'http://10.0.2.2:8080/api',
+      smsPermissionGranted: true,
+      notificationPermissionGranted: true,
+      notificationListenerEnabled: false,
+      watchedSenders: List<WatchedSmsSenderSummary>.unmodifiable(
+        _watchedSenders,
+      ),
+    );
+  }
+
+  @override
+  Future<List<AnalyzedSmsItem>> getMessagesForSender(
+    String canonicalSender,
+  ) async => const [];
+
+  @override
+  Future<AnalyzedSmsItem?> getMessageById(String id) async => null;
+
+  @override
+  Future<RecentSmsSenderListResult> listRecentSmsSenders({
+    int maxItems = 50,
+  }) async => const RecentSmsSenderListResult(items: []);
+
+  @override
+  Future<int> addWatchedSenders(
+    List<({String rawSender, String contactName})> senders,
+  ) async => senders.length;
+
+  @override
+  Future<bool> removeWatchedSender(String canonicalSender) async => true;
+
+  @override
+  Future<bool> saveSettings({
+    required bool smsEnabled,
+    required bool zaloEnabled,
+    required List<String> zaloWhitelist,
+    String? apiBaseUrl,
+  }) async => true;
+
+  @override
+  Future<bool> retrySmsAnalysis(String id) async => true;
+
+  @override
+  Future<bool> deleteAnalyzedSms(String id) async => true;
+
+  @override
+  Future<bool> setActiveAccount(String? accountKey) async => true;
+
+  @override
+  Future<bool> setAuthToken(
+    String? token, {
+    String? accountKey,
+    String? apiBaseUrl,
+  }) async => true;
+
+  @override
+  Future<String?> consumePendingOpenSmsId() async => null;
+
+  @override
+  Future<bool> simulateZaloIncoming({
+    required String sender,
+    required String body,
+  }) async => true;
 }
 
 AndroidPermissionSnapshot _androidSnapshot({
@@ -904,46 +990,25 @@ void main() {
   );
 
   testWidgets(
-    '7. Proto screens have zero permission buttons, auto-request on entry, and refresh cleanly on resume',
+    '7. SmsAnalysisScreen auto-requests only mandatory SMS/notification permissions on entry and opens Notification Listener only from Settings sheet',
     (tester) async {
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      const watcherChannel = MethodChannel('scamshield/message_watcher');
-      const screeningChannel = MethodChannel('scamshield/call_screening');
+      final smsGateway = _FakeSmsGateway(
+        watchedSenders: const [
+          WatchedSmsSenderSummary(
+            canonicalSender: 'MOBIFONE',
+            rawSender: 'MobiFone',
+            messageCount: 1,
+            latestMessageId: 'sms-perm-1',
+            latestBodyPreview: 'Thong bao cuoc thang 12',
+            latestReceivedAtMs: 1765000000000,
+            latestStatus: SmsAnalysisStatus.completed,
+            latestVerdict: 'LOW_RISK',
+          ),
+        ],
+      );
+      addTearDown(smsGateway.dispose);
 
-      messenger.setMockMethodCallHandler(watcherChannel, (call) async {
-        if (call.method == 'getStatus') {
-          return <String, Object?>{
-            'enabled': true,
-            'apiBaseUrl': 'http://10.0.2.2:8080/api',
-            'smsPrefixes': const <String>[],
-            'zaloWhitelist': const <String>[],
-            'smsPermissionGranted': true,
-            'notificationPermissionGranted': true,
-            'notificationListenerEnabled': false,
-          };
-        }
-        if (call.method == 'getLogs') return const <Object?>[];
-        return true;
-      });
-      messenger.setMockMethodCallHandler(screeningChannel, (call) async {
-        if (call.method == 'getStatus') {
-          return <String, Object?>{
-            'enabled': true,
-            'blacklist': const <String>[],
-            'callScreeningRoleHeld': false,
-            'notificationPermissionGranted': false,
-          };
-        }
-        if (call.method == 'getLogs') return const <Object?>[];
-        return true;
-      });
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(watcherChannel, null);
-        messenger.setMockMethodCallHandler(screeningChannel, null);
-      });
-
-      final p1Gateway =
+      final smsPermGateway =
           _FakePermissionGateway(
               _androidSnapshot(
                 termsAccepted: true,
@@ -960,52 +1025,41 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           theme: AppTheme.light,
-          home: MessageWatcherProtoScreen(permissionGateway: p1Gateway),
+          home: SmsAnalysisScreen(
+            gateway: smsGateway,
+            permissionGateway: smsPermGateway,
+          ),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(p1Gateway.requestedScopes, [AndroidPermissionScope.mandatory]);
-      expect(p1Gateway.openListenerSettingsCalls, 1);
-      expect(find.text('Xin quyền SMS + Notif'), findsNothing);
-      expect(find.text('Mở Notification Access'), findsNothing);
-      expect(find.text('Listener: Chưa cấp'), findsOneWidget);
+      expect(smsPermGateway.requestedScopes, [
+        AndroidPermissionScope.mandatory,
+      ]);
+      expect(smsPermGateway.openListenerSettingsCalls, 0);
+      expect(find.text('Phân tích SMS lừa đảo'), findsOneWidget);
 
-      p1Gateway.snapshot = p1Gateway.snapshot.copyWith(
+      _simulateResume(tester);
+      await tester.pumpAndSettle();
+      expect(smsPermGateway.openListenerSettingsCalls, 0);
+
+      await tester.tap(find.byKey(const Key('sms_analysis_settings_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Truy cập thông báo: Chưa cấp'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('sms_settings_open_listener_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(smsPermGateway.openListenerSettingsCalls, 1);
+
+      smsPermGateway.snapshot = smsPermGateway.snapshot.copyWith(
         notificationListener: AndroidPermissionState.granted,
       );
       _simulateResume(tester);
       await tester.pumpAndSettle();
-      expect(p1Gateway.openListenerSettingsCalls, 1);
-      expect(find.text('Listener: OK'), findsOneWidget);
-
-      final p2Gateway = _FakePermissionGateway(
-        _androidSnapshot(
-          termsAccepted: true,
-          notifications: AndroidPermissionState.denied,
-          sms: AndroidPermissionState.granted,
-          callScreeningRole: AndroidPermissionState.denied,
-        ),
-      );
-      p2Gateway.onRequestScope = (scope, current) =>
-          current.copyWith(notifications: AndroidPermissionState.granted);
-      p2Gateway.onRequestCallScreeningRole = (current) =>
-          current.copyWith(callScreeningRole: AndroidPermissionState.granted);
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light,
-          home: CallScreeningProtoScreen(permissionGateway: p2Gateway),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(p2Gateway.requestedScopes, [AndroidPermissionScope.notification]);
-      expect(p2Gateway.roleRequests, 1);
-      expect(find.text('Xin quyền Call Screening'), findsNothing);
-      expect(find.text('Xin quyền Thông báo'), findsNothing);
-      expect(find.text('Call Screening Role: OK'), findsOneWidget);
-      expect(find.text('Thông báo: OK'), findsOneWidget);
+      expect(smsPermGateway.openListenerSettingsCalls, 1);
+      expect(find.text('Truy cập thông báo: OK'), findsOneWidget);
     },
   );
 

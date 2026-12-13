@@ -7,6 +7,7 @@ import '../auth/profile_screen.dart';
 import '../auth/login_screen.dart';
 import '../auth/register_screen.dart';
 import '../auth/protected_session_guard.dart';
+import '../dispute/submit_dispute_screen.dart';
 import '../education/education_screen.dart';
 import '../my_reports/my_reports_screen.dart';
 import '../resources/resource_screen.dart';
@@ -36,6 +37,7 @@ class GuestMenu extends StatelessWidget {
     this.isEducationOpen = false,
     this.isResourcesOpen = false,
     this.isMyReportsOpen = false,
+    this.isDisputeOpen = false,
   });
 
   final AuthUser? user;
@@ -47,6 +49,7 @@ class GuestMenu extends StatelessWidget {
   final bool isEducationOpen;
   final bool isResourcesOpen;
   final bool isMyReportsOpen;
+  final bool isDisputeOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -158,8 +161,10 @@ class GuestMenu extends StatelessWidget {
                         ),
                         title: Text(destination.title),
                         selected:
-                            destination == _GuestDestination.myReports &&
-                            isMyReportsOpen,
+                            (destination == _GuestDestination.myReports &&
+                                isMyReportsOpen) ||
+                            (destination == _GuestDestination.myAppeals &&
+                                isDisputeOpen),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -179,7 +184,30 @@ class GuestMenu extends StatelessWidget {
                                 onLightModeChanged: onLightModeChanged,
                               ),
                             );
-                            if (isEducationOpen || isResourcesOpen) {
+                            if (isEducationOpen ||
+                                isResourcesOpen ||
+                                isDisputeOpen) {
+                              navigator.pushReplacement(route);
+                            } else {
+                              navigator.push(route);
+                            }
+                            return;
+                          }
+                          if (destination == _GuestDestination.myAppeals) {
+                            final pageContext = Scaffold.of(context).context;
+                            final navigator = Navigator.of(context);
+                            navigator.pop();
+                            if (isDisputeOpen) return;
+                            final token = await verifyProtectedSession(
+                              pageContext,
+                            );
+                            if (!pageContext.mounted || token == null) return;
+                            final route = MaterialPageRoute<void>(
+                              builder: (_) => const SubmitDisputeScreen(),
+                            );
+                            if (isEducationOpen ||
+                                isResourcesOpen ||
+                                isMyReportsOpen) {
                               navigator.pushReplacement(route);
                             } else {
                               navigator.push(route);

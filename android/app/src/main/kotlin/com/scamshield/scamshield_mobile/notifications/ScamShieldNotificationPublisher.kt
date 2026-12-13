@@ -17,6 +17,7 @@ import com.scamshield.scamshield_mobile.R
 import com.scamshield.scamshield_mobile.call.CallNumberMatcher
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationContent
+import com.scamshield.scamshield_mobile.watcher.MessageFilter
 
 enum class ScamShieldNotificationChannel(
     val id: String,
@@ -91,6 +92,130 @@ object HistoryPrunedNotificationFormatter {
             title = "Đã dọn lịch sử cuộc gọi hết hạn",
             body = "Đã tự động xóa $safeCount cuộc gọi cũ hơn $safeDays ngày theo cài đặt của bạn.",
         )
+    }
+}
+
+data class WatcherAlertNotificationContent(
+    val title: String,
+    val contentText: String,
+    val bigText: String,
+    val summaryLine: String,
+    val isAlert: Boolean,
+    val accentColorArgb: Int,
+)
+
+object WatcherAlertNotificationFormatter {
+    const val MAX_PREVIEW_LENGTH = 80
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val PHONE_ALLOWED_REGEX = Regex("^[0-9+\\s\\-.()]+$")
+
+    fun format(
+        sourceName: String,
+        sender: String,
+        body: String,
+        verdict: String = "SCAM_RISK",
+    ): WatcherAlertNotificationContent {
+        val channelLabel = when (sourceName.trim().uppercase(Locale.ROOT)) {
+            "ZALO" -> "Zalo"
+            "SMS" -> "SMS"
+            else -> sourceName.trim().ifEmpty { "tin nhắn" }
+        }
+        val formattedSender = formatSender(sender)
+        val preview = formatBodyPreview(body)
+        if (MessageFilter.isSafeVerdict(verdict)) {
+            val title = if (formattedSender.isNotEmpty()) {
+                "Tin nhắn $channelLabel an toàn: $formattedSender"
+            } else {
+                "Tin nhắn $channelLabel an toàn"
+            }
+            val contentText = if (preview.isNotEmpty()) {
+                "\"$preview\" · Chưa phát hiện dấu hiệu lừa đảo."
+            } else {
+                "Chưa phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết."
+            }
+            val bigText = if (preview.isNotEmpty()) {
+                "\"$preview\"\nChưa phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết."
+            } else {
+                "Chưa phát hiện dấu hiệu lừa đảo. Chạm để xem chi tiết."
+            }
+            return WatcherAlertNotificationContent(
+                title = title,
+                contentText = contentText,
+                bigText = bigText,
+                summaryLine = title,
+                isAlert = false,
+                accentColorArgb = ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR,
+            )
+        }
+        val title = if (formattedSender.isNotEmpty()) {
+            "Cảnh báo $channelLabel lừa đảo: $formattedSender"
+        } else {
+            "Cảnh báo $channelLabel lừa đảo"
+        }
+        val contentText = if (preview.isNotEmpty()) {
+            "\"$preview\" · Chạm để xem chi tiết."
+        } else {
+            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+        }
+        val bigText = if (preview.isNotEmpty()) {
+            "\"$preview\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+        } else {
+            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+        }
+        return WatcherAlertNotificationContent(
+            title = title,
+            contentText = contentText,
+            bigText = bigText,
+            summaryLine = title,
+            isAlert = true,
+            accentColorArgb = ScamShieldNotificationCoordinator.ALERT_ACCENT_COLOR,
+        )
+    }
+
+    fun formatSender(raw: String): String {
+        val trimmed = raw.trim().replace(WHITESPACE_REGEX, " ")
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.any { it.isLetter() } || !PHONE_ALLOWED_REGEX.matches(trimmed)) {
+            return trimmed
+        }
+        val compact = trimmed.filter { it.isDigit() || it == '+' }
+        val digits = compact.filter { it.isDigit() }
+        val local = when {
+            compact.startsWith("+84") && digits.length in 11..12 -> {
+                val suffix = digits.substring(2)
+                "0${suffix.removePrefix("0")}"
+            }
+            digits.startsWith("0084") && digits.length in 13..14 -> {
+                val suffix = digits.substring(4)
+                "0${suffix.removePrefix("0")}"
+            }
+            digits.startsWith("84") && digits.length in 11..12 -> {
+                val suffix = digits.substring(2)
+                "0${suffix.removePrefix("0")}"
+            }
+            digits.startsWith("0") && digits.length in 10..11 -> digits
+            else -> null
+        }
+        if (local != null && (local.length == 10 || local.length == 11)) {
+            return "${local.substring(0, 4)} ${local.substring(4, 7)} ${local.substring(7)}"
+        }
+        return trimmed
+    }
+
+    fun formatBodyPreview(body: String, maxLength: Int = MAX_PREVIEW_LENGTH): String {
+        val collapsed = body.trim().replace(WHITESPACE_REGEX, " ")
+        if (collapsed.isEmpty() || collapsed.length <= maxLength) {
+            return collapsed
+        }
+        val limit = (maxLength - 3).coerceAtLeast(1)
+        val rawCut = collapsed.substring(0, limit)
+        val lastSpace = rawCut.lastIndexOf(' ')
+        val cut = if (lastSpace >= limit / 2) {
+            rawCut.substring(0, lastSpace)
+        } else {
+            rawCut
+        }.trimEnd()
+        return "$cut..."
     }
 }
 
@@ -318,25 +443,48 @@ internal class ScamShieldNotificationCoordinator(
         verdict: String,
         summary: String,
         body: String,
+        recordId: String? = null,
     ) {
         synchronized(lock) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val nowWallMs = wallClockMs()
             val activeSnapshots = activeNotificationsProvider(manager)
             val postSequence = nextPostSequenceLocked(activeSnapshots)
-            val tag = "watcher:${nowWallMs}_$postSequence"
+            val trimmedRecordId = recordId?.trim().orEmpty()
+            val tag = if (trimmedRecordId.isNotEmpty()) {
+                "watcher_sms:$trimmedRecordId"
+            } else {
+                "watcher:${nowWallMs}_$postSequence"
+            }
 
-            val title = "Cảnh báo $sourceName: $verdict"
-            val text = "$sender: $summary"
-            val bigText = "$sender\n$summary\n\nNội dung: $body"
-            val summaryLine = if (sender.isNotBlank()) "$title - $sender" else title
+            val content = WatcherAlertNotificationFormatter.format(
+                sourceName = sourceName,
+                sender = sender,
+                body = body,
+                verdict = verdict,
+            )
+            val title = content.title
+            val text = content.contentText
+            val bigText = content.bigText
+            val summaryLine = content.summaryLine
 
             val launchIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                if (trimmedRecordId.isNotEmpty()) {
+                    action = ScamShieldNotificationPublisher.ACTION_OPEN_SMS_DETAIL
+                    putExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID, trimmedRecordId)
+                }
+            }
+            val requestCode = if (trimmedRecordId.isNotEmpty()) {
+                "sms_detail:$trimmedRecordId".hashCode()
+            } else {
+                ScamShieldNotificationPublisher.ID_WATCHER_ALERT
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
-                ScamShieldNotificationPublisher.ID_WATCHER_ALERT,
+                requestCode,
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -351,7 +499,7 @@ internal class ScamShieldNotificationCoordinator(
                 ScamShieldNotificationChannel.WATCHER_ALERTS.id,
             )
                 .setSmallIcon(R.drawable.ic_stat_scamshield)
-                .setColor(ALERT_ACCENT_COLOR)
+                .setColor(content.accentColorArgb)
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
@@ -643,7 +791,7 @@ internal class ScamShieldNotificationCoordinator(
     companion object {
         private const val TAG = "ScamShieldNotify"
         internal const val BRAND_ACCENT_COLOR = 0xFF047857.toInt()
-        private const val ALERT_ACCENT_COLOR = 0xFFBA1A1A.toInt()
+        internal const val ALERT_ACCENT_COLOR = 0xFFBA1A1A.toInt()
         private const val MAX_SUMMARY_LINES = 5
         internal const val DEFAULT_NMS_LAG_WINDOW_MS = 3_000L
         internal const val DEFAULT_NMS_INITIAL_ENQUEUE_WINDOW_MS = 1_500L
@@ -683,6 +831,8 @@ object ScamShieldNotificationPublisher {
     const val ACTION_OPEN_BLOCKED_HISTORY = "com.scamshield.scamshield_mobile.OPEN_BLOCKED_HISTORY"
     const val EXTRA_OPEN_BLOCKED_HISTORY = "open_blocked_call_history"
     const val EXTRA_OPEN_BLOCKED_NUMBER = "open_blocked_call_number"
+    const val ACTION_OPEN_SMS_DETAIL = "com.scamshield.scamshield_mobile.OPEN_SMS_DETAIL"
+    const val EXTRA_OPEN_SMS_RECORD_ID = "open_sms_record_id"
     const val ID_GROUP_SUMMARY = 1000
     const val ID_BLOCKED_CALL = 1001
     const val ID_POST_CALL = 1002
@@ -718,8 +868,9 @@ object ScamShieldNotificationPublisher {
         verdict: String,
         summary: String,
         body: String,
+        recordId: String? = null,
     ) {
-        coordinator.postWatcherAlert(context, sourceName, sender, verdict, summary, body)
+        coordinator.postWatcherAlert(context, sourceName, sender, verdict, summary, body, recordId)
     }
 
     fun postHistoryPruned(

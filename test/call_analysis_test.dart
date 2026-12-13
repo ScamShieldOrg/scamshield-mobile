@@ -2480,7 +2480,7 @@ void main() {
               find.byKey(const Key('blocked_history_count_0947979716')),
             )
             .data,
-        '2',
+        '(2)',
       );
       expect(
         tester
@@ -2488,7 +2488,11 @@ void main() {
               find.byKey(const Key('blocked_history_count_0912345678')),
             )
             .data,
-        '1',
+        '(1)',
+      );
+      expect(
+        find.byKey(const Key('blocked_history_delete_0947979716')),
+        findsNothing,
       );
       expect(
         find.byKey(const Key('blocked_history_search_field')),
@@ -3939,11 +3943,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Trigger deferred delete via focusable delete button instead of swipe.
-      await tester.tap(
-        find.byKey(const Key('blocked_history_delete_0947979716')),
+      // Trigger deferred delete via swipe.
+      await tester.drag(
+        find.byKey(const Key('blocked_history_row_0947979716')),
+        const Offset(-500, 0),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('Hoàn tác'), findsOneWidget);
       expect(
         find.byKey(const Key('blocked_history_row_0947979716')),
@@ -4041,10 +4046,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(
-        find.byKey(const Key('blocked_history_delete_0947979716')),
+      await tester.drag(
+        find.byKey(const Key('blocked_history_row_0947979716')),
+        const Offset(-500, 0),
       );
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(find.text('Hoàn tác'), findsOneWidget);
 
       await tester.tap(

@@ -358,6 +358,7 @@ class _SubmitDisputeScreenState extends State<SubmitDisputeScreen> {
         appBar: const ScamShieldHeader(),
         endDrawer: GuestMenu(
           user: user,
+          isDisputeOpen: true,
           onLogin: () => Navigator.of(
             context,
           ).push<bool>(MaterialPageRoute(builder: (_) => const LoginScreen())),
@@ -372,7 +373,7 @@ class _SubmitDisputeScreenState extends State<SubmitDisputeScreen> {
               : _buildAccessRestrictedBody(user != null),
         ),
         bottomNavigationBar: ScamShieldNavigation(
-          selected: ScamShieldTab.appeal,
+          selected: ScamShieldTab.menu,
           onSignOut: authState != null && user != null
               ? () => _handleSignOut(authState)
               : null,

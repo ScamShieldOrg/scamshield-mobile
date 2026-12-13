@@ -262,12 +262,17 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   Future<void> _openFollowUp(
     ScamShieldTab tab,
-    Widget Function(String accessToken) buildScreen,
-  ) async {
+    Widget Function(String accessToken) buildScreen, {
+    String? loginPromptMessage,
+  }) async {
     if (_openingFollowUp) return;
     _openingFollowUp = true;
     try {
-      final token = await authorizeScamShieldTab(context, tab);
+      final token = await authorizeScamShieldTab(
+        context,
+        tab,
+        loginPromptMessage: loginPromptMessage,
+      );
       if (!mounted || token == null) return;
       widget.onFollowUpTabChanged?.call(tab);
       await Navigator.of(
@@ -597,11 +602,13 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                   onAppeal: disputeType == null || disputeValue.isEmpty
                       ? null
                       : () => _openFollowUp(
-                          ScamShieldTab.appeal,
+                          ScamShieldTab.menu,
                           (_) => SubmitDisputeScreen(
                             initialType: disputeType,
                             initialValue: disputeValue,
                           ),
+                          loginPromptMessage:
+                              'Vui lòng đăng nhập để gửi khiếu nại.',
                         ),
                 ),
               ],

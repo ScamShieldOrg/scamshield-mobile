@@ -390,40 +390,18 @@ class AndroidPermissionController extends ChangeNotifier {
     });
   }
 
-  Future<AndroidPermissionSnapshot> ensureMessageWatcherPermissions() {
+  Future<AndroidPermissionSnapshot> ensureSmsTabPermissions() {
     return _runExclusive(() async {
       var latest = await gateway.getStatus();
       if (!latest.supported) return latest;
       if (!latest.hasMandatoryPermissions) {
         latest = await gateway.requestScope(AndroidPermissionScope.mandatory);
-        if (latest.openedSettings || latest.busy) {
-          return latest;
-        }
-      }
-      if (!latest.notificationListener.isGranted) {
-        final opened = await gateway.openNotificationListenerSettings();
-        latest = latest.copyWith(openedSettings: opened);
       }
       return latest;
     });
   }
 
-  Future<AndroidPermissionSnapshot> ensureCallScreeningProtoPermissions() {
-    return _runExclusive(() async {
-      var latest = await gateway.getStatus();
-      if (!latest.supported) return latest;
-      if (!latest.notifications.isGranted) {
-        latest = await gateway.requestScope(
-          AndroidPermissionScope.notification,
-        );
-        if (latest.openedSettings || latest.busy) {
-          return latest;
-        }
-      }
-      if (!latest.hasCallScreeningRoleSatisfied) {
-        latest = await gateway.requestCallScreeningRole();
-      }
-      return latest;
-    });
+  Future<bool> openNotificationListenerSettings() {
+    return gateway.openNotificationListenerSettings();
   }
 }

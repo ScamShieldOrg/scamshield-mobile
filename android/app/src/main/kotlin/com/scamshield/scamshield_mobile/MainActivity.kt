@@ -28,7 +28,10 @@ import com.scamshield.scamshield_mobile.voip.RecordingFolderScanner
 import com.scamshield.scamshield_mobile.voip.SelectedRecordingInput
 import com.scamshield.scamshield_mobile.watcher.IncomingMessage
 import com.scamshield.scamshield_mobile.watcher.MessageChannelSource
+import com.scamshield.scamshield_mobile.watcher.RecentSmsSenderReader
 import com.scamshield.scamshield_mobile.watcher.ScamCheckBackgroundClient
+import com.scamshield.scamshield_mobile.watcher.SmsAnalysisRepository
+import com.scamshield.scamshield_mobile.watcher.WatchedSenderInput
 import com.scamshield.scamshield_mobile.watcher.WatcherStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -41,10 +44,15 @@ import java.util.concurrent.RejectedExecutionException
 class MainActivity : FlutterActivity() {
     private val permissionCoordinator by lazy { AndroidPermissionCoordinator(this) }
     private val callScreeningRepository by lazy { CallScreeningRepository.getInstance(applicationContext) }
+    private val smsAnalysisRepository by lazy { SmsAnalysisRepository.getInstance(applicationContext) }
     private val callScreeningIoExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "scamshield-call-screening-io").apply { isDaemon = true }
     }
+    private val smsAnalysisIoExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "scamshield-sms-analysis-io").apply { isDaemon = true }
+    }
     private var callScreeningListenerRegistered = false
+    private var smsAnalysisListenerRegistered = false
     private var pickerResult: MethodChannel.Result? = null
     private var callScreeningRoleResult: MethodChannel.Result? = null
     private var callRedirectionRoleResult: MethodChannel.Result? = null
@@ -54,13 +62,18 @@ class MainActivity : FlutterActivity() {
     private var pendingRequestedPermissions: List<String> = emptyList()
     private var pendingContactsPermissionResult: MethodChannel.Result? = null
     private var callAnalysisEventSink: EventChannel.EventSink? = null
+    private var smsAnalysisEventSink: EventChannel.EventSink? = null
     private data class PendingBlockedHistoryRequest(val number: String?)
 
     private var pendingOpenCallRecordId: String? = null
+    private var pendingOpenSmsRecordId: String? = null
     private var pendingOpenBlockedHistory: PendingBlockedHistoryRequest? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeChangeListener: () -> Unit = {
         mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+    }
+    private val smsStoreChangeListener: () -> Unit = {
+        mainHandler.post { smsAnalysisEventSink?.success("records_changed") }
     }
     private val pickerRequest = 4101
     private val callScreeningRoleRequest = 4103
@@ -322,51 +335,6 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/call_screening")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "getStatus" -> {
-                        val roleHeld = permissionCoordinator.hasCallScreeningRole()
-                        val notifGranted = permissionCoordinator.hasNotificationPermission()
-                        runCallScreeningIo(result) {
-                            val config = callScreeningRepository.loadConfig()
-                            mapOf(
-                                "enabled" to config.enabled,
-                                "blacklist" to config.blacklist,
-                                "callScreeningRoleHeld" to roleHeld,
-                                "notificationPermissionGranted" to notifGranted,
-                            )
-                        }
-                    }
-
-                    "saveConfig" -> {
-                        val args = call.arguments as? Map<*, *>
-                        if (args == null) {
-                            result.error("args", "Missing config payload", null)
-                        } else {
-                            val enabled = args["enabled"] as? Boolean ?: true
-                            val blacklist = (args["blacklist"] as? List<*>)?.mapNotNull { it?.toString() } ?: emptyList()
-                            runCallScreeningIo(result, fallbackOnError = { false }) {
-                                callScreeningRepository.saveConfig(enabled, blacklist)
-                            }
-                        }
-                    }
-
-                    "getLogs" -> {
-                        runCallScreeningIo(result) {
-                            callScreeningRepository.readLogs()
-                        }
-                    }
-
-                    "clearLogs" -> {
-                        runCallScreeningIo(result, fallbackOnError = { false }) {
-                            callScreeningRepository.clearLogs()
-                        }
-                    }
-
-                    else -> result.notImplemented()
-                }
-            }
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/call_analysis_events")
             .setStreamHandler(
                 object : EventChannel.StreamHandler {
@@ -534,17 +502,34 @@ class MainActivity : FlutterActivity() {
                     "setActiveAccount" -> {
                         val args = call.arguments as? Map<*, *>
                         val accountKey = args?.get("accountKey") as? String
+                        val appCtx = applicationContext
                         runCallScreeningIo(result, fallbackOnError = { false }) {
                             val previous = callScreeningRepository.getActiveAccountKey()
+                            val previousSms = smsAnalysisRepository.getActiveAccountKey()
                             val next = CallScreeningRepository.normalizeAccountKey(accountKey)
                             if (previous != next) {
                                 mainHandler.post {
                                     pendingOpenCallRecordId = null
                                     pendingOpenBlockedHistory = null
+                                    pendingOpenSmsRecordId = null
                                     AudioPlaybackPlayer.stop()
                                 }
                             }
-                            callScreeningRepository.setActiveAccount(accountKey)
+                            WatcherStore.clearAuthTokenIfAccountMismatch(appCtx, next)
+                            val callUpdated = callScreeningRepository.setActiveAccount(accountKey)
+                            val smsUpdated = smsAnalysisRepository.setActiveAccount(accountKey)
+                            if (smsUpdated && next != null) {
+                                val activeIds = if (previousSms == next) {
+                                    ScamCheckBackgroundClient.activeRecordIdsSnapshot()
+                                } else {
+                                    emptySet()
+                                }
+                                smsAnalysisRepository.recoverInterruptedAnalyses(
+                                    accountKey = next,
+                                    activeIds = activeIds,
+                                )
+                            }
+                            callUpdated && smsUpdated
                         }
                     }
 
@@ -552,9 +537,12 @@ class MainActivity : FlutterActivity() {
                         val args = call.arguments as? Map<*, *>
                         val token = args?.get("token") as? String
                         val apiBaseUrl = args?.get("apiBaseUrl") as? String
+                        val requestedAccountKey = args?.get("accountKey") as? String
                         val appCtx = applicationContext
                         runCallScreeningIo(result, fallbackOnError = { false }) {
+                            val accountKey = requestedAccountKey ?: smsAnalysisRepository.getActiveAccountKey()
                             PostCallConfigStore.saveAuthToken(appCtx, token)
+                            WatcherStore.saveAuthToken(appCtx, token, accountKey = accountKey)
                             if (!apiBaseUrl.isNullOrBlank()) {
                                 PostCallConfigStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
                                 WatcherStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
@@ -767,6 +755,276 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/sms_analysis_events")
+            .setStreamHandler(
+                object : EventChannel.StreamHandler {
+                    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                        smsAnalysisEventSink = events
+                    }
+
+                    override fun onCancel(arguments: Any?) {
+                        smsAnalysisEventSink = null
+                    }
+                },
+            )
+        smsAnalysisRepository.addListener(smsStoreChangeListener)
+        smsAnalysisListenerRegistered = true
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/sms_analysis")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getStatus" -> {
+                        val smsGranted = permissionCoordinator.hasSmsPermissions()
+                        val notifGranted = permissionCoordinator.hasNotificationPermission()
+                        val listenerEnabled = permissionCoordinator.isNotificationListenerEnabled()
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runSmsAnalysisIo(result) {
+                            val accountKey = smsAnalysisRepository.getActiveAccountKey()
+                            if (accountKey != null) {
+                                smsAnalysisRepository.recoverInterruptedAnalyses(
+                                    accountKey = accountKey,
+                                    activeIds = ScamCheckBackgroundClient.activeRecordIdsSnapshot(),
+                                )
+                            }
+                            val settings = smsAnalysisRepository.loadSettings(accountKey)
+                            val rawSummaries = smsAnalysisRepository.getWatchedSenderSummaries(accountKey)
+                            val watchedSenders = if (contactsGranted) {
+                                rawSummaries.map { summary ->
+                                    val existingName = (summary["contactName"] as? String).orEmpty().trim()
+                                    val canonical = (summary["canonicalSender"] as? String).orEmpty()
+                                    val display = (summary["displaySender"] as? String).orEmpty()
+                                    if (existingName.isEmpty() && canonical.isNotEmpty() && !canonical.any { it.isLetter() }) {
+                                        val lookedUp = RecentCallLogReader.lookupContactName(
+                                            context = appCtx,
+                                            rawNumber = display.ifBlank { canonical },
+                                            hasContactsPermission = true,
+                                        )?.trim().orEmpty()
+                                        if (lookedUp.isNotEmpty()) {
+                                            summary + ("contactName" to lookedUp)
+                                        } else {
+                                            summary
+                                        }
+                                    } else {
+                                        summary
+                                    }
+                                }
+                            } else {
+                                rawSummaries
+                            }
+                            mapOf(
+                                "accountKey" to accountKey,
+                                "smsEnabled" to settings.smsEnabled,
+                                "zaloEnabled" to settings.zaloEnabled,
+                                "zaloWhitelist" to settings.zaloWhitelist,
+                                "apiBaseUrl" to WatcherStore.resolveApiBaseUrl(appCtx),
+                                "smsPermissionGranted" to smsGranted,
+                                "notificationPermissionGranted" to notifGranted,
+                                "notificationListenerEnabled" to listenerEnabled,
+                                "contactsPermissionGranted" to contactsGranted,
+                                "watchedSenders" to watchedSenders,
+                            )
+                        }
+                    }
+
+                    "getMessagesForSender" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val canonicalSender = (args?.get("canonicalSender") as? String)?.trim()
+                            ?: (args?.get("sender") as? String)?.trim()
+                            ?: ""
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runSmsAnalysisIo(result, fallbackOnError = { emptyList<Map<String, Any?>>() }) {
+                            val watched = smsAnalysisRepository.isWatchedSmsSender(canonicalSender)
+                            val contactName = watched?.contactName?.trim().orEmpty().ifEmpty {
+                                if (contactsGranted && canonicalSender.isNotEmpty() && !canonicalSender.any { it.isLetter() }) {
+                                    RecentCallLogReader.lookupContactName(
+                                        context = appCtx,
+                                        rawNumber = watched?.displaySender?.ifBlank { canonicalSender } ?: canonicalSender,
+                                        hasContactsPermission = true,
+                                    )?.trim().orEmpty()
+                                } else {
+                                    ""
+                                }
+                            }
+                            smsAnalysisRepository.getMessagesForSender(canonicalSender).map { entity ->
+                                val base = smsAnalysisRepository.toRecordMap(entity)
+                                if (contactName.isNotEmpty()) base + ("contactName" to contactName) else base
+                            }
+                        }
+                    }
+
+                    "getMessageById" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val id = (args?.get("id") as? String)?.trim()
+                            ?: (args?.get("recordId") as? String)?.trim()
+                            ?: ""
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runSmsAnalysisIo(result, fallbackOnError = { null }) {
+                            val entity = smsAnalysisRepository.getMessageById(id) ?: return@runSmsAnalysisIo null
+                            val watched = smsAnalysisRepository.isWatchedSmsSender(entity.canonicalSender)
+                            val contactName = watched?.contactName?.trim().orEmpty().ifEmpty {
+                                if (contactsGranted && !entity.canonicalSender.any { it.isLetter() }) {
+                                    RecentCallLogReader.lookupContactName(
+                                        context = appCtx,
+                                        rawNumber = entity.rawSender.ifBlank { entity.canonicalSender },
+                                        hasContactsPermission = true,
+                                    )?.trim().orEmpty()
+                                } else {
+                                    ""
+                                }
+                            }
+                            val base = smsAnalysisRepository.toRecordMap(entity)
+                            if (contactName.isNotEmpty()) base + ("contactName" to contactName) else base
+                        }
+                    }
+
+                    "listRecentSmsSenders" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val maxItems = ((args?.get("maxItems") as? Number)?.toInt()
+                            ?: RecentSmsSenderReader.DEFAULT_MAX_ITEMS)
+                            .coerceIn(1, 100)
+                        val smsGranted = permissionCoordinator.hasSmsPermissions()
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runSmsAnalysisIo(result) {
+                            RecentSmsSenderReader.queryRecentSenders(
+                                context = appCtx,
+                                smsPermissionGranted = smsGranted,
+                                contactsPermissionGranted = contactsGranted,
+                                maxItems = maxItems,
+                            )
+                        }
+                    }
+
+                    "addWatchedSenders" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val inputs = parseWatchedSenderInputs(args)
+                        runSmsAnalysisIo(result, fallbackOnError = { 0 }) {
+                            smsAnalysisRepository.addWatchedSenders(inputs).size
+                        }
+                    }
+
+                    "removeWatchedSender" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val canonicalSender = (args?.get("canonicalSender") as? String)?.trim()
+                            ?: (args?.get("sender") as? String)?.trim()
+                            ?: ""
+                        runSmsAnalysisIo(result, fallbackOnError = { false }) {
+                            smsAnalysisRepository.removeWatchedSender(canonicalSender)
+                        }
+                    }
+
+                    "saveSettings" -> {
+                        val args = call.arguments as? Map<*, *>
+                        runSmsAnalysisIo(result, fallbackOnError = { false }) {
+                            val current = smsAnalysisRepository.loadSettings()
+                            val smsEnabled = args?.get("smsEnabled") as? Boolean ?: current.smsEnabled
+                            val zaloEnabled = args?.get("zaloEnabled") as? Boolean ?: current.zaloEnabled
+                            val zaloWhitelist = (args?.get("zaloWhitelist") as? List<*>)
+                                ?.mapNotNull { it?.toString()?.trim() }
+                                ?.filter { it.isNotEmpty() }
+                                ?: current.zaloWhitelist
+                            smsAnalysisRepository.saveSettings(
+                                smsEnabled = smsEnabled,
+                                zaloEnabled = zaloEnabled,
+                                zaloWhitelist = zaloWhitelist,
+                            )
+                        }
+                    }
+
+                    "retrySmsAnalysis" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val id = (args?.get("id") as? String)?.trim()
+                            ?: (args?.get("recordId") as? String)?.trim()
+                            ?: ""
+                        if (id.isNotEmpty()) {
+                            ScamCheckBackgroundClient.retryAnalysisAsync(applicationContext, id)
+                        }
+                        result.success(true)
+                    }
+
+                    "deleteAnalyzedSms" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val id = (args?.get("id") as? String)?.trim()
+                            ?: (args?.get("recordId") as? String)?.trim()
+                            ?: ""
+                        runSmsAnalysisIo(result, fallbackOnError = { false }) {
+                            smsAnalysisRepository.deleteAnalyzedSms(id)
+                        }
+                    }
+
+                    "setActiveAccount" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val accountKey = args?.get("accountKey") as? String
+                        val appCtx = applicationContext
+                        runSmsAnalysisIo(result, fallbackOnError = { false }) {
+                            val previous = smsAnalysisRepository.getActiveAccountKey()
+                            val next = SmsAnalysisRepository.normalizeAccountKey(accountKey)
+                            if (previous != next) {
+                                mainHandler.post { pendingOpenSmsRecordId = null }
+                            }
+                            WatcherStore.clearAuthTokenIfAccountMismatch(appCtx, next)
+                            val updated = smsAnalysisRepository.setActiveAccount(accountKey)
+                            if (updated && next != null) {
+                                val activeIds = if (previous == next) {
+                                    ScamCheckBackgroundClient.activeRecordIdsSnapshot()
+                                } else {
+                                    emptySet()
+                                }
+                                smsAnalysisRepository.recoverInterruptedAnalyses(
+                                    accountKey = next,
+                                    activeIds = activeIds,
+                                )
+                            }
+                            updated
+                        }
+                    }
+
+                    "setAuthToken" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val token = args?.get("token") as? String
+                        val apiBaseUrl = args?.get("apiBaseUrl") as? String
+                        val requestedAccountKey = args?.get("accountKey") as? String
+                        val appCtx = applicationContext
+                        runSmsAnalysisIo(result, fallbackOnError = { false }) {
+                            val accountKey = requestedAccountKey ?: smsAnalysisRepository.getActiveAccountKey()
+                            WatcherStore.saveAuthToken(appCtx, token, accountKey = accountKey)
+                            if (!apiBaseUrl.isNullOrBlank()) {
+                                WatcherStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
+                            }
+                            true
+                        }
+                    }
+
+                    "consumePendingOpenSmsId" -> {
+                        val pending = pendingOpenSmsRecordId
+                        pendingOpenSmsRecordId = null
+                        result.success(pending)
+                    }
+
+                    "simulateZaloIncoming" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val sender = (args?.get("sender") as? String)?.trim().orEmpty().ifEmpty { "Nguoi la" }
+                        val body = (args?.get("body") as? String).orEmpty()
+                        val isGroupSummary = args?.get("isGroupSummary") as? Boolean ?: false
+                        ScamCheckBackgroundClient.processIncoming(
+                            context = applicationContext,
+                            message = IncomingMessage(
+                                source = MessageChannelSource.ZALO,
+                                sender = sender,
+                                body = body,
+                                receivedAtMs = System.currentTimeMillis(),
+                            ),
+                            isGroupSummary = isGroupSummary,
+                            receivedElapsedMs = SystemClock.elapsedRealtime(),
+                        )
+                        result.success(true)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
         handleNotificationIntent(intent)
     }
 
@@ -776,7 +1034,12 @@ class MainActivity : FlutterActivity() {
             callScreeningRepository.removeListener(storeChangeListener)
             callScreeningListenerRegistered = false
         }
+        if (smsAnalysisListenerRegistered) {
+            smsAnalysisRepository.removeListener(smsStoreChangeListener)
+            smsAnalysisListenerRegistered = false
+        }
         callScreeningIoExecutor.shutdown()
+        smsAnalysisIoExecutor.shutdown()
         AudioPlaybackPlayer.onStateChanged = null
         AudioPlaybackPlayer.stop()
         pendingPermissionResult = null
@@ -802,7 +1065,10 @@ class MainActivity : FlutterActivity() {
                 permissionCoordinator.recordRequestOutcome(listOf(Manifest.permission.READ_CONTACTS))
             }
             pending?.success(permissionCoordinator.hasContactsPermission())
-            mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+            mainHandler.post {
+                callAnalysisEventSink?.success("records_changed")
+                smsAnalysisEventSink?.success("records_changed")
+            }
             return
         }
         if (requestCode != runtimePermissionRequest) return
@@ -852,6 +1118,87 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun <T> runSmsAnalysisIo(
+        result: MethodChannel.Result,
+        fallbackOnError: (() -> T)? = null,
+        work: () -> T,
+    ) {
+        try {
+            smsAnalysisIoExecutor.execute {
+                try {
+                    val value = work()
+                    mainHandler.post { result.success(value) }
+                } catch (error: Exception) {
+                    Log.w("ScamShieldSms", "SMS_ANALYSIS_IO_ERROR: ${error.message}")
+                    if (fallbackOnError != null) {
+                        val fallback = fallbackOnError()
+                        mainHandler.post { result.success(fallback) }
+                    } else {
+                        mainHandler.post {
+                            result.error("sms_analysis_db", "Không thể truy cập dữ liệu phân tích SMS.", null)
+                        }
+                    }
+                }
+            }
+        } catch (error: RejectedExecutionException) {
+            Log.w("ScamShieldSms", "SMS_ANALYSIS_IO_REJECTED: ${error.message}")
+            if (fallbackOnError != null) {
+                result.success(fallbackOnError())
+            } else {
+                result.error("sms_analysis_db", "Không thể truy cập dữ liệu phân tích SMS.", null)
+            }
+        }
+    }
+
+    private fun parseWatchedSenderInputs(args: Map<*, *>?): List<WatchedSenderInput> {
+        if (args == null) return emptyList()
+        val rawList = (args["senders"] as? List<*>) ?: (args["items"] as? List<*>)
+        if (rawList != null) {
+            val out = ArrayList<WatchedSenderInput>(rawList.size)
+            for (item in rawList) {
+                when (item) {
+                    is String -> {
+                        val trimmed = item.trim()
+                        if (trimmed.isNotEmpty()) {
+                            out.add(WatchedSenderInput(sender = trimmed))
+                        }
+                    }
+
+                    is Map<*, *> -> {
+                        val sender = (item["sender"] as? String)?.trim().orEmpty()
+                            .ifEmpty { (item["rawSender"] as? String)?.trim().orEmpty() }
+                            .ifEmpty { (item["canonicalSender"] as? String)?.trim().orEmpty() }
+                            .ifEmpty { (item["displaySender"] as? String)?.trim().orEmpty() }
+                        val display = (item["displaySender"] as? String)?.trim().orEmpty()
+                            .ifEmpty { (item["rawSender"] as? String)?.trim().orEmpty() }
+                        val contactName = (item["contactName"] as? String)?.trim().orEmpty()
+                        if (sender.isNotEmpty()) {
+                            out.add(
+                                WatchedSenderInput(
+                                    sender = sender,
+                                    displaySender = display,
+                                    contactName = contactName,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+            return out
+        }
+        val singleSender = (args["sender"] as? String)?.trim().orEmpty()
+        if (singleSender.isNotEmpty()) {
+            return listOf(
+                WatchedSenderInput(
+                    sender = singleSender,
+                    displaySender = (args["displaySender"] as? String)?.trim().orEmpty(),
+                    contactName = (args["contactName"] as? String)?.trim().orEmpty(),
+                ),
+            )
+        }
+        return emptyList()
+    }
+
     private fun isCallScreeningRoleInFlight(): Boolean =
         callScreeningRoleResult != null || permissionRoleResult != null
 
@@ -868,6 +1215,18 @@ class MainActivity : FlutterActivity() {
                 mainHandler.post { callAnalysisEventSink?.success("open_call_detail:$recordId") }
             } else {
                 pendingOpenCallRecordId = recordId
+            }
+            return
+        }
+        val smsRecordId = intent?.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID)
+            ?.trim()
+            .orEmpty()
+        if (smsRecordId.isNotEmpty()) {
+            if (smsAnalysisEventSink != null) {
+                pendingOpenSmsRecordId = null
+                mainHandler.post { smsAnalysisEventSink?.success("open_sms_detail:$smsRecordId") }
+            } else {
+                pendingOpenSmsRecordId = smsRecordId
             }
             return
         }
