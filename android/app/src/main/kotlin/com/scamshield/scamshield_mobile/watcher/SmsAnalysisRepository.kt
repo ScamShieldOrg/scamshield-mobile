@@ -1,0 +1,454 @@
+package com.scamshield.scamshield_mobile.watcher
+
+import android.content.Context
+import android.util.Log
+import com.scamshield.scamshield_mobile.watcher.db.AnalyzedSmsEntity
+import com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDao
+import com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDatabase
+import com.scamshield.scamshield_mobile.watcher.db.SmsDeviceStateEntity
+import com.scamshield.scamshield_mobile.watcher.db.SmsWatcherSettingsEntity
+import com.scamshield.scamshield_mobile.watcher.db.WatchedSmsSenderEntity
+import java.util.concurrent.CopyOnWriteArrayList
+
+data class SmsWatcherSettings(
+    val smsEnabled: Boolean,
+    val zaloEnabled: Boolean,
+    val zaloWhitelist: List<String>,
+)
+
+data class WatchedSenderInput(
+    val sender: String,
+    val displaySender: String = "",
+    val contactName: String = "",
+)
+
+class SmsAnalysisRepository internal constructor(
+    private val database: SmsAnalysisDatabase,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val dao: SmsAnalysisDao = database.smsAnalysisDao()
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun addListener(listener: () -> Unit) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
+    private fun notifyListeners() {
+        for (listener in listeners) {
+            listener.invoke()
+        }
+    }
+
+    fun getActiveAccountKey(): String? {
+        return try {
+            normalizeAccountKey(dao.getDeviceState()?.activeAccountKey)
+        } catch (error: Exception) {
+            Log.w(TAG, "GET_ACTIVE_ACCOUNT_FAILED: ${error.message}")
+            null
+        }
+    }
+
+    fun setActiveAccount(accountKey: String?): Boolean {
+        return try {
+            val targetKey = normalizeAccountKey(accountKey)
+            val now = clock()
+            var changed = false
+            database.runInTransaction {
+                val existing = dao.getDeviceState()
+                val previousKey = normalizeAccountKey(existing?.activeAccountKey)
+                changed = previousKey != targetKey
+                if (targetKey != null && dao.getSettings(targetKey) == null) {
+                    dao.upsertSettings(
+                        SmsWatcherSettingsEntity(
+                            accountKey = targetKey,
+                            smsEnabled = true,
+                            zaloEnabled = false,
+                            zaloWhitelistCsv = SmsWatcherSettingsEntity.DEFAULT_ZALO_WHITELIST_CSV,
+                            updatedAtMs = now,
+                        ),
+                    )
+                }
+                if (existing == null || changed) {
+                    dao.upsertDeviceState(
+                        SmsDeviceStateEntity(
+                            id = SmsDeviceStateEntity.SINGLETON_ID,
+                            activeAccountKey = targetKey,
+                            updatedAtMs = now,
+                        ),
+                    )
+                }
+            }
+            if (changed) {
+                notifyListeners()
+            }
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "SET_ACTIVE_ACCOUNT_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun loadSettings(accountKey: String? = getActiveAccountKey()): SmsWatcherSettings {
+        val key = normalizeAccountKey(accountKey)
+            ?: return SmsWatcherSettings(
+                smsEnabled = false,
+                zaloEnabled = false,
+                zaloWhitelist = emptyList(),
+            )
+        val stored = dao.getSettings(key)
+        return if (stored == null) {
+            SmsWatcherSettings(
+                smsEnabled = true,
+                zaloEnabled = false,
+                zaloWhitelist = splitCsv(SmsWatcherSettingsEntity.DEFAULT_ZALO_WHITELIST_CSV),
+            )
+        } else {
+            SmsWatcherSettings(
+                smsEnabled = stored.smsEnabled,
+                zaloEnabled = stored.zaloEnabled,
+                zaloWhitelist = splitCsv(stored.zaloWhitelistCsv),
+            )
+        }
+    }
+
+    fun saveSettings(
+        smsEnabled: Boolean,
+        zaloEnabled: Boolean,
+        zaloWhitelist: List<String>,
+        accountKey: String? = getActiveAccountKey(),
+    ): Boolean {
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return false
+            val now = clock()
+            val cleanedCsv = zaloWhitelist
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .joinToString(",")
+            database.runInTransaction {
+                dao.upsertSettings(
+                    SmsWatcherSettingsEntity(
+                        accountKey = key,
+                        smsEnabled = smsEnabled,
+                        zaloEnabled = zaloEnabled,
+                        zaloWhitelistCsv = cleanedCsv,
+                        updatedAtMs = now,
+                    ),
+                )
+            }
+            notifyListeners()
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "SAVE_SETTINGS_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun addWatchedSenders(
+        inputs: List<WatchedSenderInput>,
+        accountKey: String? = getActiveAccountKey(),
+    ): List<String> {
+        val deduped = LinkedHashMap<String, Triple<String, String, String>>()
+        for (input in inputs) {
+            val rawCandidate = input.sender.ifBlank { input.displaySender }
+            val sanitized = sanitizeWatchedSender(rawCandidate) ?: continue
+            val canonical = sanitized.first
+            val displaySource = input.displaySender.trim().replace(MULTI_SPACE_REGEX, " ")
+            val effectiveDisplay = if (displaySource.isNotEmpty() && displaySource.length <= MAX_SENDER_LENGTH) {
+                displaySource
+            } else {
+                sanitized.second
+            }
+            val cleanedContact = input.contactName.trim()
+            val existing = deduped[canonical]
+            if (existing == null) {
+                deduped[canonical] = Triple(canonical, effectiveDisplay, cleanedContact)
+            } else if (existing.third.isEmpty() && cleanedContact.isNotEmpty()) {
+                deduped[canonical] = Triple(existing.first, existing.second, cleanedContact)
+            }
+        }
+        if (deduped.isEmpty()) return emptyList()
+
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return emptyList()
+            val now = clock()
+            val addedCanonicals = ArrayList<String>()
+            var changed = false
+            database.runInTransaction {
+                for ((canonical, entry) in deduped) {
+                    val (_, display, contactName) = entry
+                    val existing = dao.getWatchedSender(key, canonical)
+                    if (existing == null) {
+                        dao.upsertWatchedSender(
+                            WatchedSmsSenderEntity(
+                                accountKey = key,
+                                canonicalSender = canonical,
+                                displaySender = display,
+                                contactName = contactName,
+                                createdAtMs = now,
+                                updatedAtMs = now,
+                            ),
+                        )
+                        addedCanonicals.add(canonical)
+                        changed = true
+                    } else if (existing.contactName.isBlank() && contactName.isNotBlank()) {
+                        dao.upsertWatchedSender(
+                            existing.copy(
+                                contactName = contactName,
+                                updatedAtMs = now,
+                            ),
+                        )
+                        changed = true
+                    }
+                }
+            }
+            if (changed) {
+                notifyListeners()
+            }
+            addedCanonicals
+        } catch (error: Exception) {
+            Log.w(TAG, "ADD_WATCHED_SENDERS_FAILED: ${error.message}")
+            emptyList()
+        }
+    }
+
+    fun removeWatchedSender(
+        canonicalSender: String,
+        accountKey: String? = getActiveAccountKey(),
+    ): Boolean {
+        val canonical = MessageFilter.normalizeSender(canonicalSender)
+            .ifEmpty { canonicalSender.trim() }
+        if (canonical.isEmpty()) return false
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return false
+            var deleted = false
+            database.runInTransaction {
+                val deletedMsgs = dao.deleteMessagesForSender(key, canonical)
+                val deletedSender = dao.deleteWatchedSender(key, canonical)
+                deleted = deletedSender > 0 || deletedMsgs > 0
+            }
+            if (deleted) {
+                notifyListeners()
+            }
+            deleted
+        } catch (error: Exception) {
+            Log.w(TAG, "REMOVE_WATCHED_SENDER_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun isWatchedSmsSender(
+        sender: String,
+        accountKey: String? = getActiveAccountKey(),
+    ): WatchedSmsSenderEntity? {
+        val key = normalizeAccountKey(accountKey) ?: return null
+        val canonical = MessageFilter.normalizeSender(sender)
+        if (canonical.isEmpty()) return null
+        return dao.getWatchedSender(key, canonical)
+    }
+
+    fun getWatchedSenderSummaries(
+        accountKey: String? = getActiveAccountKey(),
+    ): List<Map<String, Any?>> {
+        val key = normalizeAccountKey(accountKey) ?: return emptyList()
+        val watched = dao.getWatchedSenders(key)
+        if (watched.isEmpty()) return emptyList()
+        val messagesBySender = dao.getAllMessagesForAccount(key).groupBy { it.canonicalSender }
+
+        data class SummaryRow(
+            val sortKeyMs: Long,
+            val canonicalSender: String,
+            val map: Map<String, Any?>,
+        )
+
+        val rows = watched.map { sender ->
+            val messages = messagesBySender[sender.canonicalSender].orEmpty()
+            val latest = messages.maxWithOrNull(
+                compareBy<AnalyzedSmsEntity> { it.receivedAtMs }
+                    .thenBy { it.updatedAtMs }
+                    .thenBy { it.id },
+            )
+            val scamCount = messages.count { msg ->
+                msg.status == AnalyzedSmsEntity.STATUS_COMPLETED &&
+                    MessageFilter.isHighRiskVerdict(msg.verdict)
+            }
+            val unanalyzedCount = messages.count { msg ->
+                msg.status != AnalyzedSmsEntity.STATUS_COMPLETED
+            }
+            val hasAnalyzing = messages.any { msg ->
+                msg.status == AnalyzedSmsEntity.STATUS_ANALYZING
+            }
+            val latestTimestampMs = latest?.receivedAtMs ?: 0L
+            SummaryRow(
+                sortKeyMs = maxOf(latestTimestampMs, sender.createdAtMs),
+                canonicalSender = sender.canonicalSender,
+                map = mapOf(
+                    "canonicalSender" to sender.canonicalSender,
+                    "displaySender" to sender.displaySender,
+                    "rawSender" to sender.displaySender,
+                    "contactName" to sender.contactName,
+                    "createdAtMs" to sender.createdAtMs,
+                    "addedAtMs" to sender.createdAtMs,
+                    "updatedAtMs" to sender.updatedAtMs,
+                    "messageCount" to messages.size,
+                    "latestMessageId" to latest?.id,
+                    "latestBody" to latest?.body,
+                    "latestTimestampMs" to latestTimestampMs,
+                    "latestStatus" to latest?.status,
+                    "latestVerdict" to latest?.verdict?.ifBlank { null },
+                    "scamCount" to scamCount,
+                    "unanalyzedCount" to unanalyzedCount,
+                    "hasAnalyzing" to hasAnalyzing,
+                ),
+            )
+        }
+
+        return rows
+            .sortedWith(
+                compareByDescending<SummaryRow> { it.sortKeyMs }
+                    .thenBy { it.canonicalSender },
+            )
+            .map { it.map }
+    }
+
+    fun upsertAnalyzedSms(
+        entity: AnalyzedSmsEntity,
+        maxEntriesPerAccount: Int = MAX_ANALYZED_SMS_PER_ACCOUNT,
+    ): Boolean {
+        return try {
+            val key = normalizeAccountKey(entity.accountKey) ?: return false
+            val normalizedEntity = if (entity.accountKey == key) entity else entity.copy(accountKey = key)
+            database.runInTransaction {
+                dao.upsertMessage(normalizedEntity)
+                if (maxEntriesPerAccount > 0) {
+                    dao.trimMessagesForAccount(key, maxEntriesPerAccount)
+                }
+            }
+            notifyListeners()
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "UPSERT_ANALYZED_SMS_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun getMessagesForSender(
+        canonicalSender: String,
+        accountKey: String? = getActiveAccountKey(),
+    ): List<AnalyzedSmsEntity> {
+        val key = normalizeAccountKey(accountKey) ?: return emptyList()
+        val canonical = MessageFilter.normalizeSender(canonicalSender)
+            .ifEmpty { canonicalSender.trim() }
+        if (canonical.isEmpty()) return emptyList()
+        return dao.getMessagesForSender(key, canonical)
+    }
+
+    fun getMessageById(
+        id: String,
+        accountKey: String? = getActiveAccountKey(),
+    ): AnalyzedSmsEntity? {
+        val key = normalizeAccountKey(accountKey) ?: return null
+        val trimmedId = id.trim()
+        if (trimmedId.isEmpty()) return null
+        return dao.getMessageById(key, trimmedId)
+    }
+
+    fun deleteAnalyzedSms(
+        id: String,
+        accountKey: String? = getActiveAccountKey(),
+    ): Boolean {
+        val trimmedId = id.trim()
+        if (trimmedId.isEmpty()) return false
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return false
+            var deleted = 0
+            database.runInTransaction {
+                deleted = dao.deleteMessageById(key, trimmedId)
+            }
+            if (deleted > 0) {
+                notifyListeners()
+            }
+            deleted > 0
+        } catch (error: Exception) {
+            Log.w(TAG, "DELETE_ANALYZED_SMS_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun toRecordMap(entity: AnalyzedSmsEntity): Map<String, Any?> = mapOf(
+        "id" to entity.id,
+        "canonicalSender" to entity.canonicalSender,
+        "rawSender" to entity.rawSender,
+        "source" to entity.source,
+        "body" to entity.body,
+        "receivedAtMs" to entity.receivedAtMs,
+        "status" to entity.status,
+        "verdict" to entity.verdict,
+        "riskScore" to entity.riskScore,
+        "tierExecuted" to entity.tierExecuted,
+        "scamType" to entity.scamType,
+        "summary" to entity.summary,
+        "safetyGuidance" to entity.safetyGuidance,
+        "decidedByStage" to entity.decidedByStage,
+        "checkId" to entity.checkId,
+        "reasonsJson" to entity.reasonsJson,
+        "aiDetailsJson" to entity.aiDetailsJson,
+        "localLatencyMs" to entity.localLatencyMs,
+        "errorType" to entity.errorType,
+        "errorMessage" to entity.errorMessage,
+        "updatedAtMs" to entity.updatedAtMs,
+    )
+
+    companion object {
+        private const val TAG = "ScamShieldSmsRepo"
+        const val MAX_ANALYZED_SMS_PER_ACCOUNT = 500
+        const val MIN_SENDER_ALNUM_CHARS = 2
+        const val MAX_SENDER_LENGTH = 40
+        private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+        fun normalizeAccountKey(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            return trimmed.ifEmpty { null }
+        }
+
+        fun sanitizeWatchedSender(raw: String?): Pair<String, String>? {
+            val display = raw?.trim()?.replace(MULTI_SPACE_REGEX, " ").orEmpty()
+            if (display.isEmpty() || display.length > MAX_SENDER_LENGTH) return null
+            if (display.any { it.isISOControl() }) return null
+            val canonical = MessageFilter.normalizeSender(display)
+            if (canonical.isEmpty() || canonical.length > MAX_SENDER_LENGTH) return null
+            if (canonical.count { it.isLetterOrDigit() } < MIN_SENDER_ALNUM_CHARS) return null
+            return canonical to display
+        }
+
+        private fun splitCsv(raw: String): List<String> {
+            return raw.split(",", "\n")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        }
+
+        @Volatile
+        private var instance: SmsAnalysisRepository? = null
+
+        @Volatile
+        private var testOverride: SmsAnalysisRepository? = null
+
+        internal fun setInstanceForTesting(repository: SmsAnalysisRepository?) {
+            testOverride = repository
+        }
+
+        fun getInstance(context: Context): SmsAnalysisRepository {
+            testOverride?.let { return it }
+            return instance ?: synchronized(this) {
+                testOverride?.let { return it }
+                instance ?: SmsAnalysisRepository(
+                    database = SmsAnalysisDatabase.getInstance(context.applicationContext),
+                ).also { instance = it }
+            }
+        }
+    }
+}

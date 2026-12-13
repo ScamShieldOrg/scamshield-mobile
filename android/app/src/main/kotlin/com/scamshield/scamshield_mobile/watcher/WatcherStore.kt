@@ -1,6 +1,7 @@
 package com.scamshield.scamshield_mobile.watcher
 
 import android.content.Context
+import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,6 +34,7 @@ object WatcherStore {
     private const val KEY_DEFAULT_API_BASE_URL = "default_api_base_url"
     private const val KEY_SMS_PREFIXES = "sms_prefixes"
     private const val KEY_ZALO_WHITELIST = "zalo_whitelist"
+    private const val KEY_AUTH_TOKEN = "auth_token"
     private const val KEY_LOGS = "logs"
     private const val MAX_LOGS = 50
     private const val DEFAULT_API_BASE_URL = "http://10.0.2.2:8080/api"
@@ -61,11 +63,52 @@ object WatcherStore {
     fun saveDefaultApiBaseUrl(context: Context, apiBaseUrl: String?) {
         val cleaned = apiBaseUrl?.trim()?.trimEnd('/').orEmpty()
         if (cleaned.isEmpty()) return
-        val normalized = if (cleaned.endsWith("/api", ignoreCase = true)) cleaned else "$cleaned/api"
+        val normalized = ensureApiSuffix(cleaned)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_DEFAULT_API_BASE_URL, normalized)
             .apply()
+    }
+
+    fun resolveApiBaseUrl(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val explicit = prefs.getString(KEY_API_BASE_URL, null)?.trim().orEmpty()
+        if (explicit.isNotEmpty()) {
+            return ensureApiSuffix(explicit)
+        }
+        val syncedDefault = prefs.getString(KEY_DEFAULT_API_BASE_URL, null)?.trim().orEmpty()
+        if (syncedDefault.isNotEmpty()) {
+            return ensureApiSuffix(syncedDefault)
+        }
+        val postCallSynced = PostCallConfigStore.load(context).syncedDefaultApiBaseUrl.trim()
+        if (postCallSynced.isNotEmpty()) {
+            return ensureApiSuffix(postCallSynced)
+        }
+        return DEFAULT_API_BASE_URL
+    }
+
+    fun readAuthToken(context: Context): String? {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_AUTH_TOKEN, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    fun saveAuthToken(context: Context, token: String?) {
+        val cleaned = token?.trim().orEmpty()
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_AUTH_TOKEN)
+        } else {
+            editor.putString(KEY_AUTH_TOKEN, cleaned)
+        }
+        editor.apply()
+    }
+
+    private fun ensureApiSuffix(rawUrl: String): String {
+        val cleaned = rawUrl.trim().trimEnd('/')
+        if (cleaned.isEmpty()) return DEFAULT_API_BASE_URL
+        return if (cleaned.endsWith("/api", ignoreCase = true)) cleaned else "$cleaned/api"
     }
 
     fun saveConfig(

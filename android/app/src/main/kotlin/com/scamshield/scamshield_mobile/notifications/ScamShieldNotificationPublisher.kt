@@ -318,13 +318,19 @@ internal class ScamShieldNotificationCoordinator(
         verdict: String,
         summary: String,
         body: String,
+        recordId: String? = null,
     ) {
         synchronized(lock) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val nowWallMs = wallClockMs()
             val activeSnapshots = activeNotificationsProvider(manager)
             val postSequence = nextPostSequenceLocked(activeSnapshots)
-            val tag = "watcher:${nowWallMs}_$postSequence"
+            val trimmedRecordId = recordId?.trim().orEmpty()
+            val tag = if (trimmedRecordId.isNotEmpty()) {
+                "watcher_sms:$trimmedRecordId"
+            } else {
+                "watcher:${nowWallMs}_$postSequence"
+            }
 
             val title = "Cảnh báo $sourceName: $verdict"
             val text = "$sender: $summary"
@@ -332,11 +338,22 @@ internal class ScamShieldNotificationCoordinator(
             val summaryLine = if (sender.isNotBlank()) "$title - $sender" else title
 
             val launchIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                if (trimmedRecordId.isNotEmpty()) {
+                    action = ScamShieldNotificationPublisher.ACTION_OPEN_SMS_DETAIL
+                    putExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID, trimmedRecordId)
+                }
+            }
+            val requestCode = if (trimmedRecordId.isNotEmpty()) {
+                "sms_detail:$trimmedRecordId".hashCode()
+            } else {
+                ScamShieldNotificationPublisher.ID_WATCHER_ALERT
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
-                ScamShieldNotificationPublisher.ID_WATCHER_ALERT,
+                requestCode,
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
@@ -683,6 +700,8 @@ object ScamShieldNotificationPublisher {
     const val ACTION_OPEN_BLOCKED_HISTORY = "com.scamshield.scamshield_mobile.OPEN_BLOCKED_HISTORY"
     const val EXTRA_OPEN_BLOCKED_HISTORY = "open_blocked_call_history"
     const val EXTRA_OPEN_BLOCKED_NUMBER = "open_blocked_call_number"
+    const val ACTION_OPEN_SMS_DETAIL = "com.scamshield.scamshield_mobile.OPEN_SMS_DETAIL"
+    const val EXTRA_OPEN_SMS_RECORD_ID = "open_sms_record_id"
     const val ID_GROUP_SUMMARY = 1000
     const val ID_BLOCKED_CALL = 1001
     const val ID_POST_CALL = 1002
@@ -718,8 +737,9 @@ object ScamShieldNotificationPublisher {
         verdict: String,
         summary: String,
         body: String,
+        recordId: String? = null,
     ) {
-        coordinator.postWatcherAlert(context, sourceName, sender, verdict, summary, body)
+        coordinator.postWatcherAlert(context, sourceName, sender, verdict, summary, body, recordId)
     }
 
     fun postHistoryPruned(

@@ -5,10 +5,11 @@ import '../../app/auth_state.dart';
 import '../auth/login_screen.dart';
 import '../auth/protected_session_guard.dart';
 import '../call_analysis/call_analysis_screen.dart';
-import '../dispute/submit_dispute_screen.dart';
 import '../report/report_screen.dart';
+import '../sms_analysis/sms_analysis_channel.dart';
+import '../sms_analysis/sms_analysis_screen.dart';
 
-enum ScamShieldTab { report, appeal, check, callAnalysis, menu }
+enum ScamShieldTab { report, smsAnalysis, check, callAnalysis, menu }
 
 class ScamShieldNavigation extends StatelessWidget {
   const ScamShieldNavigation({
@@ -62,9 +63,17 @@ class ScamShieldNavigation extends StatelessWidget {
 
         final reportToken = await authorizeScamShieldTab(context, tab);
         if (!context.mounted || reportToken == null) return;
+        final smsGateway =
+            context.read<SmsAnalysisGateway?>() ??
+            const MethodChannelSmsAnalysisGateway();
         final route = MaterialPageRoute<void>(
           builder: (_) => switch (tab) {
-            ScamShieldTab.appeal => const SubmitDisputeScreen(),
+            ScamShieldTab.smsAnalysis => SmsAnalysisScreen(
+              accessToken: reportToken,
+              gateway: smsGateway,
+              onSignOut: onSignOut,
+              onLightModeChanged: onLightModeChanged,
+            ),
             ScamShieldTab.report => ReportScreen(
               accessToken: reportToken,
               onSignOut: onSignOut,
@@ -98,8 +107,9 @@ class ScamShieldNavigation extends StatelessWidget {
           label: 'Báo cáo',
         ),
         const NavigationDestination(
-          icon: Icon(Icons.gavel_outlined),
-          label: 'Khiếu nại',
+          icon: Icon(Icons.sms_outlined),
+          selectedIcon: Icon(Icons.sms_rounded),
+          label: 'Tin nhắn',
         ),
         NavigationDestination(
           icon: const Icon(Icons.policy_outlined),
@@ -135,17 +145,21 @@ class ScamShieldNavigation extends StatelessWidget {
 
 Future<String?> authorizeScamShieldTab(
   BuildContext context,
-  ScamShieldTab tab,
-) async {
+  ScamShieldTab tab, {
+  String? loginPromptMessage,
+}) async {
   final token = context.read<AuthState?>()?.session?.accessToken;
   if (token == null || token.isEmpty) {
-    final message = switch (tab) {
-      ScamShieldTab.report => 'Vui lòng đăng nhập để gửi báo cáo.',
-      ScamShieldTab.appeal => 'Vui lòng đăng nhập để gửi khiếu nại.',
-      ScamShieldTab.callAnalysis =>
-        'Vui lòng đăng nhập để sử dụng Phân tích cuộc gọi lừa đảo.',
-      _ => 'Vui lòng đăng nhập để tiếp tục.',
-    };
+    final message =
+        loginPromptMessage ??
+        switch (tab) {
+          ScamShieldTab.report => 'Vui lòng đăng nhập để gửi báo cáo.',
+          ScamShieldTab.smsAnalysis =>
+            'Vui lòng đăng nhập để sử dụng phân tích SMS lừa đảo.',
+          ScamShieldTab.callAnalysis =>
+            'Vui lòng đăng nhập để sử dụng Phân tích cuộc gọi lừa đảo.',
+          _ => 'Vui lòng đăng nhập để tiếp tục.',
+        };
     final proceed = await _showLoginPrompt(context, message);
     if (proceed != true || !context.mounted) return null;
     final loggedIn = await Navigator.of(

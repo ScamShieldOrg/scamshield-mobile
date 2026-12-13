@@ -18,6 +18,9 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
 import 'package:scamshield_mobile/ui/onboarding/terms_consent_screen.dart';
+import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_channel.dart';
+import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_detail_screen.dart';
+import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_models.dart';
 import '../data/services/dispute_api_service.dart';
 import '../data/services/my_reports_api_service.dart';
 import '../data/services/user_quota_api_service.dart';
@@ -31,6 +34,7 @@ class ScamShieldApp extends StatefulWidget {
     this.myReportsRepository,
     this.restoreSessionOnStart = true,
     this.callAnalysisGateway = const MethodChannelCallAnalysisGateway(),
+    this.smsAnalysisGateway = const MethodChannelSmsAnalysisGateway(),
     this.permissionGateway = const MethodChannelAndroidPermissionGateway(),
   });
 
@@ -40,6 +44,7 @@ class ScamShieldApp extends StatefulWidget {
   final MyReportsRepository? myReportsRepository;
   final bool restoreSessionOnStart;
   final CallAnalysisGateway callAnalysisGateway;
+  final SmsAnalysisGateway smsAnalysisGateway;
   final AndroidPermissionGateway permissionGateway;
 
   @override
@@ -50,9 +55,11 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     with WidgetsBindingObserver {
   static const _openCallDetailPrefix = 'open_call_detail:';
   static const _openBlockedHistoryPrefix = 'open_blocked_history:';
+  static const _openSmsDetailPrefix = 'open_sms_detail:';
 
   final _navigatorKey = GlobalKey<NavigatorState>();
   final Set<String> _activeCallDetailIds = <String>{};
+  final Set<String> _activeSmsDetailIds = <String>{};
 
   late final AuthRepository _authRepository;
   late final UserQuotaRepository _userQuotaRepository;
@@ -63,17 +70,24 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   late AndroidPermissionController _permissionController;
 
   StreamSubscription<String>? _callEventSub;
+  StreamSubscription<String>? _smsEventSub;
   String? _deferredOpenCallRecordId;
+  String? _deferredOpenSmsRecordId;
   PendingBlockedHistoryRequest? _deferredOpenBlockedHistory;
   Future<void>? _authInitFuture;
   bool _redirectingToLogin = false;
   bool _openingDeferredCallDetail = false;
+  bool _openingDeferredSmsDetail = false;
   bool _openingDeferredBlockedHistory = false;
   bool _openingBlockedHistory = false;
   bool _hasSyncedCallAuth = false;
   String? _lastSyncedAccountKey;
   String? _lastSyncedAccessToken;
   String? _lastSyncedApiBase;
+  bool _hasSyncedSmsAuth = false;
+  String? _lastSyncedSmsAccountKey;
+  String? _lastSyncedSmsAccessToken;
+  String? _lastSyncedSmsApiBase;
 
   bool get _isPermissionGateBlocking =>
       !_permissionController.initialized ||
@@ -118,8 +132,10 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     }
 
     _subscribeCallEvents();
+    _subscribeSmsEvents();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _consumePendingOpenCall();
+      _consumePendingOpenSms();
     });
   }
 
@@ -134,6 +150,15 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       _callEventSub?.cancel();
       _subscribeCallEvents();
       _syncNativeCallAuth(_authState);
+    }
+    if (oldWidget.smsAnalysisGateway != widget.smsAnalysisGateway) {
+      _hasSyncedSmsAuth = false;
+      _lastSyncedSmsAccountKey = null;
+      _lastSyncedSmsAccessToken = null;
+      _lastSyncedSmsApiBase = null;
+      _smsEventSub?.cancel();
+      _subscribeSmsEvents();
+      _syncNativeSmsAuth(_authState);
     }
     if (oldWidget.permissionGateway != widget.permissionGateway) {
       _permissionController.removeListener(_onPermissionStateChanged);
@@ -165,6 +190,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _callEventSub?.cancel();
+    _smsEventSub?.cancel();
     _permissionController.removeListener(_onPermissionStateChanged);
     _permissionController.dispose();
     _authState.removeListener(_onAuthStateChanged);
@@ -186,6 +212,21 @@ class _ScamShieldAppState extends State<ScamShieldApp>
           }
         } finally {
           _openingDeferredCallDetail = false;
+        }
+      });
+      return;
+    }
+    final pendingSmsId = _deferredOpenSmsRecordId;
+    if (pendingSmsId != null && pendingSmsId.isNotEmpty) {
+      _deferredOpenSmsRecordId = null;
+      _openingDeferredSmsDetail = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        try {
+          if (mounted) {
+            await _openSmsDetailById(pendingSmsId);
+          }
+        } finally {
+          _openingDeferredSmsDetail = false;
         }
       });
       return;
@@ -224,6 +265,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       if ((_deferredOpenCallRecordId != null &&
               _deferredOpenCallRecordId!.isNotEmpty) ||
           _openingDeferredCallDetail ||
+          (_deferredOpenSmsRecordId != null &&
+              _deferredOpenSmsRecordId!.isNotEmpty) ||
+          _openingDeferredSmsDetail ||
           _deferredOpenBlockedHistory != null ||
           _openingDeferredBlockedHistory) {
         return;
@@ -360,8 +404,121 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     }
   }
 
+  void _subscribeSmsEvents() {
+    _smsEventSub = widget.smsAnalysisGateway.events.listen((event) {
+      if (event.startsWith(_openSmsDetailPrefix)) {
+        final recordId = event.substring(_openSmsDetailPrefix.length).trim();
+        if (recordId.isNotEmpty) {
+          _openSmsDetailById(recordId);
+        }
+      }
+    });
+  }
+
+  Future<void> _consumePendingOpenSms() async {
+    if (!mounted) return;
+    try {
+      final pendingId = await widget.smsAnalysisGateway
+          .consumePendingOpenSmsId();
+      if (!mounted) return;
+      if (pendingId != null && pendingId.trim().isNotEmpty) {
+        await _openSmsDetailById(pendingId.trim());
+      }
+    } catch (_) {
+      return;
+    }
+  }
+
+  Future<void> _openSmsDetailById(String recordId) async {
+    if (recordId.isEmpty) {
+      return;
+    }
+    if (_isPermissionGateBlocking) {
+      _deferredOpenSmsRecordId = recordId;
+      return;
+    }
+    if (!_activeSmsDetailIds.add(recordId)) {
+      return;
+    }
+    try {
+      final item = await widget.smsAnalysisGateway.getMessageById(recordId);
+      if (!mounted) return;
+      final navigator = _navigatorKey.currentState;
+      if (item == null || navigator == null) return;
+
+      await navigator.push<void>(
+        MaterialPageRoute<void>(
+          builder: (_) => SmsAnalysisDetailScreen(
+            initialRecord: item,
+            gateway: widget.smsAnalysisGateway,
+            accessToken: _authState.session?.accessToken,
+          ),
+        ),
+      );
+    } catch (_) {
+      return;
+    } finally {
+      _activeSmsDetailIds.remove(recordId);
+    }
+  }
+
   void _onAuthStateChanged() {
     _syncNativeCallAuth(_authState);
+    _syncNativeSmsAuth(_authState);
+  }
+
+  void _syncNativeSmsAuth(AuthState authState) {
+    if (authState.status == AuthStatus.initial) {
+      return;
+    }
+    final isAuthenticated = authState.status == AuthStatus.authenticated;
+    final accountKey = isAuthenticated
+        ? resolveSmsAccountKey(authState.user)
+        : null;
+    final token = isAuthenticated ? authState.session?.accessToken : null;
+    String? configuredApiBase;
+    try {
+      configuredApiBase = ApiConfig.baseUrl;
+    } catch (_) {}
+
+    final accountChanged =
+        !_hasSyncedSmsAuth || _lastSyncedSmsAccountKey != accountKey;
+    final tokenChanged =
+        !_hasSyncedSmsAuth ||
+        _lastSyncedSmsAccessToken != token ||
+        _lastSyncedSmsApiBase != configuredApiBase;
+
+    _hasSyncedSmsAuth = true;
+    _lastSyncedSmsAccountKey = accountKey;
+    _lastSyncedSmsAccessToken = token;
+    _lastSyncedSmsApiBase = configuredApiBase;
+
+    if (accountChanged) {
+      unawaited(
+        widget.smsAnalysisGateway.setActiveAccount(accountKey).catchError((_) {
+          if (_lastSyncedSmsAccountKey == accountKey) {
+            _hasSyncedSmsAuth = false;
+            _lastSyncedSmsAccountKey = null;
+          }
+          return false;
+        }),
+      );
+    }
+    if (tokenChanged) {
+      unawaited(
+        widget.smsAnalysisGateway
+            .setAuthToken(token, apiBaseUrl: configuredApiBase)
+            .catchError((_) {
+              if (_lastSyncedSmsAccessToken == token &&
+                  _lastSyncedSmsApiBase == configuredApiBase) {
+                _hasSyncedSmsAuth = false;
+                _lastSyncedSmsAccessToken = null;
+                _lastSyncedSmsApiBase = null;
+              }
+              return false;
+            }),
+      );
+    }
   }
 
   void _syncNativeCallAuth(AuthState authState) {
@@ -425,6 +582,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
         Provider<UserQuotaRepository>.value(value: _userQuotaRepository),
         Provider<DisputeRepository>.value(value: _disputeRepository),
         Provider<MyReportsRepository>.value(value: _myReportsRepository),
+        Provider<SmsAnalysisGateway>.value(value: widget.smsAnalysisGateway),
         ChangeNotifierProvider<AuthState>.value(value: _authState),
         ChangeNotifierProvider<AndroidPermissionController>.value(
           value: _permissionController,
