@@ -236,7 +236,35 @@ class _FakeCallGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> deleteBlockedCallHistory(String number) async => true;
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  }) async {
+    final updated = <String>[];
+    for (final number in numbers) {
+      final result = await setNumberBlocked(number, blocked: blocked);
+      if (result == blocked) {
+        updated.add(normalizeCanonicalCallNumber(number));
+      }
+    }
+    return updated;
+  }
+
+  @override
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async => const RecentCallListResult(items: []);
+
+  @override
+  Future<String?> lookupContactName(String number) async => null;
+
+  @override
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  }) async => true;
 
   @override
   Future<bool> clearBlockedCallHistory() async => true;

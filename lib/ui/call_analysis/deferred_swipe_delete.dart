@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 const Duration kSwipeDeleteUndoDuration = Duration(seconds: 10);
 
-class DeferredSwipeDeleteController {
+class DeferredSwipeDeleteController<T> {
   DeferredSwipeDeleteController({
     required this.onStateChanged,
     required this.onCommitDelete,
@@ -14,13 +14,17 @@ class DeferredSwipeDeleteController {
   });
 
   final VoidCallback onStateChanged;
-  final Future<bool> Function(String key) onCommitDelete;
+  final Future<bool> Function(T item) onCommitDelete;
   final Future<void> Function()? onCommitted;
   final VoidCallback? onCommitFailed;
   final Duration undoDuration;
 
-  String? _pendingKey;
-  final Set<String> _committingKeys = <String>{};
+  T? _pendingItem;
+  String? _pendingMessage;
+  DateTime? _pendingDeadline;
+  Duration? _suspendedRemaining;
+  bool _suspended = false;
+  final List<T> _committingItems = <T>[];
   Timer? _timer;
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason>?
   _snackBarController;
@@ -29,13 +33,39 @@ class DeferredSwipeDeleteController {
   bool _settled = true;
   bool _disposed = false;
 
-  bool isHidden(String key) =>
-      _pendingKey == key || _committingKeys.contains(key);
+  Iterable<T> get hiddenItems sync* {
+    final pending = _pendingItem;
+    if (pending != null) {
+      yield pending;
+    }
+    yield* _committingItems;
+  }
 
-  bool get hasPending => !_settled && _pendingKey != null;
+  bool isHidden(T item) =>
+      _pendingItem == item || _committingItems.contains(item);
+
+  bool get hasPending => !_settled && _pendingItem != null;
+
+  bool get isSuspended => _suspended && hasPending;
+
+  bool get hasActiveUndoBanner => hasPending && !_suspended;
+
+  void showFeedbackSnackBar(
+    ScaffoldMessengerState? messenger,
+    SnackBar snackBar,
+  ) {
+    if (messenger == null) return;
+    if (hasActiveUndoBanner) {
+      messenger.showSnackBar(snackBar);
+      return;
+    }
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(snackBar);
+  }
 
   void schedule({
-    required String key,
+    required T item,
     required String message,
     required ScaffoldMessengerState? messenger,
   }) {
@@ -45,22 +75,44 @@ class DeferredSwipeDeleteController {
     }
 
     final token = ++_generation;
-    _pendingKey = key;
+    _pendingItem = item;
+    _pendingMessage = message;
+    _suspended = false;
+    _suspendedRemaining = null;
     _settled = false;
     onStateChanged();
 
-    _timer = Timer(
-      undoDuration,
-      () => _settleCommit(token, hideSnackBar: true),
+    _startPendingWindow(
+      token: token,
+      duration: undoDuration,
+      message: message,
+      messenger: messenger,
+      clearExistingSnackBars: true,
     );
+  }
+
+  void _startPendingWindow({
+    required int token,
+    required Duration duration,
+    required String message,
+    required ScaffoldMessengerState? messenger,
+    required bool clearExistingSnackBars,
+  }) {
+    _timer?.cancel();
+    _pendingDeadline = DateTime.now().add(duration);
+    _timer = Timer(duration, () => _settleCommit(token, hideSnackBar: true));
 
     if (messenger != null) {
-      messenger
-        ..clearSnackBars()
-        ..removeCurrentSnackBar();
+      if (clearExistingSnackBars) {
+        messenger
+          ..clearSnackBars()
+          ..removeCurrentSnackBar();
+      } else {
+        messenger.removeCurrentSnackBar();
+      }
       final controller = messenger.showSnackBar(
         SnackBar(
-          duration: undoDuration,
+          duration: duration,
           content: Text(message),
           action: SnackBarAction(
             label: 'Hoàn tác',
@@ -71,7 +123,9 @@ class DeferredSwipeDeleteController {
       _snackBarController = controller;
       _messenger = messenger;
       controller.closed.then((reason) {
-        if (reason != SnackBarClosedReason.action) {
+        if (_suspended || _settled || token != _generation) return;
+        if (reason == SnackBarClosedReason.swipe ||
+            reason == SnackBarClosedReason.timeout) {
           _settleCommit(token, hideSnackBar: false);
         }
       });
@@ -79,11 +133,14 @@ class DeferredSwipeDeleteController {
   }
 
   void _settleUndo(int token) {
-    if (_disposed || _settled || token != _generation) return;
+    if (_disposed || _settled || _suspended || token != _generation) return;
     _settled = true;
     _timer?.cancel();
     _timer = null;
-    _pendingKey = null;
+    _pendingItem = null;
+    _pendingMessage = null;
+    _pendingDeadline = null;
+    _suspendedRemaining = null;
     _snackBarController = null;
     _messenger = null;
     onStateChanged();
@@ -95,13 +152,17 @@ class DeferredSwipeDeleteController {
     bool immediateHide = false,
   }) {
     if (_settled || token != _generation) return;
-    final key = _pendingKey;
-    if (key == null) return;
+    final item = _pendingItem;
+    if (item == null) return;
 
     _settled = true;
+    _suspended = false;
+    _suspendedRemaining = null;
     _timer?.cancel();
     _timer = null;
-    _pendingKey = null;
+    _pendingItem = null;
+    _pendingMessage = null;
+    _pendingDeadline = null;
 
     final controller = _snackBarController;
     final messenger = _messenger;
@@ -111,11 +172,11 @@ class DeferredSwipeDeleteController {
       _closeSnackBar(controller, messenger, immediate: immediateHide);
     }
 
-    _committingKeys.add(key);
+    _committingItems.add(item);
     if (!_disposed) {
       onStateChanged();
     }
-    unawaited(_runCommit(key));
+    unawaited(_runCommit(item));
   }
 
   void _closeSnackBar(
@@ -140,10 +201,10 @@ class DeferredSwipeDeleteController {
     closeNow();
   }
 
-  Future<void> _runCommit(String key) async {
+  Future<void> _runCommit(T item) async {
     var deleted = false;
     try {
-      deleted = await onCommitDelete(key);
+      deleted = await onCommitDelete(item);
       if (deleted) {
         try {
           await onCommitted?.call();
@@ -152,7 +213,7 @@ class DeferredSwipeDeleteController {
     } catch (_) {
       deleted = false;
     } finally {
-      _committingKeys.remove(key);
+      _committingItems.remove(item);
       if (!_disposed) {
         onStateChanged();
         if (!deleted) {
@@ -162,6 +223,59 @@ class DeferredSwipeDeleteController {
     }
   }
 
+  bool suspendPending() {
+    if (_disposed || !hasPending || _suspended) return false;
+    _suspended = true;
+    final deadline = _pendingDeadline;
+    if (deadline != null) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining > const Duration(milliseconds: 500)) {
+        _suspendedRemaining = remaining < undoDuration
+            ? remaining
+            : undoDuration;
+      } else {
+        _suspendedRemaining = const Duration(milliseconds: 500);
+      }
+    } else {
+      _suspendedRemaining = undoDuration;
+    }
+    _timer?.cancel();
+    _timer = null;
+    _pendingDeadline = null;
+
+    final controller = _snackBarController;
+    final messenger = _messenger;
+    _snackBarController = null;
+    _messenger = null;
+    if (controller != null) {
+      _closeSnackBar(controller, messenger, immediate: true);
+    }
+    onStateChanged();
+    return true;
+  }
+
+  void restoreSuspended({required ScaffoldMessengerState? messenger}) {
+    if (_disposed || !_suspended || !hasPending) return;
+    final message = _pendingMessage;
+    if (message == null) return;
+    _suspended = false;
+    final remaining = _suspendedRemaining ?? undoDuration;
+    _suspendedRemaining = null;
+    final token = ++_generation;
+    _startPendingWindow(
+      token: token,
+      duration: remaining,
+      message: message,
+      messenger: messenger,
+      clearExistingSnackBars: false,
+    );
+    onStateChanged();
+  }
+
+  void discardSuspended() {
+    cancelPendingWithoutCommit();
+  }
+
   void flushPending({bool hideSnackBar = true}) {
     _settleCommit(_generation, hideSnackBar: hideSnackBar, immediateHide: true);
   }
@@ -169,7 +283,11 @@ class DeferredSwipeDeleteController {
   void cancelPendingWithoutCommit() {
     _timer?.cancel();
     _timer = null;
-    _pendingKey = null;
+    _pendingItem = null;
+    _pendingMessage = null;
+    _pendingDeadline = null;
+    _suspendedRemaining = null;
+    _suspended = false;
     _settled = true;
     _generation++;
     final controller = _snackBarController;

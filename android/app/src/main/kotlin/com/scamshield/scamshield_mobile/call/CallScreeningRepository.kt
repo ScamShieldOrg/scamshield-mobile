@@ -358,6 +358,65 @@ class CallScreeningRepository internal constructor(
         }
     }
 
+    fun setNumbersBlocked(
+        rawNumbers: List<String>,
+        blocked: Boolean,
+        enableScreening: Boolean = blocked,
+    ): List<String> {
+        val normalizedEntries = LinkedHashMap<String, String>()
+        for (raw in rawNumbers) {
+            val trimmed = raw.trim()
+            val canonical = CallNumberMatcher.normalize(trimmed)
+            if (canonical.isNotEmpty() && !normalizedEntries.containsKey(canonical)) {
+                normalizedEntries[canonical] = trimmed
+            }
+        }
+        if (normalizedEntries.isEmpty()) return emptyList()
+        return try {
+            ensureInitialized()
+            val accountKey = getActiveAccountKey() ?: return emptyList()
+            val now = clock()
+            database.runInTransaction {
+                val existingSettings = dao.getSettings(accountKey)
+                val currentEnabled = existingSettings?.enabled ?: true
+                val ttlDays = CallScreeningSettingsEntity.clampHistoryTtlDays(
+                    existingSettings?.analyzedHistoryTtlDays
+                        ?: CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
+                )
+                if (blocked) {
+                    for ((canonical, trimmed) in normalizedEntries) {
+                        dao.upsertBlockedNumber(
+                            BlockedNumberEntity(
+                                accountKey = accountKey,
+                                canonicalNumber = canonical,
+                                rawNumber = trimmed,
+                                createdAtMs = now,
+                                updatedAtMs = now,
+                            ),
+                        )
+                    }
+                } else {
+                    for (canonical in normalizedEntries.keys) {
+                        dao.deleteBlockedNumber(accountKey, canonical)
+                    }
+                }
+                dao.upsertSettings(
+                    CallScreeningSettingsEntity(
+                        accountKey = accountKey,
+                        enabled = if (enableScreening) true else currentEnabled,
+                        analyzedHistoryTtlDays = ttlDays,
+                        updatedAtMs = now,
+                    ),
+                )
+            }
+            notifyListeners()
+            normalizedEntries.keys.toList()
+        } catch (error: Exception) {
+            Log.w(TAG, "SET_NUMBERS_BLOCKED_FAILED: ${error.message}")
+            emptyList()
+        }
+    }
+
     fun evaluateIncomingCallWithAccount(rawNumber: String?): Pair<String?, CallScreenDecision> =
         evaluateCallWithAccount(rawNumber, blockedReason = "blacklist_exact_match")
 
@@ -449,6 +508,7 @@ class CallScreeningRepository internal constructor(
         val key = normalizeAccountKey(accountKey) ?: return emptyList()
         return dao.getBlockedLogs(key, MAX_BLOCKED_LOGS).map { log ->
             mapOf(
+                "id" to log.id,
                 "timestampMs" to log.timestampMs,
                 "rawNumber" to log.rawNumber,
                 "normalizedNumber" to log.normalizedNumber,
@@ -460,15 +520,28 @@ class CallScreeningRepository internal constructor(
     fun deleteBlockedLogsForNumber(
         rawNumber: String,
         accountKey: String? = getActiveAccountKey(),
+        recordIds: List<Long>? = null,
+        maxTimestampMs: Long? = null,
     ): Boolean {
         val canonical = CallNumberMatcher.normalize(rawNumber)
         if (canonical.isEmpty()) return false
         return try {
             ensureInitialized()
             val key = normalizeAccountKey(accountKey) ?: return false
+            val validIds = recordIds?.filter { it > 0L }?.distinct().orEmpty()
             var deleted = 0
             database.runInTransaction {
-                deleted = dao.deleteBlockedLogsForNumber(key, canonical)
+                deleted = when {
+                    validIds.isNotEmpty() -> validIds.chunked(500).sumOf { chunk ->
+                        dao.deleteBlockedLogsForNumberByIds(key, canonical, chunk)
+                    }
+                    maxTimestampMs != null -> dao.deleteBlockedLogsForNumberUpToTimestamp(
+                        key,
+                        canonical,
+                        maxTimestampMs,
+                    )
+                    else -> dao.deleteBlockedLogsForNumber(key, canonical)
+                }
             }
             if (deleted > 0) {
                 notifyListeners()

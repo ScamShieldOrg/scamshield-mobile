@@ -49,7 +49,23 @@ abstract class CallAnalysisGateway {
 
   Future<bool?> setNumberBlocked(String number, {required bool blocked});
 
-  Future<bool> deleteBlockedCallHistory(String number);
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  });
+
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  });
+
+  Future<String?> lookupContactName(String number);
+
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  });
 
   Future<bool> clearBlockedCallHistory();
 
@@ -334,11 +350,75 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> deleteBlockedCallHistory(String number) async {
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  }) async {
     try {
-      return (await _channel.invokeMethod<bool>('deleteBlockedCallHistory', {
-            'number': number,
-          })) ==
+      final raw = await _channel.invokeMethod<List<Object?>>(
+        'setNumbersBlocked',
+        {'numbers': numbers, 'blocked': blocked, 'enableScreening': blocked},
+      );
+      if (raw == null) return const [];
+      return raw
+          .map((e) => e?.toString().trim() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  @override
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'listRecentCallNumbers',
+        {'maxItems': maxItems, 'maxAgeDays': maxAgeDays},
+      );
+      if (raw == null) {
+        return const RecentCallListResult(items: []);
+      }
+      return RecentCallListResult.fromMap(_asMap(raw));
+    } on MissingPluginException {
+      return const RecentCallListResult(items: []);
+    }
+  }
+
+  @override
+  Future<String?> lookupContactName(String number) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('lookupContactName', {
+        'number': number,
+      });
+      final trimmed = raw?.trim();
+      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  }) async {
+    try {
+      final args = <String, Object?>{'number': number};
+      if (recordIds != null && recordIds.isNotEmpty) {
+        args['recordIds'] = recordIds;
+      }
+      if (maxTimestampMs != null && maxTimestampMs > 0) {
+        args['maxTimestampMs'] = maxTimestampMs;
+      }
+      return (await _channel.invokeMethod<bool>(
+            'deleteBlockedCallHistory',
+            args,
+          )) ==
           true;
     } on MissingPluginException {
       return false;

@@ -218,6 +218,7 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
         context,
         initialSnapshot: current,
         gateway: widget.gateway,
+        permissionController: _permissionController,
         onChanged: () => _refresh(showLoader: false),
         initialExpandedNumber: initialExpandedNumber,
       );
@@ -858,7 +859,7 @@ class _RowStatusBadge extends StatelessWidget {
       bg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
       fg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
     } else if (item.verdict == CallVerdict.lowRisk) {
-      label = 'Đã phân tích · An toàn';
+      label = 'An toàn';
       bg = verified.background;
       fg = verified.foreground;
     } else {
@@ -967,6 +968,7 @@ class _CallAnalysisSettingsSheet extends StatefulWidget {
 class _CallAnalysisSettingsSheetState
     extends State<_CallAnalysisSettingsSheet> {
   late bool _autoSync;
+  late int _committedHistoryTtlDays;
   late int _historyTtlDays;
   late CallAnalysisSnapshot _snapshot;
   int _saveGeneration = 0;
@@ -976,24 +978,28 @@ class _CallAnalysisSettingsSheetState
     super.initState();
     _snapshot = widget.initialSnapshot;
     _autoSync = _snapshot.autoSyncEnabled;
-    _historyTtlDays = clampAnalyzedCallTtlDays(_snapshot.historyTtlDays);
+    final ttlDays = clampAnalyzedCallTtlDays(_snapshot.historyTtlDays);
+    _committedHistoryTtlDays = ttlDays;
+    _historyTtlDays = ttlDays;
   }
 
   Future<void> _reloadLocal(int generation) async {
     final fresh = await widget.gateway.getStatus();
     await widget.onChanged();
     if (!mounted || generation != _saveGeneration) return;
+    final ttlDays = clampAnalyzedCallTtlDays(fresh.historyTtlDays);
     setState(() {
       _snapshot = fresh;
       _autoSync = fresh.autoSyncEnabled;
-      _historyTtlDays = clampAnalyzedCallTtlDays(fresh.historyTtlDays);
+      _committedHistoryTtlDays = ttlDays;
+      _historyTtlDays = ttlDays;
     });
   }
 
   Future<void> _save() async {
     final generation = ++_saveGeneration;
     final targetAutoSync = _autoSync;
-    final targetTtlDays = _historyTtlDays;
+    final targetTtlDays = _committedHistoryTtlDays;
     try {
       await widget.gateway.saveConfig(
         autoSyncEnabled: targetAutoSync,
@@ -1170,8 +1176,10 @@ class _CallAnalysisSettingsSheetState
                       setState(() => _historyTtlDays = clamped);
                     },
                     onChanged: (days) {
+                      final clamped = clampAnalyzedCallTtlDays(days);
                       setState(() {
-                        _historyTtlDays = clampAnalyzedCallTtlDays(days);
+                        _committedHistoryTtlDays = clamped;
+                        _historyTtlDays = clamped;
                       });
                       _save();
                     },

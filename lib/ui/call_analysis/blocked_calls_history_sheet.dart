@@ -2,14 +2,48 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:provider/provider.dart';
 
+import '../../app/android_permissions.dart';
 import '../../core/theme/app_theme.dart';
+import 'add_blocked_number_sheet.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_models.dart';
 import 'call_block_dialog.dart';
+import 'call_blocking_view_model.dart';
 import 'deferred_swipe_delete.dart';
 
 enum _BlockedSheetTab { history, blacklist }
+
+@immutable
+class _PendingHistoryDeleteBoundary {
+  const _PendingHistoryDeleteBoundary({
+    required this.canonicalNumber,
+    required this.recordIds,
+    required this.maxTimestampMs,
+  });
+
+  final String canonicalNumber;
+  final Set<int> recordIds;
+  final int maxTimestampMs;
+
+  bool matchesLog(BlockedCallLogEntry entry) {
+    var canonical = entry.normalizedNumber.trim().isNotEmpty
+        ? normalizeCanonicalCallNumber(entry.normalizedNumber)
+        : '';
+    if (canonical.isEmpty && entry.rawNumber.trim().isNotEmpty) {
+      canonical = normalizeCanonicalCallNumber(entry.rawNumber);
+    }
+    if (canonical != canonicalNumber) return false;
+    if (recordIds.isNotEmpty) {
+      final id = entry.id;
+      if (id != null && id > 0) {
+        return recordIds.contains(id);
+      }
+    }
+    return entry.timestampMs <= maxTimestampMs;
+  }
+}
 
 @immutable
 class _BlacklistEntry {
@@ -17,19 +51,29 @@ class _BlacklistEntry {
     required this.canonicalNumber,
     required this.rawNumber,
     required this.blockedCount,
+    this.contactName = '',
   });
 
   final String canonicalNumber;
   final String rawNumber;
   final int blockedCount;
+  final String contactName;
+
+  bool get hasContactName => contactName.trim().isNotEmpty;
 
   String get formattedPhoneNumber => formatVietnamesePhone(
     canonicalNumber.isNotEmpty ? canonicalNumber : rawNumber,
   );
 
+  String get displayTitle =>
+      hasContactName ? contactName.trim() : formattedPhoneNumber;
+
   bool matchesSearch(String query) {
     final trimmed = query.trim().toLowerCase();
     if (trimmed.isEmpty) return true;
+    if (hasContactName && contactName.trim().toLowerCase().contains(trimmed)) {
+      return true;
+    }
     final digitsQuery = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
     final canonicalQuery = normalizeCanonicalCallNumber(trimmed);
     final rawDigits = rawNumber.replaceAll(RegExp(r'[^0-9]'), '');
@@ -52,6 +96,7 @@ Future<void> showBlockedCallsHistorySheet(
   required CallAnalysisSnapshot initialSnapshot,
   required CallAnalysisGateway gateway,
   required Future<void> Function() onChanged,
+  AndroidPermissionController? permissionController,
   String? initialExpandedNumber,
 }) {
   return showModalBottomSheet<void>(
@@ -63,6 +108,7 @@ Future<void> showBlockedCallsHistorySheet(
       initialSnapshot: initialSnapshot,
       gateway: gateway,
       onChanged: onChanged,
+      permissionController: permissionController,
       initialExpandedNumber: initialExpandedNumber,
     ),
   );
@@ -74,12 +120,14 @@ class BlockedCallsHistorySheet extends StatefulWidget {
     required this.initialSnapshot,
     required this.gateway,
     required this.onChanged,
+    this.permissionController,
     this.initialExpandedNumber,
   });
 
   final CallAnalysisSnapshot initialSnapshot;
   final CallAnalysisGateway gateway;
   final Future<void> Function() onChanged;
+  final AndroidPermissionController? permissionController;
   final String? initialExpandedNumber;
 
   @override
@@ -99,7 +147,9 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
   final _searchFocusNode = FocusNode();
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
 
-  late final DeferredSwipeDeleteController _swipeDelete;
+  late final DeferredSwipeDeleteController<_PendingHistoryDeleteBoundary>
+  _swipeDelete;
+  late final CallBlockingViewModel _blockingViewModel;
   late CallAnalysisSnapshot _snapshot;
   StreamSubscription<String>? _eventSub;
   _BlockedSheetTab _activeTab = _BlockedSheetTab.history;
@@ -109,18 +159,29 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
   String? _expandedCanonicalNumber;
   String? _pendingInitialExpandNumber;
 
+  bool get _isBusy => _mutating || _blockingViewModel.isMutating;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _snapshot = widget.initialSnapshot;
-    _swipeDelete = DeferredSwipeDeleteController(
+    _blockingViewModel = CallBlockingViewModel(gateway: widget.gateway);
+    _swipeDelete = DeferredSwipeDeleteController<_PendingHistoryDeleteBoundary>(
       onStateChanged: () {
         if (mounted) {
           setState(() {});
         }
       },
-      onCommitDelete: widget.gateway.deleteBlockedCallHistory,
+      onCommitDelete: (boundary) => widget.gateway.deleteBlockedCallHistory(
+        boundary.canonicalNumber,
+        recordIds: boundary.recordIds.isEmpty
+            ? null
+            : boundary.recordIds.toList(growable: false),
+        maxTimestampMs: boundary.maxTimestampMs > 0
+            ? boundary.maxTimestampMs
+            : null,
+      ),
       onCommitted: () async {
         if (mounted) {
           await _reloadSnapshot(notifyParent: true);
@@ -167,6 +228,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _swipeDelete.dispose();
+    _blockingViewModel.dispose();
     _eventSub?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
@@ -195,6 +257,24 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     setState(() => _isExpanded = true);
   }
 
+  void _applySnapshot(CallAnalysisSnapshot fresh) {
+    final groups = fresh.blockedCallGroups;
+    var nextExpanded = _expandedCanonicalNumber;
+    if (nextExpanded != null &&
+        !groups.any((g) => g.canonicalNumber == nextExpanded)) {
+      nextExpanded = null;
+    }
+    final pending = _pendingInitialExpandNumber;
+    if (pending != null && groups.any((g) => g.canonicalNumber == pending)) {
+      nextExpanded = pending;
+      _pendingInitialExpandNumber = null;
+    }
+    setState(() {
+      _snapshot = fresh;
+      _expandedCanonicalNumber = nextExpanded;
+    });
+  }
+
   Future<void> _reloadSnapshot({bool notifyParent = false}) async {
     try {
       final fresh = await widget.gateway.getStatus();
@@ -202,21 +282,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
         await widget.onChanged();
       }
       if (!mounted) return;
-      final groups = fresh.blockedCallGroups;
-      var nextExpanded = _expandedCanonicalNumber;
-      if (nextExpanded != null &&
-          !groups.any((g) => g.canonicalNumber == nextExpanded)) {
-        nextExpanded = null;
-      }
-      final pending = _pendingInitialExpandNumber;
-      if (pending != null && groups.any((g) => g.canonicalNumber == pending)) {
-        nextExpanded = pending;
-        _pendingInitialExpandNumber = null;
-      }
-      setState(() {
-        _snapshot = fresh;
-        _expandedCanonicalNumber = nextExpanded;
-      });
+      _applySnapshot(fresh);
     } catch (_) {}
   }
 
@@ -224,9 +290,10 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     final messenger =
         _messengerKey.currentState ?? ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message), action: action));
+    _swipeDelete.showFeedbackSnackBar(
+      messenger,
+      SnackBar(content: Text(message), action: action),
+    );
   }
 
   void _toggleExpanded(String canonicalNumber) {
@@ -238,51 +305,46 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     });
   }
 
+  Future<void> _openAddBlockedNumberSheet() async {
+    if (_isBusy) return;
+    final result = await showAddBlockedNumberSheet(
+      context,
+      initialSnapshot: _snapshot,
+      gateway: widget.gateway,
+      permissionController: widget.permissionController,
+      onChanged: () => _reloadSnapshot(notifyParent: true),
+      showResultSnackBar: false,
+    );
+    if (!mounted || result == null) return;
+    await _reloadSnapshot(notifyParent: true);
+    if (!mounted) return;
+    _showSnackBar(
+      result.message,
+      action: result.showOpenSettingsAction
+          ? SnackBarAction(
+              label: 'Mở cài đặt',
+              onPressed: _openCallScreeningSettings,
+            )
+          : null,
+    );
+  }
+
   Future<void> _openCallScreeningSettings() async {
-    try {
-      final opened = await widget.gateway.openCallScreeningSettings();
-      if (!mounted || opened) return;
-      _showSnackBar(
-        'Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.',
-      );
-    } catch (_) {
-      if (!mounted) return;
-      _showSnackBar(
-        'Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.',
-      );
-    }
+    final opened = await _blockingViewModel.openCallScreeningSettings();
+    if (!mounted || opened) return;
+    _showSnackBar('Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.');
   }
 
   Future<void> _confirmAndUnblockNumber({
     required String canonicalNumber,
     required String formattedPhoneNumber,
   }) async {
-    if (_mutating) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Text(
-          'Bỏ chặn số này?',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-        ),
-        content: Text(
-          'Cuộc gọi từ $formattedPhoneNumber sẽ không còn bị tự động chặn. Lịch sử các lần đã chặn trước đó vẫn được giữ lại.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Hủy'),
-          ),
-          FilledButton(
-            key: const Key('blocked_history_confirm_unblock'),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Bỏ chặn'),
-          ),
-        ],
-      ),
+    if (_isBusy) return;
+    final confirmed = await showUnblockNumberConfirmationDialog(
+      context,
+      formattedPhoneNumber: formattedPhoneNumber,
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     await _unblockNumber(
       canonicalNumber: canonicalNumber,
       formattedPhoneNumber: formattedPhoneNumber,
@@ -290,7 +352,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
   }
 
   Future<void> _confirmAndReblockNumber(BlockedCallHistoryGroup group) async {
-    if (_mutating) return;
+    if (_isBusy) return;
     if (!_snapshot.callScreeningRoleAvailable) {
       _showSnackBar(
         'Thiết bị hiện tại chưa hỗ trợ dịch vụ chặn cuộc gọi của Android.',
@@ -300,124 +362,81 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     final confirmed = await showBlockNumberConfirmationDialog(
       context,
       formattedPhoneNumber: group.formattedPhoneNumber,
+      contactName: _snapshot.contactNameFor(group.canonicalNumber),
       isReblock: true,
+      callRedirectionRoleAvailable: _snapshot.callRedirectionRoleAvailable,
       confirmButtonKey: const Key('blocked_history_confirm_reblock'),
     );
     if (!confirmed || !mounted) return;
     await _reblockNumber(group);
   }
 
+  void _showBlockResultSnackBar(
+    CallBlockActionResult result, {
+    bool isUnblock = false,
+  }) {
+    final message = formatCallBlockActionMessage(result, isUnblock: isUnblock);
+    if (message.isEmpty) return;
+    _showSnackBar(
+      message,
+      action: result.showOpenSettingsAction
+          ? SnackBarAction(
+              label: 'Mở cài đặt',
+              onPressed: _openCallScreeningSettings,
+            )
+          : null,
+    );
+  }
+
   Future<void> _unblockNumber({
     required String canonicalNumber,
     required String formattedPhoneNumber,
   }) async {
-    if (_mutating) return;
-    setState(() => _mutating = true);
-    try {
-      final result = await widget.gateway.setNumberBlocked(
-        canonicalNumber,
-        blocked: false,
-      );
-      if (!mounted) return;
-      if (result != false) {
-        _showSnackBar('Không thể bỏ chặn số này. Vui lòng thử lại.');
-        return;
-      }
-      await _reloadSnapshot(notifyParent: true);
-      if (!mounted) return;
-      _showSnackBar('Đã bỏ chặn $formattedPhoneNumber.');
-    } catch (_) {
-      if (!mounted) return;
-      _showSnackBar('Không thể bỏ chặn số này. Vui lòng thử lại.');
-    } finally {
-      if (mounted) {
-        setState(() => _mutating = false);
-      }
+    if (_isBusy) return;
+    final result = await _blockingViewModel.unblockNumber(
+      rawNumber: canonicalNumber,
+      formattedPhoneNumber: formattedPhoneNumber,
+      onChanged: widget.onChanged,
+    );
+    if (!mounted || result.isBusy) return;
+    final refreshed = result.refreshedSnapshot;
+    if (refreshed != null) {
+      _applySnapshot(refreshed);
     }
+    _showBlockResultSnackBar(result, isUnblock: true);
   }
 
   Future<void> _reblockNumber(BlockedCallHistoryGroup group) async {
-    if (_mutating) return;
-    if (!_snapshot.callScreeningRoleAvailable) {
-      _showSnackBar(
-        'Thiết bị hiện tại chưa hỗ trợ dịch vụ chặn cuộc gọi của Android.',
-      );
-      return;
+    if (_isBusy) return;
+    final result = await _blockingViewModel.blockNumber(
+      rawNumber: group.canonicalNumber,
+      formattedPhoneNumber: group.formattedPhoneNumber,
+      callScreeningRoleAvailable: _snapshot.callScreeningRoleAvailable,
+      callScreeningRoleHeld: _snapshot.callScreeningRoleHeld,
+      callRedirectionRoleAvailable: _snapshot.callRedirectionRoleAvailable,
+      callRedirectionRoleHeld: _snapshot.callRedirectionRoleHeld,
+      contactsPermissionGranted: _snapshot.contactsPermissionGranted,
+      onChanged: widget.onChanged,
+    );
+    if (!mounted || result.isBusy) return;
+    final refreshed = result.refreshedSnapshot;
+    if (refreshed != null) {
+      _applySnapshot(refreshed);
     }
-    setState(() => _mutating = true);
-    try {
-      if (!_snapshot.callScreeningRoleHeld) {
-        final granted = await widget.gateway.requestCallScreeningRole();
-        if (!mounted) return;
-        if (!granted) {
-          _showSnackBar(
-            'Cần cấp quyền chặn cuộc gọi (Call Screening) để bật chặn tự động.',
-            action: SnackBarAction(
-              label: 'Mở cài đặt',
-              onPressed: _openCallScreeningSettings,
-            ),
-          );
-          return;
-        }
-      }
-
-      var redirectionHeld = _snapshot.callRedirectionRoleHeld;
-      if (_snapshot.callRedirectionRoleAvailable && !redirectionHeld) {
-        redirectionHeld = await widget.gateway.requestCallRedirectionRole();
-        if (!mounted) return;
-      }
-
-      final blocked = await widget.gateway.setNumberBlocked(
-        group.canonicalNumber,
-        blocked: true,
-      );
-      if (!mounted) return;
-      if (blocked != true) {
-        _showSnackBar(
-          'Không thể thêm số này vào danh sách chặn. Vui lòng thử lại.',
-        );
-        return;
-      }
-      if (!_snapshot.contactsPermissionGranted) {
-        try {
-          await widget.gateway.requestContactsPermissionIfNeeded();
-        } catch (_) {}
-      }
-      await _reloadSnapshot(notifyParent: true);
-      if (!mounted) return;
-      final missingOutgoingRole =
-          _snapshot.callRedirectionRoleAvailable && !redirectionHeld;
-      _showSnackBar(
-        missingOutgoingRole
-            ? 'Đã chặn cuộc gọi đến cho ${group.formattedPhoneNumber}. Cấp quyền chuyển hướng cuộc gọi để chặn cả chiều đi.'
-            : _snapshot.callRedirectionRoleAvailable
-            ? 'Đã bật chặn cuộc gọi đến và đi cho ${group.formattedPhoneNumber}.'
-            : 'Đã bật chặn tự động cho ${group.formattedPhoneNumber}.',
-        action: missingOutgoingRole
-            ? SnackBarAction(
-                label: 'Mở cài đặt',
-                onPressed: _openCallScreeningSettings,
-              )
-            : null,
-      );
-    } catch (_) {
-      if (!mounted) return;
-      _showSnackBar(
-        'Không thể cập nhật trạng thái chặn cuộc gọi. Vui lòng thử lại.',
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _mutating = false);
-      }
-    }
+    _showBlockResultSnackBar(result);
   }
 
   void _scheduleDeleteNumberHistory(BlockedCallHistoryGroup group) {
     if (_expandedCanonicalNumber == group.canonicalNumber) {
       _expandedCanonicalNumber = null;
     }
+    final boundary = _PendingHistoryDeleteBoundary(
+      canonicalNumber: group.canonicalNumber,
+      recordIds: group.recordIds.toSet(),
+      maxTimestampMs: group.latestBlockedAtMs,
+    );
     _swipeDelete.schedule(
-      key: group.canonicalNumber,
+      item: boundary,
       message: 'Đã xóa lịch sử chặn của ${group.formattedPhoneNumber}.',
       messenger:
           _messengerKey.currentState ?? ScaffoldMessenger.maybeOf(context),
@@ -425,7 +444,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
   }
 
   Future<void> _confirmAndClearAll() async {
-    if (_mutating) return;
+    if (_isBusy) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -456,17 +475,27 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     );
     if (confirmed != true || !mounted) return;
 
-    _swipeDelete.cancelPendingWithoutCommit();
+    final hadPendingSwipe = _swipeDelete.suspendPending();
     setState(() => _mutating = true);
+    var clearSucceeded = false;
     try {
       final cleared = await widget.gateway.clearBlockedCallHistory();
       if (!mounted) return;
       if (!cleared) {
+        if (hadPendingSwipe) {
+          _swipeDelete.restoreSuspended(
+            messenger:
+                _messengerKey.currentState ??
+                ScaffoldMessenger.maybeOf(context),
+          );
+        }
         _showSnackBar(
           'Không thể xóa lịch sử cuộc gọi đã chặn. Vui lòng thử lại.',
         );
         return;
       }
+      clearSucceeded = true;
+      _swipeDelete.discardSuspended();
       _expandedCanonicalNumber = null;
       _searchController.clear();
       _searchQuery = '';
@@ -475,10 +504,19 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
       _showSnackBar('Đã xóa toàn bộ lịch sử cuộc gọi đã chặn.');
     } catch (_) {
       if (!mounted) return;
+      if (hadPendingSwipe) {
+        _swipeDelete.restoreSuspended(
+          messenger:
+              _messengerKey.currentState ?? ScaffoldMessenger.maybeOf(context),
+        );
+      }
       _showSnackBar(
         'Không thể xóa lịch sử cuộc gọi đã chặn. Vui lòng thử lại.',
       );
     } finally {
+      if (!clearSucceeded && hadPendingSwipe && !mounted) {
+        _swipeDelete.discardSuspended();
+      }
       if (mounted) {
         setState(() => _mutating = false);
       }
@@ -501,6 +539,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
           canonicalNumber: canonical,
           rawNumber: raw.trim(),
           blockedCount: blockedCountByCanonical[canonical] ?? 0,
+          contactName: _snapshot.contactNameFor(canonical),
         ),
       );
     }
@@ -517,9 +556,17 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     final allGroups = _snapshot.blockedCallGroups;
-    final visibleGroups = allGroups
-        .where((group) => !_swipeDelete.isHidden(group.canonicalNumber))
-        .toList(growable: false);
+    final hiddenBoundaries = _swipeDelete.hiddenItems.toList(growable: false);
+    final visibleGroups = hiddenBoundaries.isEmpty
+        ? allGroups
+        : groupBlockedCallLogs(
+            _snapshot.blockedCallLogs
+                .where(
+                  (entry) => !hiddenBoundaries.any((b) => b.matchesLog(entry)),
+                )
+                .toList(growable: false),
+            blacklistedNumbers: _snapshot.blacklistedNumbers,
+          );
     final activeQuery = _isExpanded ? _searchQuery : '';
     final filteredGroups = activeQuery.trim().isEmpty
         ? visibleGroups
@@ -533,141 +580,178 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
               .where((entry) => entry.matchesSearch(activeQuery))
               .toList(growable: false);
 
-    return NotificationListener<DraggableScrollableNotification>(
-      onNotification: _onDraggableNotification,
-      child: DraggableScrollableSheet(
-        key: const Key('blocked_history_draggable_sheet'),
-        initialChildSize: _initialExtent,
-        minChildSize: _minExtent,
-        maxChildSize: _maxExtent,
-        snap: true,
-        snapSizes: const [_initialExtent, _maxExtent],
-        expand: false,
-        builder: (sheetContext, scrollController) {
-          return Container(
-            key: const Key('blocked_history_sheet_container'),
-            decoration: BoxDecoration(
-              color: surfaceColor,
-              borderRadius: const BorderRadius.vertical(
-                top: Radius.circular(24),
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.12),
-                  blurRadius: 20,
-                  offset: const Offset(0, -4),
-                ),
-              ],
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: ScaffoldMessenger(
-              key: _messengerKey,
-              child: Scaffold(
-                backgroundColor: Colors.transparent,
-                resizeToAvoidBottomInset: true,
-                body: CustomScrollView(
-                  controller: scrollController,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  slivers: [
-                    SliverToBoxAdapter(
-                      child: _buildHeader(
-                        context,
-                        groupsCount: visibleGroups.length,
-                        isDark: isDark,
-                        colors: colors,
-                        dividerColor: dividerColor,
+    return ChangeNotifierProvider<CallBlockingViewModel>.value(
+      value: _blockingViewModel,
+      child: Consumer<CallBlockingViewModel>(
+        builder: (context, _, _) {
+          final isBusy = _isBusy;
+          return NotificationListener<DraggableScrollableNotification>(
+            onNotification: _onDraggableNotification,
+            child: DraggableScrollableSheet(
+              key: const Key('blocked_history_draggable_sheet'),
+              initialChildSize: _initialExtent,
+              minChildSize: _minExtent,
+              maxChildSize: _maxExtent,
+              snap: true,
+              snapSizes: const [_initialExtent, _maxExtent],
+              expand: false,
+              builder: (sheetContext, scrollController) {
+                return Container(
+                  key: const Key('blocked_history_sheet_container'),
+                  decoration: BoxDecoration(
+                    color: surfaceColor,
+                    borderRadius: const BorderRadius.vertical(
+                      top: Radius.circular(24),
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: isDark ? 0.36 : 0.12,
+                        ),
+                        blurRadius: 20,
+                        offset: const Offset(0, -4),
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: ScaffoldMessenger(
+                    key: _messengerKey,
+                    child: Scaffold(
+                      backgroundColor: Colors.transparent,
+                      resizeToAvoidBottomInset: true,
+                      floatingActionButton:
+                          _activeTab == _BlockedSheetTab.blacklist
+                          ? FloatingActionButton(
+                              key: const Key('blacklist_add_number_fab'),
+                              onPressed: isBusy
+                                  ? null
+                                  : _openAddBlockedNumberSheet,
+                              tooltip: 'Thêm số vào danh sách chặn',
+                              backgroundColor: isDark
+                                  ? const Color(0xFF223859)
+                                  : const Color(0xFFDCEBFF),
+                              foregroundColor: isDark
+                                  ? const Color(0xFF9ACCFF)
+                                  : AppTheme.navyMid,
+                              elevation: 3,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                              child: const Icon(Icons.add_ic_call_rounded),
+                            )
+                          : null,
+                      body: CustomScrollView(
+                        controller: scrollController,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: _buildHeader(
+                              context,
+                              groupsCount: visibleGroups.length,
+                              isDark: isDark,
+                              colors: colors,
+                              dividerColor: dividerColor,
+                            ),
+                          ),
+                          if (_activeTab == _BlockedSheetTab.history) ...[
+                            if (filteredGroups.isEmpty)
+                              SliverFillRemaining(
+                                hasScrollBody: false,
+                                child: _buildHistoryEmptyState(
+                                  context,
+                                  hasAnyHistory: visibleGroups.isNotEmpty,
+                                  colors: colors,
+                                ),
+                              )
+                            else
+                              SliverPadding(
+                                padding: EdgeInsets.only(
+                                  bottom: bottomInset + 24,
+                                ),
+                                sliver: SliverList.separated(
+                                  itemCount: filteredGroups.length,
+                                  separatorBuilder: (_, _) => Divider(
+                                    height: 1,
+                                    indent: 72,
+                                    endIndent: 16,
+                                    color: dividerColor,
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final group = filteredGroups[index];
+                                    final isExpanded =
+                                        _expandedCanonicalNumber ==
+                                        group.canonicalNumber;
+                                    return _SwipeableBlockedHistoryItem(
+                                      key: ValueKey(
+                                        'blocked_history_item_${group.canonicalNumber}',
+                                      ),
+                                      group: group,
+                                      isExpanded: isExpanded,
+                                      scrollableTimestampThreshold:
+                                          _scrollableTimestampThreshold,
+                                      mutating: isBusy,
+                                      onTap: () => _toggleExpanded(
+                                        group.canonicalNumber,
+                                      ),
+                                      onToggleBlock: () =>
+                                          group.isCurrentlyBlacklisted
+                                          ? _confirmAndUnblockNumber(
+                                              canonicalNumber:
+                                                  group.canonicalNumber,
+                                              formattedPhoneNumber:
+                                                  group.formattedPhoneNumber,
+                                            )
+                                          : _confirmAndReblockNumber(group),
+                                      onDismissed: () =>
+                                          _scheduleDeleteNumberHistory(group),
+                                    );
+                                  },
+                                ),
+                              ),
+                          ] else ...[
+                            if (filteredBlacklist.isEmpty)
+                              SliverFillRemaining(
+                                hasScrollBody: false,
+                                child: _buildBlacklistEmptyState(
+                                  context,
+                                  hasAnyBlacklist: blacklistEntries.isNotEmpty,
+                                  colors: colors,
+                                ),
+                              )
+                            else
+                              SliverPadding(
+                                padding: EdgeInsets.only(
+                                  bottom: bottomInset + 96,
+                                ),
+                                sliver: SliverList.separated(
+                                  itemCount: filteredBlacklist.length,
+                                  separatorBuilder: (_, _) => Divider(
+                                    height: 1,
+                                    indent: 72,
+                                    endIndent: 16,
+                                    color: dividerColor,
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final entry = filteredBlacklist[index];
+                                    return _BlacklistNumberRow(
+                                      entry: entry,
+                                      mutating: isBusy,
+                                      onUnblock: () => _confirmAndUnblockNumber(
+                                        canonicalNumber: entry.canonicalNumber,
+                                        formattedPhoneNumber:
+                                            entry.formattedPhoneNumber,
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                          ],
+                        ],
                       ),
                     ),
-                    if (_activeTab == _BlockedSheetTab.history) ...[
-                      if (filteredGroups.isEmpty)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: _buildHistoryEmptyState(
-                            context,
-                            hasAnyHistory: visibleGroups.isNotEmpty,
-                            colors: colors,
-                          ),
-                        )
-                      else
-                        SliverPadding(
-                          padding: EdgeInsets.only(bottom: bottomInset + 24),
-                          sliver: SliverList.separated(
-                            itemCount: filteredGroups.length,
-                            separatorBuilder: (_, _) => Divider(
-                              height: 1,
-                              indent: 72,
-                              endIndent: 16,
-                              color: dividerColor,
-                            ),
-                            itemBuilder: (context, index) {
-                              final group = filteredGroups[index];
-                              final isExpanded =
-                                  _expandedCanonicalNumber ==
-                                  group.canonicalNumber;
-                              return _SwipeableBlockedHistoryItem(
-                                key: ValueKey(
-                                  'blocked_history_item_${group.canonicalNumber}',
-                                ),
-                                group: group,
-                                isExpanded: isExpanded,
-                                scrollableTimestampThreshold:
-                                    _scrollableTimestampThreshold,
-                                mutating: _mutating,
-                                onTap: () =>
-                                    _toggleExpanded(group.canonicalNumber),
-                                onToggleBlock: () =>
-                                    group.isCurrentlyBlacklisted
-                                    ? _confirmAndUnblockNumber(
-                                        canonicalNumber: group.canonicalNumber,
-                                        formattedPhoneNumber:
-                                            group.formattedPhoneNumber,
-                                      )
-                                    : _confirmAndReblockNumber(group),
-                                onDismissed: () =>
-                                    _scheduleDeleteNumberHistory(group),
-                              );
-                            },
-                          ),
-                        ),
-                    ] else ...[
-                      if (filteredBlacklist.isEmpty)
-                        SliverFillRemaining(
-                          hasScrollBody: false,
-                          child: _buildBlacklistEmptyState(
-                            context,
-                            hasAnyBlacklist: blacklistEntries.isNotEmpty,
-                            colors: colors,
-                          ),
-                        )
-                      else
-                        SliverPadding(
-                          padding: EdgeInsets.only(bottom: bottomInset + 24),
-                          sliver: SliverList.separated(
-                            itemCount: filteredBlacklist.length,
-                            separatorBuilder: (_, _) => Divider(
-                              height: 1,
-                              indent: 72,
-                              endIndent: 16,
-                              color: dividerColor,
-                            ),
-                            itemBuilder: (context, index) {
-                              final entry = filteredBlacklist[index];
-                              return _BlacklistNumberRow(
-                                entry: entry,
-                                mutating: _mutating,
-                                onUnblock: () => _confirmAndUnblockNumber(
-                                  canonicalNumber: entry.canonicalNumber,
-                                  formattedPhoneNumber:
-                                      entry.formattedPhoneNumber,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                    ],
-                  ],
-                ),
-              ),
+                  ),
+                );
+              },
             ),
           );
         },
@@ -730,7 +814,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                   if (isHistoryTab && groupsCount > 0)
                     TextButton(
                       key: const Key('blocked_history_clear_all_button'),
-                      onPressed: _mutating ? null : _confirmAndClearAll,
+                      onPressed: _isBusy ? null : _confirmAndClearAll,
                       style: TextButton.styleFrom(
                         foregroundColor: dangerColor,
                         padding: const EdgeInsets.symmetric(
@@ -770,7 +854,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                 decoration: InputDecoration(
                   hintText: isHistoryTab
                       ? 'Tìm số điện thoại đã chặn'
-                      : 'Tìm số trong danh sách chặn',
+                      : 'Tìm tên hoặc số trong danh sách chặn',
                   prefixIcon: Icon(
                     Icons.search_rounded,
                     size: 20,
@@ -892,7 +976,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
           Text(
             isSearchEmpty
                 ? 'Thử nhập lại số điện thoại khác hoặc xóa từ khóa tìm kiếm.'
-                : 'Khi bạn chặn số điện thoại từ màn hình phân tích cuộc gọi, số đó sẽ hiển thị tại đây.',
+                : 'Chạm nút thêm ở góc dưới để chọn số từ lịch sử cuộc gọi hoặc nhập thủ công, hoặc chặn số từ màn hình phân tích cuộc gọi.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13.5,
@@ -1039,7 +1123,7 @@ class _BlacklistNumberRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  entry.formattedPhoneNumber,
+                  entry.displayTitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1049,6 +1133,20 @@ class _BlacklistNumberRow extends StatelessWidget {
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
+                if (entry.hasContactName) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    entry.formattedPhoneNumber,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: colors.onSurfaceVariant,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 3),
                 Text(
                   subtitle,
@@ -1150,6 +1248,7 @@ class _SwipeableBlockedHistoryItemState
         onHeaderHeightChanged: _handleHeaderHeightChanged,
         onTap: widget.onTap,
         onToggleBlock: widget.onToggleBlock,
+        onDelete: widget.onDismissed,
       ),
     );
   }
@@ -1204,6 +1303,7 @@ class _BlockedHistoryRow extends StatelessWidget {
     required this.onHeaderHeightChanged,
     required this.onTap,
     required this.onToggleBlock,
+    required this.onDelete,
   });
 
   final BlockedCallHistoryGroup group;
@@ -1213,6 +1313,7 @@ class _BlockedHistoryRow extends StatelessWidget {
   final ValueChanged<double> onHeaderHeightChanged;
   final VoidCallback onTap;
   final VoidCallback onToggleBlock;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -1354,6 +1455,24 @@ class _BlockedHistoryRow extends StatelessWidget {
                         ],
                       ),
                     ],
+                  ),
+                  const SizedBox(width: 2),
+                  IconButton(
+                    key: Key('blocked_history_delete_${group.canonicalNumber}'),
+                    tooltip:
+                        'Xóa lịch sử chặn của ${group.formattedPhoneNumber}',
+                    onPressed: mutating ? null : onDelete,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.delete_outline_rounded,
+                      size: 20,
+                      color: colors.onSurfaceVariant,
+                    ),
                   ),
                 ],
               ),

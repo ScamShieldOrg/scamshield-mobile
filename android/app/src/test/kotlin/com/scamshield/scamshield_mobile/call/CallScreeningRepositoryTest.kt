@@ -381,7 +381,7 @@ class CallScreeningRepositoryTest {
             blockedAfterAllowedBurst.map { it["normalizedNumber"] },
         )
         assertEquals(
-            setOf("timestampMs", "rawNumber", "normalizedNumber", "reason"),
+            setOf("id", "timestampMs", "rawNumber", "normalizedNumber", "reason"),
             blockedAfterAllowedBurst.first().keys,
         )
         assertEquals(
@@ -1096,5 +1096,134 @@ class CallScreeningRepositoryTest {
         // Second prune with no expired rows should not notify again
         assertTrue(notifyingRepo.readAnalyzedCalls("user:ttl-notify").isEmpty())
         assertEquals(listOf(2 to 5), prunedEvents)
+    }
+
+    @Test
+    fun setNumbersBlockedAppliesBatchAtomicallyNotifiesOnceAndDeduplicatesVariants() {
+        val notifications = AtomicInteger(0)
+        val observedBlacklists = ArrayList<List<String>>()
+        val listener: () -> Unit = {
+            notifications.incrementAndGet()
+            assertFalse(database.inTransaction())
+            observedBlacklists.add(repository.loadConfig().blacklist)
+        }
+        repository.addListener(listener)
+
+        val blocked = repository.setNumbersBlocked(
+            rawNumbers = listOf(
+                "+84 912 345 678",
+                "0912345678",
+                "1900 1234",
+                "   ",
+                "Unknown",
+                "0988777666",
+            ),
+            blocked = true,
+        )
+
+        assertEquals(listOf("0912345678", "19001234", "0988777666"), blocked)
+        assertEquals(1, notifications.get())
+        assertEquals(
+            setOf("0912345678", "19001234", "0988777666"),
+            observedBlacklists.single().toSet(),
+        )
+        assertTrue(repository.loadConfig().enabled)
+
+        val unblocked = repository.setNumbersBlocked(
+            rawNumbers = listOf("0084912345678", "0988-777-666"),
+            blocked = false,
+        )
+        assertEquals(listOf("0912345678", "0988777666"), unblocked)
+        assertEquals(2, notifications.get())
+        assertEquals(listOf("19001234"), repository.loadConfig().blacklist)
+
+        assertTrue(repository.setNumbersBlocked(listOf("   ", "Unknown"), blocked = true).isEmpty())
+        assertEquals(2, notifications.get())
+
+        assertTrue(repository.setActiveAccount(null))
+        val countBeforeLogoutWrite = notifications.get()
+        assertTrue(repository.setNumbersBlocked(listOf("0911222333"), blocked = true).isEmpty())
+        assertEquals(countBeforeLogoutWrite, notifications.get())
+
+        repository.removeListener(listener)
+    }
+
+    @Test
+    fun deleteBlockedLogsForNumberRespectsRecordIdsAndTimestampCutoff() {
+        assertTrue(
+            repository.appendLog(
+                CallLogEntry(
+                    timestampMs = 1_700_000_001_000L,
+                    rawNumber = "0947979716",
+                    normalizedNumber = "0947979716",
+                    action = CallScreeningRepository.ACTION_BLOCKED,
+                    reason = "blacklist_exact_match",
+                    latencyMs = 5L,
+                ),
+            ),
+        )
+        assertTrue(
+            repository.appendLog(
+                CallLogEntry(
+                    timestampMs = 1_700_000_002_000L,
+                    rawNumber = "0947979716",
+                    normalizedNumber = "0947979716",
+                    action = CallScreeningRepository.ACTION_BLOCKED,
+                    reason = "blacklist_exact_match",
+                    latencyMs = 5L,
+                ),
+            ),
+        )
+        assertTrue(
+            repository.appendLog(
+                CallLogEntry(
+                    timestampMs = 1_700_000_003_000L,
+                    rawNumber = "0947979716",
+                    normalizedNumber = "0947979716",
+                    action = CallScreeningRepository.ACTION_BLOCKED,
+                    reason = "blacklist_exact_match",
+                    latencyMs = 5L,
+                ),
+            ),
+        )
+
+        val initialLogs = repository.readBlockedLogs()
+        assertEquals(3, initialLogs.size)
+        val oldestTwoIds = initialLogs
+            .filter { (it["timestampMs"] as Long) <= 1_700_000_002_000L }
+            .map { (it["id"] as Long) }
+        assertEquals(2, oldestTwoIds.size)
+
+        assertTrue(
+            repository.deleteBlockedLogsForNumber(
+                rawNumber = "0947979716",
+                recordIds = oldestTwoIds,
+            ),
+        )
+        val afterIdDelete = repository.readBlockedLogs()
+        assertEquals(1, afterIdDelete.size)
+        assertEquals(1_700_000_003_000L, afterIdDelete.single()["timestampMs"])
+
+        assertTrue(
+            repository.appendLog(
+                CallLogEntry(
+                    timestampMs = 1_700_000_004_000L,
+                    rawNumber = "0947979716",
+                    normalizedNumber = "0947979716",
+                    action = CallScreeningRepository.ACTION_BLOCKED,
+                    reason = "blacklist_exact_match",
+                    latencyMs = 5L,
+                ),
+            ),
+        )
+        assertTrue(
+            repository.deleteBlockedLogsForNumber(
+                rawNumber = "0947979716",
+                maxTimestampMs = 1_700_000_003_000L,
+            ),
+        )
+        val afterCutoffDelete = repository.readBlockedLogs()
+        assertEquals(1, afterCutoffDelete.size)
+        assertEquals(1_700_000_004_000L, afterCutoffDelete.single()["timestampMs"])
     }
 }

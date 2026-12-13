@@ -53,7 +53,10 @@ class ScamCallRedirectionService : CallRedirectionService() {
                     TAG,
                     "REDIRECT raw=${entry.rawNumber} norm=${entry.normalizedNumber} action=${entry.action} reason=${entry.reason} latency_ms=${entry.latencyMs}",
                 )
-                repository.appendLog(entry, evaluatedAccountRef.get())
+                val evaluatedAccountKey = evaluatedAccountRef.get()
+                if (evaluatedAccountKey != null) {
+                    repository.appendLog(entry, evaluatedAccountKey)
+                }
             },
             notifyBlocked = { number ->
                 ScamShieldNotificationPublisher.postBlockedOutgoingCall(this, number)

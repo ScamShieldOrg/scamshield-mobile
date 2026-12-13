@@ -37,6 +37,163 @@ enum RecordingAnalysisState { unanalyzed, analyzing, completed, failed }
 
 enum RecordingPickerFilter { all, unanalyzed, analyzed }
 
+enum RecentCallType {
+  incoming,
+  outgoing,
+  missed,
+  rejected,
+  blocked,
+  other;
+
+  static RecentCallType fromWire(Object? raw) {
+    return switch (raw?.toString().trim().toUpperCase()) {
+      'INCOMING' => RecentCallType.incoming,
+      'OUTGOING' => RecentCallType.outgoing,
+      'MISSED' => RecentCallType.missed,
+      'REJECTED' => RecentCallType.rejected,
+      'BLOCKED' => RecentCallType.blocked,
+      _ => RecentCallType.other,
+    };
+  }
+
+  String get label => switch (this) {
+    RecentCallType.incoming => 'Cuộc gọi đến',
+    RecentCallType.outgoing => 'Cuộc gọi đi',
+    RecentCallType.missed => 'Cuộc gọi nhỡ',
+    RecentCallType.rejected => 'Cuộc gọi từ chối',
+    RecentCallType.blocked => 'Cuộc gọi bị chặn',
+    RecentCallType.other => 'Cuộc gọi khác',
+  };
+}
+
+@immutable
+class RecentCallContactItem {
+  const RecentCallContactItem({
+    required this.canonicalNumber,
+    required this.rawNumber,
+    this.contactName = '',
+    this.inContacts = false,
+    this.latestTimestampMs = 0,
+    this.callCount = 1,
+    this.latestCallType = RecentCallType.other,
+  });
+
+  final String canonicalNumber;
+  final String rawNumber;
+  final String contactName;
+  final bool inContacts;
+  final int latestTimestampMs;
+  final int callCount;
+  final RecentCallType latestCallType;
+
+  factory RecentCallContactItem.fromMap(Map<String, dynamic> map) {
+    final rawNumber = ((map['rawNumber'] as String?) ?? '').trim();
+    final canonicalRaw = ((map['canonicalNumber'] as String?) ?? '').trim();
+    final canonical = canonicalRaw.isNotEmpty
+        ? normalizeCanonicalCallNumber(canonicalRaw)
+        : normalizeCanonicalCallNumber(rawNumber);
+    final contactName = ((map['contactName'] as String?) ?? '').trim();
+    final inContacts = map['inContacts'] == true || contactName.isNotEmpty;
+    return RecentCallContactItem(
+      canonicalNumber: canonical,
+      rawNumber: rawNumber.isNotEmpty ? rawNumber : canonical,
+      contactName: contactName,
+      inContacts: inContacts,
+      latestTimestampMs: (map['latestTimestampMs'] as num?)?.toInt() ?? 0,
+      callCount: ((map['callCount'] as num?)?.toInt() ?? 1).clamp(1, 9999),
+      latestCallType: RecentCallType.fromWire(map['latestCallType']),
+    );
+  }
+
+  bool get hasContactName => contactName.trim().isNotEmpty;
+
+  bool get isInContacts => inContacts || hasContactName;
+
+  String get formattedPhoneNumber => formatManualPhoneInput(
+    rawNumber.trim().isNotEmpty ? rawNumber : canonicalNumber,
+  );
+
+  String get displayTitle =>
+      hasContactName ? contactName.trim() : formattedPhoneNumber;
+
+  DateTime get latestCallAt =>
+      DateTime.fromMillisecondsSinceEpoch(latestTimestampMs);
+
+  bool matchesPhoneQuery(String query) {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return true;
+    final digitsQuery = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digitsQuery.isEmpty) return true;
+    final canonicalQuery = normalizeCanonicalCallNumber(trimmed);
+    final rawDigits = rawNumber.replaceAll(RegExp(r'[^0-9]'), '');
+    if (canonicalNumber.contains(digitsQuery) ||
+        rawDigits.contains(digitsQuery)) {
+      return true;
+    }
+    if (canonicalQuery.isNotEmpty && canonicalNumber.contains(canonicalQuery)) {
+      return true;
+    }
+    return false;
+  }
+}
+
+@immutable
+class RecentCallListResult {
+  const RecentCallListResult({
+    required this.items,
+    this.callLogPermissionGranted = true,
+    this.contactsPermissionGranted = false,
+  });
+
+  final List<RecentCallContactItem> items;
+  final bool callLogPermissionGranted;
+  final bool contactsPermissionGranted;
+
+  factory RecentCallListResult.fromMap(Map<String, dynamic> map) {
+    final rawItems = map['items'] as List<Object?>? ?? const [];
+    final items = rawItems
+        .whereType<Map<Object?, Object?>>()
+        .map(
+          (entry) => RecentCallContactItem.fromMap(
+            entry.map((k, v) => MapEntry(k.toString(), v)),
+          ),
+        )
+        .where((item) => item.canonicalNumber.isNotEmpty)
+        .toList(growable: false);
+
+    return RecentCallListResult(
+      items: items,
+      callLogPermissionGranted: map['callLogPermissionGranted'] != false,
+      contactsPermissionGranted: map['contactsPermissionGranted'] == true,
+    );
+  }
+}
+
+enum ManualPhoneValidationState { empty, invalid, valid }
+
+@immutable
+class ManualPhoneValidation {
+  const ManualPhoneValidation({
+    required this.state,
+    required this.rawInput,
+    this.cleanedInput = '',
+    this.canonicalNumber = '',
+    this.formattedNumber = '',
+    this.errorMessage,
+  });
+
+  final ManualPhoneValidationState state;
+  final String rawInput;
+  final String cleanedInput;
+  final String canonicalNumber;
+  final String formattedNumber;
+  final String? errorMessage;
+
+  bool get isEmpty => state == ManualPhoneValidationState.empty;
+  bool get isValid => state == ManualPhoneValidationState.valid;
+  bool get isInvalid => state == ManualPhoneValidationState.invalid;
+}
+
 @immutable
 class CallRecordingCandidate {
   const CallRecordingCandidate({
@@ -568,19 +725,23 @@ class PendingBlockedHistoryRequest {
 @immutable
 class BlockedCallLogEntry {
   const BlockedCallLogEntry({
+    this.id,
     required this.timestampMs,
     required this.rawNumber,
     required this.normalizedNumber,
     this.reason = '',
   });
 
+  final int? id;
   final int timestampMs;
   final String rawNumber;
   final String normalizedNumber;
   final String reason;
 
   factory BlockedCallLogEntry.fromMap(Map<String, dynamic> map) {
+    final parsedId = (map['id'] as num?)?.toInt();
     return BlockedCallLogEntry(
+      id: parsedId != null && parsedId > 0 ? parsedId : null,
       timestampMs: (map['timestampMs'] as num?)?.toInt() ?? 0,
       rawNumber: ((map['rawNumber'] as String?) ?? '').trim(),
       normalizedNumber: ((map['normalizedNumber'] as String?) ?? '').trim(),
@@ -596,12 +757,14 @@ class BlockedCallHistoryGroup {
     required this.rawNumber,
     required this.timestampsMs,
     required this.isCurrentlyBlacklisted,
+    this.recordIds = const [],
   });
 
   final String canonicalNumber;
   final String rawNumber;
   final List<int> timestampsMs;
   final bool isCurrentlyBlacklisted;
+  final List<int> recordIds;
 
   int get blockedCount => timestampsMs.length;
 
@@ -645,6 +808,7 @@ List<BlockedCallHistoryGroup> groupBlockedCallLogs(
   };
 
   final timestampsByCanonical = <String, List<int>>{};
+  final recordIdsByCanonical = <String, List<int>>{};
   final latestRawByCanonical =
       <String, ({int timestampMs, String rawNumber})>{};
 
@@ -659,6 +823,10 @@ List<BlockedCallHistoryGroup> groupBlockedCallLogs(
     if (canonical.isEmpty) continue;
 
     (timestampsByCanonical[canonical] ??= <int>[]).add(entry.timestampMs);
+    final entryId = entry.id;
+    if (entryId != null && entryId > 0) {
+      (recordIdsByCanonical[canonical] ??= <int>[]).add(entryId);
+    }
     final preferredRaw = entry.rawNumber.trim().isNotEmpty
         ? entry.rawNumber.trim()
         : canonical;
@@ -676,12 +844,16 @@ List<BlockedCallHistoryGroup> groupBlockedCallLogs(
     final canonical = entry.key;
     final sortedTimestamps = List<int>.from(entry.value)
       ..sort((a, b) => b.compareTo(a));
+    final recordIds = recordIdsByCanonical[canonical];
     groups.add(
       BlockedCallHistoryGroup(
         canonicalNumber: canonical,
         rawNumber: latestRawByCanonical[canonical]?.rawNumber ?? canonical,
         timestampsMs: List<int>.unmodifiable(sortedTimestamps),
         isCurrentlyBlacklisted: blacklistedSet.contains(canonical),
+        recordIds: recordIds == null
+            ? const []
+            : List<int>.unmodifiable(recordIds),
       ),
     );
   }
@@ -717,6 +889,7 @@ class CallAnalysisSnapshot {
     required this.playbackState,
     required this.blacklistedNumbers,
     this.blockedCallLogs = const [],
+    this.contactNamesByCanonical = const {},
   });
 
   final bool autoSyncEnabled;
@@ -738,6 +911,7 @@ class CallAnalysisSnapshot {
   final AudioPlaybackState playbackState;
   final List<String> blacklistedNumbers;
   final List<BlockedCallLogEntry> blockedCallLogs;
+  final Map<String, String> contactNamesByCanonical;
 
   bool get hasAllPermissions =>
       phoneStateGranted &&
@@ -759,6 +933,20 @@ class CallAnalysisSnapshot {
     return blacklistedNumbers.any(
       (n) => normalizeCanonicalCallNumber(n) == canonical,
     );
+  }
+
+  String contactNameFor(String number) {
+    final canonical = normalizeCanonicalCallNumber(number);
+    if (canonical.isEmpty) return '';
+    final direct = contactNamesByCanonical[canonical]?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    for (final entry in contactNamesByCanonical.entries) {
+      if (normalizeCanonicalCallNumber(entry.key) == canonical) {
+        final trimmed = entry.value.trim();
+        if (trimmed.isNotEmpty) return trimmed;
+      }
+    }
+    return '';
   }
 
   factory CallAnalysisSnapshot.fromMap(Map<String, dynamic> map) {
@@ -796,6 +984,21 @@ class CallAnalysisSnapshot {
         )
         .toList(growable: false);
 
+    final rawContactNames =
+        map['contactNamesByCanonical'] as Map<Object?, Object?>?;
+    final contactNames = <String, String>{};
+    if (rawContactNames != null) {
+      for (final entry in rawContactNames.entries) {
+        final canonical = normalizeCanonicalCallNumber(
+          entry.key?.toString() ?? '',
+        );
+        final name = (entry.value?.toString() ?? '').trim();
+        if (canonical.isNotEmpty && name.isNotEmpty) {
+          contactNames[canonical] = name;
+        }
+      }
+    }
+
     final rawHistoryTtl = (map['historyTtlDays'] as num?)?.toInt();
     final historyTtlDays = rawHistoryTtl == null
         ? kDefaultAnalyzedCallTtlDays
@@ -822,6 +1025,7 @@ class CallAnalysisSnapshot {
       playbackState: playback,
       blacklistedNumbers: blacklist,
       blockedCallLogs: blockedLogs,
+      contactNamesByCanonical: Map<String, String>.unmodifiable(contactNames),
     );
   }
 }
@@ -894,6 +1098,152 @@ String formatVietnamesePhone(String raw) {
     return '${onlyDigits.substring(0, 4)} ${onlyDigits.substring(4, 7)} ${onlyDigits.substring(7)}';
   }
   return trimmed;
+}
+
+const kMaxManualPhoneDigits = 15;
+
+({bool hasLeadingPlus, String digits}) extractManualPhoneComponents(
+  String raw,
+) {
+  var hasLeadingPlus = false;
+  var sawDigit = false;
+  final buffer = StringBuffer();
+  for (var i = 0; i < raw.length; i++) {
+    final code = raw.codeUnitAt(i);
+    if (code >= 0x30 && code <= 0x39) {
+      sawDigit = true;
+      buffer.writeCharCode(code);
+    } else if (code == 0x2B && !sawDigit && !hasLeadingPlus) {
+      hasLeadingPlus = true;
+    }
+  }
+  return (hasLeadingPlus: hasLeadingPlus, digits: buffer.toString());
+}
+
+String _groupPhoneDigits(String digits, List<int> breaks) {
+  if (digits.isEmpty) return '';
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (breaks.contains(i)) {
+      buffer.write(' ');
+    }
+    buffer.write(digits[i]);
+  }
+  return buffer.toString();
+}
+
+String formatManualPhoneInput(String raw) {
+  final extracted = extractManualPhoneComponents(raw);
+  final cappedDigits = extracted.digits.length > kMaxManualPhoneDigits
+      ? extracted.digits.substring(0, kMaxManualPhoneDigits)
+      : extracted.digits;
+  if (cappedDigits.isEmpty) {
+    return extracted.hasLeadingPlus ? '+' : '';
+  }
+  if (extracted.hasLeadingPlus) {
+    if (cappedDigits.startsWith('84')) {
+      return '+${_groupPhoneDigits(cappedDigits, const [2, 5, 8])}';
+    }
+    return '+${_groupPhoneDigits(cappedDigits, const [3, 6, 9, 12])}';
+  }
+  if (cappedDigits.startsWith('1800') || cappedDigits.startsWith('1900')) {
+    return _groupPhoneDigits(cappedDigits, const [4, 8]);
+  }
+  if (cappedDigits.startsWith('0084')) {
+    return _groupPhoneDigits(cappedDigits, const [4, 7, 10]);
+  }
+  if (cappedDigits.startsWith('84') && cappedDigits.length > 2) {
+    return _groupPhoneDigits(cappedDigits, const [2, 5, 8]);
+  }
+  if (cappedDigits.startsWith('0')) {
+    return _groupPhoneDigits(cappedDigits, const [4, 7]);
+  }
+  return _groupPhoneDigits(cappedDigits, const [3, 6, 9, 12]);
+}
+
+final _vnPlus84Pattern = RegExp(r'^84[1-9]\d{8,9}$');
+final _vn0084Pattern = RegExp(r'^0084[1-9]\d{8,9}$');
+final _vnLocalPattern = RegExp(r'^0[1-9]\d{8,9}$');
+final _vnHotlinePattern = RegExp(r'^1[89]00\d{4,7}$');
+final _internationalDigitsPattern = RegExp(r'^[1-9]\d{6,14}$');
+
+ManualPhoneValidation validateManualBlockPhoneNumber(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    return ManualPhoneValidation(
+      state: ManualPhoneValidationState.empty,
+      rawInput: raw,
+    );
+  }
+
+  final extracted = extractManualPhoneComponents(trimmed);
+  final digits = extracted.digits;
+  if (digits.isEmpty) {
+    return ManualPhoneValidation(
+      state: ManualPhoneValidationState.invalid,
+      rawInput: raw,
+      errorMessage: 'Nhập thêm chữ số để tạo số điện thoại hợp lệ.',
+    );
+  }
+  if (digits.length > kMaxManualPhoneDigits) {
+    return ManualPhoneValidation(
+      state: ManualPhoneValidationState.invalid,
+      rawInput: raw,
+      errorMessage: 'Số điện thoại không được vượt quá 15 chữ số.',
+    );
+  }
+
+  final bool valid;
+  final bool tooShort;
+  if (extracted.hasLeadingPlus) {
+    if (digits.startsWith('84')) {
+      valid = _vnPlus84Pattern.hasMatch(digits);
+      tooShort = digits.length < 11;
+    } else {
+      valid = _internationalDigitsPattern.hasMatch(digits);
+      tooShort = digits.length < 7;
+    }
+  } else if (digits.startsWith('0084')) {
+    valid = _vn0084Pattern.hasMatch(digits);
+    tooShort = digits.length < 13;
+  } else if (digits.startsWith('84')) {
+    valid = _vnPlus84Pattern.hasMatch(digits);
+    tooShort = digits.length < 11;
+  } else if (digits.startsWith('1800') || digits.startsWith('1900')) {
+    valid = _vnHotlinePattern.hasMatch(digits);
+    tooShort = digits.length < 8;
+  } else if (digits.startsWith('0')) {
+    valid = _vnLocalPattern.hasMatch(digits);
+    tooShort = digits.length < 10;
+  } else {
+    valid = false;
+    tooShort = digits.length < 7;
+  }
+
+  final cleaned = '${extracted.hasLeadingPlus ? '+' : ''}$digits';
+  final formatted = formatManualPhoneInput(cleaned);
+  final canonical = normalizeCanonicalCallNumber(cleaned);
+
+  if (!valid || canonical.isEmpty) {
+    return ManualPhoneValidation(
+      state: ManualPhoneValidationState.invalid,
+      rawInput: raw,
+      cleanedInput: cleaned,
+      canonicalNumber: canonical,
+      formattedNumber: formatted,
+      errorMessage: tooShort
+          ? 'Số điện thoại chưa đủ chữ số hợp lệ.'
+          : 'Số điện thoại chưa đúng định dạng (ví dụ: 0912 345 678, +84 912 345 678 hoặc 1900 1234).',
+    );
+  }
+
+  return ManualPhoneValidation(
+    state: ManualPhoneValidationState.valid,
+    rawInput: raw,
+    cleanedInput: cleaned,
+    canonicalNumber: canonical,
+    formattedNumber: formatted,
+  );
 }
 
 String formatCallListTime(DateTime answeredAt, {DateTime? now}) {

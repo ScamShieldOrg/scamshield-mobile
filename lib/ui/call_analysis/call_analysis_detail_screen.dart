@@ -14,6 +14,7 @@ import '../shared/tier2_analysis_panel.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_models.dart';
 import 'call_block_dialog.dart';
+import 'call_blocking_view_model.dart';
 
 class CallAnalysisDetailScreen extends StatefulWidget {
   const CallAnalysisDetailScreen({
@@ -68,9 +69,11 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
   AnnotatedTextSegment? _selectedTranscriptSegment;
   String? _selectedHighlightKey;
   bool _retrying = false;
-  bool _updatingBlock = false;
+  late final CallBlockingViewModel _blockingViewModel;
   double? _scrubMs;
   double _selectedSpeed = 1.0;
+
+  bool get _updatingBlock => _blockingViewModel.isMutating;
 
   CallBlockState get _blockState => resolveCallBlockState(
     callNumber: _record.callNumber,
@@ -96,6 +99,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     _callRedirectionRoleHeld = widget.initialCallRedirectionRoleHeld;
     _callScreeningEnabled = widget.initialCallScreeningEnabled;
     _contactsPermissionGranted = widget.initialContactsPermissionGranted;
+    _blockingViewModel = CallBlockingViewModel(gateway: widget.gateway);
     _syncPlaybackState();
     _reloadRecord();
     _eventSub = widget.gateway.events.listen((event) {
@@ -121,6 +125,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     _eventSub?.cancel();
     _playbackTimer?.cancel();
     _analyzingPollTimer?.cancel();
+    _blockingViewModel.dispose();
     if (_playback.isActiveFor(_record.id)) {
       widget.gateway.stopAudio();
     }
@@ -261,6 +266,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
         final confirmed = await showBlockNumberConfirmationDialog(
           context,
           formattedPhoneNumber: _record.formattedPhoneNumber,
+          callRedirectionRoleAvailable: _callRedirectionRoleAvailable,
         );
         if (!confirmed || !mounted) return;
         await _activateAndBlockNumber();
@@ -268,180 +274,104 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     }
   }
 
-  Future<void> _activateAndBlockNumber() async {
-    if (_updatingBlock) return;
-    setState(() => _updatingBlock = true);
-    try {
-      if (!_callScreeningRoleHeld) {
-        final granted = await widget.gateway.requestCallScreeningRole();
-        if (!mounted) return;
-        setState(() => _callScreeningRoleHeld = granted);
-        if (!granted) {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              SnackBar(
-                content: const Text(
-                  'Cần cấp quyền chặn cuộc gọi (Call Screening) để bật chặn tự động.',
-                ),
-                action: SnackBarAction(
+  void _applySnapshot(CallAnalysisSnapshot snapshot) {
+    final match = snapshot.analyzedCalls
+        .where((item) => item.id == _record.id)
+        .firstOrNull;
+    setState(() {
+      if (match != null) {
+        _record = match;
+      }
+      _isBlacklisted = snapshot.isNumberBlacklisted(_record.callNumber);
+      _callScreeningRoleAvailable = snapshot.callScreeningRoleAvailable;
+      _callScreeningRoleHeld = snapshot.callScreeningRoleHeld;
+      _callRedirectionRoleAvailable = snapshot.callRedirectionRoleAvailable;
+      _callRedirectionRoleHeld = snapshot.callRedirectionRoleHeld;
+      _callScreeningEnabled = snapshot.callScreeningEnabled;
+      _contactsPermissionGranted = snapshot.contactsPermissionGranted;
+      _playback = snapshot.playbackState;
+      _retrying = false;
+    });
+    _ensureAnalyzingPoll();
+    _ensurePlaybackTimer();
+  }
+
+  void _showBlockResultSnackBar(
+    CallBlockActionResult result, {
+    bool isUnblock = false,
+  }) {
+    final message = formatCallBlockActionMessage(result, isUnblock: isUnblock);
+    if (message.isEmpty) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          action: result.showOpenSettingsAction
+              ? SnackBarAction(
                   label: 'Mở cài đặt',
                   onPressed: _openCallScreeningSettings,
-                ),
-              ),
-            );
-          return;
-        }
-      }
-
-      if (_callRedirectionRoleAvailable && !_callRedirectionRoleHeld) {
-        final redirectionGranted = await widget.gateway
-            .requestCallRedirectionRole();
-        if (!mounted) return;
-        setState(() => _callRedirectionRoleHeld = redirectionGranted);
-      }
-
-      final blocked = await widget.gateway.setNumberBlocked(
-        _record.callNumber,
-        blocked: true,
+                )
+              : null,
+        ),
       );
-      if (!mounted) return;
-      if (blocked != true) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Không thể thêm số này vào danh sách chặn. Vui lòng thử lại.',
-              ),
-            ),
-          );
-        return;
-      }
+  }
+
+  Future<void> _activateAndBlockNumber() async {
+    final result = await _blockingViewModel.blockNumber(
+      rawNumber: _record.callNumber,
+      formattedPhoneNumber: _record.formattedPhoneNumber,
+      callScreeningRoleAvailable: _callScreeningRoleAvailable,
+      callScreeningRoleHeld: _callScreeningRoleHeld,
+      callRedirectionRoleAvailable: _callRedirectionRoleAvailable,
+      callRedirectionRoleHeld: _callRedirectionRoleHeld,
+      contactsPermissionGranted: _contactsPermissionGranted,
+    );
+    if (!mounted || result.isBusy) return;
+    final refreshed = result.refreshedSnapshot;
+    if (refreshed != null) {
+      _applySnapshot(refreshed);
+    } else {
       setState(() {
-        _isBlacklisted = true;
-        _callScreeningEnabled = true;
+        _callScreeningRoleHeld = result.callScreeningRoleHeld;
+        _callRedirectionRoleHeld = result.callRedirectionRoleHeld;
+        _contactsPermissionGranted = result.contactsPermissionGranted;
+        if (result.isSuccess) {
+          _isBlacklisted = true;
+          _callScreeningEnabled = true;
+        }
       });
-      if (!_contactsPermissionGranted) {
-        try {
-          final contactsGranted = await widget.gateway
-              .requestContactsPermissionIfNeeded();
-          if (mounted && contactsGranted) {
-            setState(() => _contactsPermissionGranted = true);
-          }
-        } catch (_) {}
-      }
-      await _reloadRecord();
-      if (!mounted) return;
-      final missingOutgoingRole =
-          _callRedirectionRoleAvailable && !_callRedirectionRoleHeld;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              missingOutgoingRole
-                  ? 'Đã chặn cuộc gọi đến cho ${_record.formattedPhoneNumber}. Cấp quyền chuyển hướng cuộc gọi để chặn cả chiều đi.'
-                  : _callRedirectionRoleAvailable
-                  ? 'Đã bật chặn cuộc gọi đến và đi cho ${_record.formattedPhoneNumber}.'
-                  : 'Đã bật chặn tự động cho ${_record.formattedPhoneNumber}.',
-            ),
-            action: missingOutgoingRole
-                ? SnackBarAction(
-                    label: 'Mở cài đặt',
-                    onPressed: _openCallScreeningSettings,
-                  )
-                : null,
-          ),
-        );
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Không thể cập nhật trạng thái chặn cuộc gọi. Vui lòng thử lại.',
-            ),
-          ),
-        );
-    } finally {
-      if (mounted) {
-        setState(() => _updatingBlock = false);
-      }
     }
+    _showBlockResultSnackBar(result);
   }
 
   Future<void> _unblockNumber() async {
-    if (_updatingBlock) return;
-    setState(() => _updatingBlock = true);
-    try {
-      final result = await widget.gateway.setNumberBlocked(
-        _record.callNumber,
-        blocked: false,
-      );
-      if (!mounted) return;
-      if (result != false) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text('Không thể bỏ chặn số này. Vui lòng thử lại.'),
-            ),
-          );
-        return;
-      }
+    final result = await _blockingViewModel.unblockNumber(
+      rawNumber: _record.callNumber,
+      formattedPhoneNumber: _record.formattedPhoneNumber,
+    );
+    if (!mounted || result.isBusy) return;
+    final refreshed = result.refreshedSnapshot;
+    if (refreshed != null) {
+      _applySnapshot(refreshed);
+    } else if (result.isSuccess) {
       setState(() => _isBlacklisted = false);
-      await _reloadRecord();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text('Đã bỏ chặn ${_record.formattedPhoneNumber}.'),
-          ),
-        );
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Không thể bỏ chặn số này. Vui lòng thử lại.'),
-          ),
-        );
-    } finally {
-      if (mounted) {
-        setState(() => _updatingBlock = false);
-      }
     }
+    _showBlockResultSnackBar(result, isUnblock: true);
   }
 
   Future<void> _openCallScreeningSettings() async {
-    try {
-      final opened = await widget.gateway.openCallScreeningSettings();
-      if (!mounted || opened) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.',
-            ),
+    final opened = await _blockingViewModel.openCallScreeningSettings();
+    if (!mounted || opened) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.',
           ),
-        );
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.',
-            ),
-          ),
-        );
-    }
+        ),
+      );
   }
 
   Future<void> _copyTranscript() async {
@@ -563,54 +493,59 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     final borderColor = isDark ? const Color(0xFF2B3850) : AppTheme.border;
     final secondaryInk = colors.onSurfaceVariant;
 
-    return Scaffold(
-      appBar: AppBar(
-        centerTitle: true,
-        title: const Text(
-          'Chi tiết cuộc gọi',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
-        ),
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildHeaderIdentity(context, secondaryInk),
-              const SizedBox(height: 18),
-              _buildCallHistoryCard(
-                context,
-                cardColor: cardColor,
-                borderColor: borderColor,
-                secondaryInk: secondaryInk,
-              ),
-              if (_record.hasAudio) ...[
-                const SizedBox(height: 14),
-                KeyedSubtree(
-                  key: _audioCardKey,
-                  child: _buildAudioRecordingCard(
+    return ChangeNotifierProvider<CallBlockingViewModel>.value(
+      value: _blockingViewModel,
+      child: Consumer<CallBlockingViewModel>(
+        builder: (context, _, _) => Scaffold(
+          appBar: AppBar(
+            centerTitle: true,
+            title: const Text(
+              'Chi tiết cuộc gọi',
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+            ),
+          ),
+          body: SafeArea(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildHeaderIdentity(context, secondaryInk),
+                  const SizedBox(height: 18),
+                  _buildCallHistoryCard(
                     context,
                     cardColor: cardColor,
                     borderColor: borderColor,
                     secondaryInk: secondaryInk,
                   ),
-                ),
-              ],
-              const SizedBox(height: 14),
-              _buildAnalysisCard(
-                context,
-                cardColor: cardColor,
-                borderColor: borderColor,
-                secondaryInk: secondaryInk,
+                  if (_record.hasAudio) ...[
+                    const SizedBox(height: 14),
+                    KeyedSubtree(
+                      key: _audioCardKey,
+                      child: _buildAudioRecordingCard(
+                        context,
+                        cardColor: cardColor,
+                        borderColor: borderColor,
+                        secondaryInk: secondaryInk,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  _buildAnalysisCard(
+                    context,
+                    cardColor: cardColor,
+                    borderColor: borderColor,
+                    secondaryInk: secondaryInk,
+                  ),
+                  const SizedBox(height: 14),
+                  _buildQuickActionsCard(
+                    context,
+                    cardColor: cardColor,
+                    borderColor: borderColor,
+                  ),
+                ],
               ),
-              const SizedBox(height: 14),
-              _buildQuickActionsCard(
-                context,
-                cardColor: cardColor,
-                borderColor: borderColor,
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1717,7 +1652,7 @@ class _DetailStatusPill extends StatelessWidget {
       bg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
       fg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
     } else if (record.verdict == CallVerdict.lowRisk) {
-      label = 'Đã phân tích · An toàn';
+      label = 'An toàn';
       bg = verified.background;
       fg = verified.foreground;
     } else {

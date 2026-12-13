@@ -15,6 +15,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
+import com.scamshield.scamshield_mobile.call.RecentCallLogReader
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.permissions.AndroidPermissionCoordinator
 import com.scamshield.scamshield_mobile.permissions.PermissionGrantState
@@ -406,6 +407,15 @@ class MainActivity : FlutterActivity() {
                             val historyTtlDays = callScreeningRepository.getAnalyzedHistoryTtlDays(accountKey)
                             val analyzedCalls = AnalyzedCallStore.readAll(appCtx, accountKey)
                             val blockedCallLogs = callScreeningRepository.readBlockedLogs(accountKey)
+                            val contactNamesByCanonical = RecentCallLogReader.lookupContactNames(
+                                context = appCtx,
+                                rawNumbers = screeningConfig.blacklist + blockedCallLogs.mapNotNull {
+                                    (it["rawNumber"] as? String)?.takeIf { raw -> raw.isNotBlank() }
+                                        ?: (it["normalizedNumber"] as? String)
+                                },
+                                hasContactsPermission = contactsGranted,
+                                hasCallLogPermission = callLogGranted,
+                            )
                             mapOf(
                                 "autoSyncEnabled" to config.autoSyncEnabled,
                                 "apiBaseUrl" to config.apiBaseUrl,
@@ -426,6 +436,7 @@ class MainActivity : FlutterActivity() {
                                 "playbackState" to playbackState,
                                 "blacklistedNumbers" to screeningConfig.blacklist,
                                 "blockedCallLogs" to blockedCallLogs,
+                                "contactNamesByCanonical" to contactNamesByCanonical,
                             )
                         }
                     }
@@ -648,8 +659,16 @@ class MainActivity : FlutterActivity() {
                     "deleteBlockedCallHistory" -> {
                         val args = call.arguments as? Map<*, *>
                         val number = (args?.get("number") as? String)?.trim().orEmpty()
+                        val recordIds = (args?.get("recordIds") as? List<*>)
+                            ?.mapNotNull { (it as? Number)?.toLong() }
+                            ?.takeIf { it.isNotEmpty() }
+                        val maxTimestampMs = (args?.get("maxTimestampMs") as? Number)?.toLong()
                         runCallScreeningIo(result, fallbackOnError = { false }) {
-                            callScreeningRepository.deleteBlockedLogsForNumber(number)
+                            callScreeningRepository.deleteBlockedLogsForNumber(
+                                rawNumber = number,
+                                recordIds = recordIds,
+                                maxTimestampMs = maxTimestampMs,
+                            )
                         }
                     }
 
@@ -669,6 +688,57 @@ class MainActivity : FlutterActivity() {
                                 rawNumber = raw,
                                 blocked = blocked,
                                 enableScreening = enableScreening,
+                            )
+                        }
+                    }
+
+                    "setNumbersBlocked" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val numbers = (args?.get("numbers") as? List<*>)
+                            ?.mapNotNull { it?.toString()?.trim() }
+                            ?.filter { it.isNotEmpty() }
+                            ?: emptyList()
+                        val blocked = args?.get("blocked") as? Boolean ?: true
+                        val enableScreening = args?.get("enableScreening") as? Boolean ?: blocked
+                        runCallScreeningIo(result, fallbackOnError = { emptyList<String>() }) {
+                            callScreeningRepository.setNumbersBlocked(
+                                rawNumbers = numbers,
+                                blocked = blocked,
+                                enableScreening = enableScreening,
+                            )
+                        }
+                    }
+
+                    "listRecentCallNumbers" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val maxItems = ((args?.get("maxItems") as? Number)?.toInt() ?: RecentCallLogReader.DEFAULT_MAX_ITEMS)
+                            .coerceIn(1, 50)
+                        val maxAgeDays = ((args?.get("maxAgeDays") as? Number)?.toInt() ?: RecentCallLogReader.DEFAULT_MAX_AGE_DAYS)
+                            .coerceIn(1, 90)
+                        val callLogGranted = permissionCoordinator.hasCallLogPermission()
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runCallScreeningIo(result) {
+                            RecentCallLogReader.queryRecentUniqueCalls(
+                                context = appCtx,
+                                maxItems = maxItems,
+                                maxAgeDays = maxAgeDays,
+                                hasCallLogPermission = callLogGranted,
+                                hasContactsPermission = contactsGranted,
+                            ).toMap()
+                        }
+                    }
+
+                    "lookupContactName" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val number = (args?.get("number") as? String)?.trim().orEmpty()
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runCallScreeningIo(result, fallbackOnError = { null }) {
+                            RecentCallLogReader.lookupContactName(
+                                context = appCtx,
+                                rawNumber = number,
+                                hasContactsPermission = contactsGranted,
                             )
                         }
                     }

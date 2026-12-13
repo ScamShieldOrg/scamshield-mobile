@@ -54,6 +54,7 @@ final class _ActivePickerSession {
     required this.currentValue,
     required this.entry,
     required this.wheelController,
+    required this.wheelFocusNode,
     required this.holdStartGlobalY,
     required this.lastGlobalY,
     required this.virtualOffset,
@@ -65,6 +66,7 @@ final class _ActivePickerSession {
   int currentValue;
   final OverlayEntry entry;
   final ScrollController wheelController;
+  final FocusNode wheelFocusNode;
   double holdStartGlobalY;
   double lastGlobalY;
   double virtualOffset;
@@ -158,6 +160,10 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
   static const _snapCurve = Cubic(0.22, 1, 0.36, 1);
 
   final _triggerKey = GlobalKey();
+  final _triggerFocusNode = FocusNode(
+    debugLabel: 'call_history_ttl_picker_trigger',
+  );
+  bool _triggerFocused = false;
   _ActivePickerSession? _session;
 
   int get _itemCount => widget.maxValue - widget.minValue + 1;
@@ -168,6 +174,7 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
     session.wheelController.removeListener(_handleWheelScroll);
     session.entry.remove();
     session.wheelController.dispose();
+    session.wheelFocusNode.dispose();
   }
 
   @override
@@ -177,6 +184,7 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
       _session = null;
       _disposeSession(session);
     }
+    _triggerFocusNode.dispose();
     super.dispose();
   }
 
@@ -240,6 +248,7 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
       initialScrollOffset: initialOffset,
     );
     wheelController.addListener(_handleWheelScroll);
+    final wheelFocusNode = FocusNode(debugLabel: 'call_history_ttl_wheel');
 
     final entry = OverlayEntry(
       builder: (overlayContext) => _buildPopoverOverlay(
@@ -254,12 +263,20 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
       currentValue: initialValue,
       entry: entry,
       wheelController: wheelController,
+      wheelFocusNode: wheelFocusNode,
       holdStartGlobalY: holdStartGlobalY,
       lastGlobalY: holdStartGlobalY,
       virtualOffset: initialOffset,
       holdMoved: false,
     );
     overlayState.insert(entry);
+    if (mode == _PickerInteractionMode.tapOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_session?.wheelFocusNode == wheelFocusNode) {
+          wheelFocusNode.requestFocus();
+        }
+      });
+    }
   }
 
   void _updateSessionValue(int nextValue) {
@@ -272,7 +289,7 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
     widget.onPreviewChanged?.call(clamped);
   }
 
-  void _closeSession({required bool commit}) {
+  void _closeSession({required bool commit, bool restoreTriggerFocus = false}) {
     final session = _session;
     if (session == null) return;
     _session = null;
@@ -280,12 +297,112 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
 
     if (!commit) {
       widget.onPreviewChanged?.call(session.initialValue);
-      return;
-    }
-
-    if (session.currentValue != session.initialValue) {
+    } else if (session.currentValue != session.initialValue) {
       widget.onChanged(session.currentValue);
     }
+
+    if (restoreTriggerFocus && mounted) {
+      _triggerFocusNode.requestFocus();
+    }
+  }
+
+  void _selectSessionValue(int targetValue) {
+    final session = _session;
+    if (session == null) return;
+    final clamped = _clampValue(targetValue);
+    final targetOffset = (clamped - widget.minValue) * _itemExtent;
+    session.virtualOffset = targetOffset;
+    _updateSessionValue(clamped);
+    if (session.wheelController.hasClients) {
+      session.wheelController.jumpTo(targetOffset);
+    }
+    session.entry.markNeedsBuild();
+  }
+
+  void _stepSessionValue(int delta) {
+    final session = _session;
+    if (session == null) return;
+    _selectSessionValue(session.currentValue + delta);
+  }
+
+  KeyEventResult _handleTriggerKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) {
+        _handleTap();
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowLeft) {
+      if (_session == null) {
+        _handleTap();
+      }
+      _stepSessionValue(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowRight) {
+      if (_session == null) {
+        _handleTap();
+      }
+      _stepSessionValue(1);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  KeyEventResult _handleWheelKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowLeft) {
+      _stepSessionValue(-1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowDown ||
+        key == LogicalKeyboardKey.arrowRight) {
+      _stepSessionValue(1);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageUp) {
+      _stepSessionValue(-5);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.pageDown) {
+      _stepSessionValue(5);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.home) {
+      _selectSessionValue(widget.minValue);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.end) {
+      _selectSessionValue(widget.maxValue);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter ||
+        key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) {
+        _closeSession(commit: true, restoreTriggerFocus: true);
+      }
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      if (event is KeyDownEvent) {
+        _closeSession(commit: false, restoreTriggerFocus: true);
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   void _handleTap() {
@@ -504,96 +621,102 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
                   ),
                 );
               },
-              child: Container(
-                key: const Key('call_history_ttl_picker_popover'),
-                decoration: BoxDecoration(
-                  color: surfaceColor,
-                  borderRadius: BorderRadius.circular(18),
-                  boxShadow: [
-                    BoxShadow(
-                      color: shadowColor,
-                      blurRadius: 22,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
-                foregroundDecoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: borderColor),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: Stack(
-                      children: [
-                        Positioned(
-                          left: 8,
-                          right: 8,
-                          top: highlightTop,
-                          height: _itemExtent,
-                          child: IgnorePointer(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: highlightBg,
-                                border: Border.symmetric(
-                                  horizontal: BorderSide(
-                                    color: highlightDivider,
+              child: Focus(
+                focusNode: session.wheelFocusNode,
+                autofocus: session.mode == _PickerInteractionMode.tapOpen,
+                onKeyEvent: _handleWheelKeyEvent,
+                child: Container(
+                  key: const Key('call_history_ttl_picker_popover'),
+                  decoration: BoxDecoration(
+                    color: surfaceColor,
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: [
+                      BoxShadow(
+                        color: shadowColor,
+                        blurRadius: 22,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  foregroundDecoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            left: 8,
+                            right: 8,
+                            top: highlightTop,
+                            height: _itemExtent,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: highlightBg,
+                                  border: Border.symmetric(
+                                    horizontal: BorderSide(
+                                      color: highlightDivider,
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        Positioned.fill(
-                          child: ScrollConfiguration(
-                            behavior: ScrollConfiguration.of(
-                              overlayContext,
-                            ).copyWith(scrollbars: false, overscroll: false),
-                            child: ListView.builder(
-                              key: const Key('call_history_ttl_wheel'),
-                              controller: session.wheelController,
-                              itemExtent: _itemExtent,
-                              padding: const EdgeInsets.symmetric(
-                                vertical: _itemExtent * _sideRowCount,
-                              ),
-                              physics: const _IosWheelSnapScrollPhysics(
+                          Positioned.fill(
+                            child: ScrollConfiguration(
+                              behavior: ScrollConfiguration.of(
+                                overlayContext,
+                              ).copyWith(scrollbars: false, overscroll: false),
+                              child: ListView.builder(
+                                key: const Key('call_history_ttl_wheel'),
+                                controller: session.wheelController,
                                 itemExtent: _itemExtent,
-                                parent: ClampingScrollPhysics(),
-                              ),
-                              itemCount: _itemCount,
-                              itemBuilder: (context, index) => _buildWheelItem(
-                                session: session,
-                                index: index,
-                                selectedFg: selectedFg,
-                                unselectedFg: unselectedFg,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: _itemExtent * _sideRowCount,
+                                ),
+                                physics: const _IosWheelSnapScrollPhysics(
+                                  itemExtent: _itemExtent,
+                                  parent: ClampingScrollPhysics(),
+                                ),
+                                itemCount: _itemCount,
+                                itemBuilder: (context, index) =>
+                                    _buildWheelItem(
+                                      session: session,
+                                      index: index,
+                                      selectedFg: selectedFg,
+                                      unselectedFg: unselectedFg,
+                                    ),
                               ),
                             ),
                           ),
-                        ),
-                        Positioned(
-                          left: _wheelLeft + _wheelWidth,
-                          right: 12,
-                          top: highlightTop,
-                          height: _itemExtent,
-                          child: IgnorePointer(
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                'ngày',
-                                maxLines: 1,
-                                softWrap: false,
-                                overflow: TextOverflow.fade,
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: selectedFg,
+                          Positioned(
+                            left: _wheelLeft + _wheelWidth,
+                            right: 12,
+                            top: highlightTop,
+                            height: _itemExtent,
+                            child: IgnorePointer(
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  'ngày',
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.fade,
+                                  style: TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: selectedFg,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -618,43 +741,60 @@ class _CallHistoryTtlPickerState extends State<CallHistoryTtlPicker> {
 
     return Semantics(
       button: true,
+      focusable: true,
+      focused: _triggerFocused,
       label: 'Lưu lịch sử phân tích',
       value: '${widget.value} ngày',
-      child: GestureDetector(
-        key: const Key('call_history_ttl_picker_trigger'),
-        behavior: HitTestBehavior.opaque,
-        onTap: _handleTap,
-        onLongPressStart: _handleLongPressStart,
-        onLongPressMoveUpdate: _handleLongPressMoveUpdate,
-        onLongPressEnd: _handleLongPressEnd,
-        onLongPressCancel: _handleLongPressCancel,
-        child: Container(
-          key: _triggerKey,
-          constraints: const BoxConstraints(minHeight: 38),
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-          decoration: BoxDecoration(
-            color: fillColor,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: borderColor),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '${widget.value} ngày',
-                key: const Key('call_history_ttl_value'),
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: foregroundColor,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
+      child: Focus(
+        focusNode: _triggerFocusNode,
+        onFocusChange: (focused) {
+          if (_triggerFocused == focused) return;
+          setState(() => _triggerFocused = focused);
+        },
+        onKeyEvent: _handleTriggerKeyEvent,
+        child: GestureDetector(
+          key: const Key('call_history_ttl_picker_trigger'),
+          behavior: HitTestBehavior.opaque,
+          onTap: _handleTap,
+          onLongPressStart: _handleLongPressStart,
+          onLongPressMoveUpdate: _handleLongPressMoveUpdate,
+          onLongPressEnd: _handleLongPressEnd,
+          onLongPressCancel: _handleLongPressCancel,
+          child: Container(
+            key: _triggerKey,
+            constraints: const BoxConstraints(minHeight: 38),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+            decoration: BoxDecoration(
+              color: fillColor,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: _triggerFocused ? foregroundColor : borderColor,
+                width: _triggerFocused ? 2 : 1,
               ),
-              const SizedBox(width: 4),
-              Icon(Icons.unfold_more_rounded, size: 16, color: foregroundColor),
-            ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '${widget.value} ngày',
+                  key: const Key('call_history_ttl_value'),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: foregroundColor,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.unfold_more_rounded,
+                  size: 16,
+                  color: foregroundColor,
+                ),
+              ],
+            ),
           ),
         ),
       ),

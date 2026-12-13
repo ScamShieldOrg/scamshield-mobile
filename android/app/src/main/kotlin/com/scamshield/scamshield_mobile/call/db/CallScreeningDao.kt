@@ -100,6 +100,24 @@ interface CallScreeningDao {
     fun deleteBlockedLogsForNumber(accountKey: String, normalizedNumber: String): Int
 
     @Query(
+        "DELETE FROM call_screening_logs WHERE accountKey = :accountKey AND action = 'BLOCKED' AND normalizedNumber = :normalizedNumber AND id IN (:ids)",
+    )
+    fun deleteBlockedLogsForNumberByIds(
+        accountKey: String,
+        normalizedNumber: String,
+        ids: List<Long>,
+    ): Int
+
+    @Query(
+        "DELETE FROM call_screening_logs WHERE accountKey = :accountKey AND action = 'BLOCKED' AND normalizedNumber = :normalizedNumber AND timestampMs <= :maxTimestampMs",
+    )
+    fun deleteBlockedLogsForNumberUpToTimestamp(
+        accountKey: String,
+        normalizedNumber: String,
+        maxTimestampMs: Long,
+    ): Int
+
+    @Query(
         "DELETE FROM call_screening_logs WHERE accountKey = :accountKey AND action = 'BLOCKED'",
     )
     fun clearBlockedLogs(accountKey: String): Int

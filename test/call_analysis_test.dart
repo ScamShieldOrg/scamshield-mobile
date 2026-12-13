@@ -13,6 +13,7 @@ import 'package:scamshield_mobile/data/models/auth_user.dart';
 import 'package:scamshield_mobile/data/models/user_scam_check_quota.dart';
 import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
 import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
+import 'package:scamshield_mobile/ui/call_analysis/blocked_calls_history_sheet.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
@@ -46,22 +47,30 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     required List<AnalyzedCallItem> initialCalls,
     List<String> blacklist = const [],
     List<BlockedCallLogEntry> blockedCallLogs = const [],
+    Map<String, String> contactNamesByCanonical = const {},
     this.recordingListResult = const CallRecordingListResult(items: []),
     this.pendingOpenCallId,
     this.pendingOpenBlockedHistory,
+    this.callScreeningRoleAvailable = true,
     this.callScreeningRoleHeld = true,
     this.grantScreeningRoleOnRequest = true,
+    this.callRedirectionRoleAvailable = true,
     this.callRedirectionRoleHeld = true,
     this.grantRedirectionRoleOnRequest = true,
+    this.clearBlockedHistoryResult = true,
     this.lastScanStatus = 'OK',
   }) : _calls = List<AnalyzedCallItem>.from(initialCalls),
        _blacklist = List<String>.from(blacklist),
-       _blockedCallLogs = List<BlockedCallLogEntry>.from(blockedCallLogs);
+       _blockedCallLogs = List<BlockedCallLogEntry>.from(blockedCallLogs),
+       _contactNamesByCanonical = Map<String, String>.from(
+         contactNamesByCanonical,
+       );
 
   final _eventController = StreamController<String>.broadcast();
   final List<AnalyzedCallItem> _calls;
   final List<String> _blacklist;
   final List<BlockedCallLogEntry> _blockedCallLogs;
+  final Map<String, String> _contactNamesByCanonical;
   CallRecordingListResult recordingListResult;
   Future<CallRecordingListResult> Function(int maxItems, int maxAgeDays)?
   onListCallRecordings;
@@ -77,10 +86,12 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   int stopAudioCount = 0;
   String? pendingOpenCallId;
   PendingBlockedHistoryRequest? pendingOpenBlockedHistory;
-  bool callScreeningRoleAvailable = true;
+  bool callScreeningRoleAvailable;
   bool callScreeningRoleHeld;
-  bool callRedirectionRoleAvailable = true;
+  bool callRedirectionRoleAvailable;
   bool callRedirectionRoleHeld;
+  bool clearBlockedHistoryResult;
+  bool failNextGetStatus = false;
   bool callScreeningEnabled = true;
   bool contactsPermissionGranted = false;
   bool grantScreeningRoleOnRequest;
@@ -104,6 +115,10 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   String? lastSyncedApiBaseUrl;
 
   List<String> get currentBlacklist => List<String>.unmodifiable(_blacklist);
+
+  void addBlockedCallLog(BlockedCallLogEntry entry) {
+    _blockedCallLogs.add(entry);
+  }
 
   void emitEvent(String event) {
     _eventController.add(event);
@@ -155,6 +170,10 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
 
   @override
   Future<CallAnalysisSnapshot> getStatus() async {
+    if (failNextGetStatus) {
+      failNextGetStatus = false;
+      throw StateError('Simulated status refresh failure');
+    }
     return CallAnalysisSnapshot(
       autoSyncEnabled: true,
       apiBaseUrl: 'http://127.0.0.1:8090',
@@ -175,6 +194,9 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
       playbackState: _playback,
       blacklistedNumbers: List<String>.unmodifiable(_blacklist),
       blockedCallLogs: List<BlockedCallLogEntry>.unmodifiable(_blockedCallLogs),
+      contactNamesByCanonical: Map<String, String>.unmodifiable(
+        _contactNamesByCanonical,
+      ),
     );
   }
 
@@ -319,16 +341,52 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> deleteBlockedCallHistory(String number) async {
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  }) async {
+    final updated = <String>[];
+    for (final number in numbers) {
+      final result = await setNumberBlocked(number, blocked: blocked);
+      if (result == blocked) {
+        updated.add(normalizeCanonicalCallNumber(number));
+      }
+    }
+    return updated;
+  }
+
+  @override
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async => const RecentCallListResult(items: []);
+
+  @override
+  Future<String?> lookupContactName(String number) async => null;
+
+  @override
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  }) async {
     final canonical = normalizeCanonicalCallNumber(number);
     deletedBlockedHistoryNumbers.add(number);
+    final idSet = recordIds?.toSet();
     _blockedCallLogs.removeWhere((entry) {
       final entryCanonical = normalizeCanonicalCallNumber(
         entry.normalizedNumber.isNotEmpty
             ? entry.normalizedNumber
             : entry.rawNumber,
       );
-      return entryCanonical == canonical;
+      if (entryCanonical != canonical) return false;
+      if (idSet != null && idSet.isNotEmpty && entry.id != null) {
+        return idSet.contains(entry.id);
+      }
+      if (maxTimestampMs != null && maxTimestampMs > 0) {
+        return entry.timestampMs <= maxTimestampMs;
+      }
+      return true;
     });
     return true;
   }
@@ -336,6 +394,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   @override
   Future<bool> clearBlockedCallHistory() async {
     clearBlockedHistoryCount += 1;
+    if (!clearBlockedHistoryResult) return false;
     _blockedCallLogs.clear();
     return true;
   }
@@ -533,7 +592,14 @@ void main() {
       expect(find.text('Sửa'), findsNothing);
       expect(find.text('0947 979 716'), findsOneWidget);
       expect(find.text('Đang phân tích 23%'), findsOneWidget);
-      expect(find.text('Đã phân tích · An toàn'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('call_row_2')),
+          matching: find.text('An toàn'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Đã phân tích · An toàn'), findsNothing);
 
       final completedScam = _sampleItem(
         id: '1',
@@ -624,7 +690,20 @@ void main() {
       expect(find.byKey(const Key('filter_tab_safe')), findsOneWidget);
       expect(find.text('Tất cả'), findsOneWidget);
       expect(find.text('Lừa đảo'), findsOneWidget);
-      expect(find.text('An toàn'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('filter_tab_safe')),
+          matching: find.text('An toàn'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('call_row_safe-1')),
+          matching: find.text('An toàn'),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('Đang xử lý'), findsNothing);
 
       expect(find.text('0947 979 716'), findsOneWidget);
@@ -3641,7 +3720,7 @@ void main() {
       expect(find.text('Chặn số này?'), findsOneWidget);
       expect(
         find.text(
-          'Bạn sẽ không thể gọi đi hoặc nhận cuộc gọi từ 0901 234 567 sau khi chặn.',
+          'Cuộc gọi đến từ 0901 234 567 sẽ bị tự động chặn. Chặn cuộc gọi đi cần quyền chuyển hướng cuộc gọi (Call Redirection); nếu từ chối quyền này, hệ thống vẫn chặn cuộc gọi đến.',
         ),
         findsOneWidget,
       );
@@ -3716,6 +3795,415 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Mở cài đặt'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisDetailScreen displays An toàn pill for safe verdict instead of Đã phân tích · An toàn',
+    (tester) async {
+      final safe = _sampleItem(
+        id: 'safe-detail-1',
+        number: '0912345678',
+        status: CallAnalysisStatus.completed,
+        verdict: CallVerdict.lowRisk,
+      );
+      final gateway = _FakeCallAnalysisGateway(initialCalls: [safe]);
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisDetailScreen(initialRecord: safe, gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('An toàn'), findsOneWidget);
+      expect(find.text('Đã phân tích · An toàn'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Danh sách chặn displays contact names above formatted phone numbers and supports searching by contact name',
+    (tester) async {
+      final parsedSnapshot = CallAnalysisSnapshot.fromMap({
+        'blacklistedNumbers': ['0947979716', '0999888777'],
+        'contactNamesByCanonical': {
+          '+84 947 979 716': 'Anh Nam',
+          'invalid': 'Ignored',
+          '0999888777': '   ',
+        },
+      });
+      expect(parsedSnapshot.contactNameFor('0947979716'), 'Anh Nam');
+      expect(parsedSnapshot.contactNameFor('+84 947 979 716'), 'Anh Nam');
+      expect(parsedSnapshot.contactNameFor('0999888777'), '');
+
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716', '0999888777'],
+        contactNamesByCanonical: const {'0947979716': 'Anh Nam'},
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('call_analysis_blocked_history_fab')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+      await tester.pumpAndSettle();
+
+      final contactRow = find.byKey(
+        const Key('blocked_blacklist_row_0947979716'),
+      );
+      final plainRow = find.byKey(
+        const Key('blocked_blacklist_row_0999888777'),
+      );
+      expect(contactRow, findsOneWidget);
+      expect(plainRow, findsOneWidget);
+
+      final contactNameFinder = find.descendant(
+        of: contactRow,
+        matching: find.text('Anh Nam'),
+      );
+      final contactPhoneFinder = find.descendant(
+        of: contactRow,
+        matching: find.text('0947 979 716'),
+      );
+      expect(contactNameFinder, findsOneWidget);
+      expect(contactPhoneFinder, findsOneWidget);
+      expect(
+        tester.getTopLeft(contactNameFinder).dy,
+        lessThan(tester.getTopLeft(contactPhoneFinder).dy),
+      );
+
+      await tester.drag(
+        find.byKey(const Key('blocked_history_header')),
+        const Offset(0, -320),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('blocked_history_search_field')),
+        'anh nam',
+      );
+      await tester.pumpAndSettle();
+
+      expect(contactRow, findsOneWidget);
+      expect(plainRow, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet focusable delete button uses deferred delete, preserves newer logs, and queues unrelated snackbars',
+    (tester) async {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716', '0911222333'],
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            id: 101,
+            timestampMs: nowMs - 60000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+          BlockedCallLogEntry(
+            id: 102,
+            timestampMs: nowMs - 30000,
+            rawNumber: '0911222333',
+            normalizedNumber: '0911222333',
+          ),
+        ],
+      );
+      final initialSnapshot = await gateway.getStatus();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BlockedCallsHistorySheet(
+              initialSnapshot: initialSnapshot,
+              gateway: gateway,
+              onChanged: () async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Trigger deferred delete via focusable delete button instead of swipe.
+      await tester.tap(
+        find.byKey(const Key('blocked_history_delete_0947979716')),
+      );
+      await tester.pump();
+      expect(find.text('Hoàn tác'), findsOneWidget);
+      expect(
+        find.byKey(const Key('blocked_history_row_0947979716')),
+        findsNothing,
+      );
+      expect(gateway.deletedBlockedHistoryNumbers, isEmpty);
+
+      // A newer blocked call for the same number arrives during the undo window.
+      gateway.addBlockedCallLog(
+        BlockedCallLogEntry(
+          id: 103,
+          timestampMs: nowMs,
+          rawNumber: '0947979716',
+          normalizedNumber: '0947979716',
+        ),
+      );
+      gateway.emitEvent('records_changed');
+      await tester.pumpAndSettle();
+
+      // The newer record stays visible immediately while id=101 is still pending delete.
+      expect(
+        find.byKey(const Key('blocked_history_row_0947979716')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('blocked_history_count_0947979716')),
+        findsOneWidget,
+      );
+
+      // Unrelated snackbar (unblocking another number) must NOT commit the pending delete.
+      await tester.tap(find.byKey(const Key('blocked_history_row_0911222333')));
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const Key('blocked_history_header')),
+        const Offset(0, -240),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('blocked_history_toggle_block_0911222333')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(kConfirmUnblockNumberDialogKey));
+      await tester.pumpAndSettle();
+
+      expect(gateway.deletedBlockedHistoryNumbers, isEmpty);
+      expect(find.text('Hoàn tác'), findsOneWidget);
+
+      // After the 10s undo deadline, only the captured record id=101 is deleted; id=103 remains.
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pumpAndSettle();
+      expect(gateway.deletedBlockedHistoryNumbers, ['0947979716']);
+      final remaining = (await gateway.getStatus()).blockedCallLogs
+          .where((e) => e.normalizedNumber == '0947979716')
+          .toList();
+      expect(remaining.length, 1);
+      expect(remaining.single.id, 103);
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet suspends pending swipe during clear-all and restores undo on failure',
+    (tester) async {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716', '0911222333'],
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            id: 201,
+            timestampMs: nowMs - 60000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+          BlockedCallLogEntry(
+            id: 202,
+            timestampMs: nowMs - 30000,
+            rawNumber: '0911222333',
+            normalizedNumber: '0911222333',
+          ),
+        ],
+        clearBlockedHistoryResult: false,
+      );
+      final initialSnapshot = await gateway.getStatus();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BlockedCallsHistorySheet(
+              initialSnapshot: initialSnapshot,
+              gateway: gateway,
+              onChanged: () async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_delete_0947979716')),
+      );
+      await tester.pump();
+      expect(find.text('Hoàn tác'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('blocked_history_clear_all_button')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('blocked_history_confirm_clear_all')),
+      );
+      await tester.pumpAndSettle();
+
+      // Clear-all failed: pending swipe remains hidden and Undo is restored.
+      expect(
+        find.byKey(const Key('blocked_history_row_0947979716')),
+        findsNothing,
+      );
+      expect(find.text('Hoàn tác'), findsOneWidget);
+
+      // Tapping Undo brings the row back without committing native delete.
+      await tester.tap(find.text('Hoàn tác'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('blocked_history_row_0947979716')),
+        findsOneWidget,
+      );
+      expect(gateway.deletedBlockedHistoryNumbers, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet reblock dialog adapts to redirection availability and handles refresh failure without outgoing claim',
+    (tester) async {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const [],
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: true,
+        callRedirectionRoleAvailable: false,
+        callRedirectionRoleHeld: false,
+        blockedCallLogs: [
+          BlockedCallLogEntry(
+            id: 301,
+            timestampMs: nowMs - 10000,
+            rawNumber: '0947979716',
+            normalizedNumber: '0947979716',
+          ),
+        ],
+      );
+      final initialSnapshot = await gateway.getStatus();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BlockedCallsHistorySheet(
+              initialSnapshot: initialSnapshot,
+              gateway: gateway,
+              onChanged: () async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('blocked_history_row_0947979716')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('blocked_history_toggle_block_0947979716')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Cuộc gọi đến từ 0947 979 716 sẽ bị tự động chặn.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Call Redirection'), findsNothing);
+
+      // Simulate getStatus() failing during reblock refresh.
+      gateway.failNextGetStatus = true;
+      await tester.tap(
+        find.byKey(const Key('blocked_history_confirm_reblock')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Đã thêm 0947 979 716 vào danh sách chặn.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('đến và đi'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'CallHistoryTtlPicker supports keyboard focus, arrow selection, Enter commit, and Escape cancel',
+    (tester) async {
+      int committedValue = 10;
+      int previewValue = 10;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: StatefulBuilder(
+                builder: (context, setState) => CallHistoryTtlPicker(
+                  value: previewValue,
+                  minValue: 1,
+                  maxValue: 30,
+                  onPreviewChanged: (v) => setState(() => previewValue = v),
+                  onChanged: (v) => setState(() {
+                    committedValue = v;
+                    previewValue = v;
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final triggerFinder = find.byKey(
+        const Key('call_history_ttl_picker_trigger'),
+      );
+      final focusNode = Focus.of(tester.element(triggerFinder));
+      focusNode.requestFocus();
+      await tester.pump();
+      expect(focusNode.hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('call_history_ttl_picker_popover')),
+        findsOneWidget,
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(previewValue, 12);
+      expect(committedValue, 10);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(committedValue, 12);
+      expect(
+        find.byKey(const Key('call_history_ttl_picker_popover')),
+        findsNothing,
+      );
+
+      // Open again, move down, then cancel with Escape.
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(previewValue, 13);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(committedValue, 12);
+      expect(previewValue, 12);
     },
   );
 }
