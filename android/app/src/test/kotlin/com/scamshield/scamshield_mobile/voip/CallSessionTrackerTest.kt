@@ -591,9 +591,9 @@ class CallSessionTrackerTest {
         assertEquals("MEDIA_STORE", fallbackSelection.sourceMode)
         assertEquals(freshMediaStore, fallbackSelection.candidate)
 
-        // When SAF has a qualifying recording, keep SAF priority without querying MediaStore
+        // When both SAF and MediaStore have qualifying recordings, newest across merged sources wins
         var mediaQueriedWhenSafMatches = false
-        val safPriority = RecordingFolderScanner.selectFromSources(
+        val mergedSelection = RecordingFolderScanner.selectFromSources(
             safCandidates = listOf(processedSaf),
             mediaStoreCandidates = {
                 mediaQueriedWhenSafMatches = true
@@ -605,9 +605,27 @@ class CallSessionTrackerTest {
             callNumber = "0947979716",
             isAutomatic = true,
         )
-        assertFalse(mediaQueriedWhenSafMatches)
-        assertEquals("SAF", safPriority.sourceMode)
-        assertEquals(processedSaf, safPriority.candidate)
+        assertTrue(mediaQueriedWhenSafMatches)
+        assertEquals("MEDIA_STORE", mergedSelection.sourceMode)
+        assertEquals(freshMediaStore, mergedSelection.candidate)
+
+        // When SAF and MediaStore point to the same recording (near-identical timestamp), deduplication keeps SAF
+        val duplicateInMedia = processedSaf.copy(
+            uriString = "content://media/dup-saf",
+            lastModifiedMs = processedSaf.lastModifiedMs - 500L,
+            relativePath = "Recordings/Record/Call/",
+        )
+        val safDedupSelection = RecordingFolderScanner.selectFromSources(
+            safCandidates = listOf(processedSaf),
+            mediaStoreCandidates = { listOf(duplicateInMedia) },
+            processedKeys = emptySet(),
+            callStartMs = 10_000L,
+            callEndMs = 30_000L,
+            callNumber = "0947979716",
+            isAutomatic = true,
+        )
+        assertEquals("SAF", safDedupSelection.sourceMode)
+        assertEquals(processedSaf, safDedupSelection.candidate)
     }
 
     @Test

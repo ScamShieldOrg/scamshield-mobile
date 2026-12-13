@@ -18,10 +18,13 @@ import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.permissions.AndroidPermissionCoordinator
 import com.scamshield.scamshield_mobile.permissions.PermissionGrantState
+import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallStore
 import com.scamshield.scamshield_mobile.voip.AudioPlaybackPlayer
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
+import com.scamshield.scamshield_mobile.voip.RecordingFolderScanner
+import com.scamshield.scamshield_mobile.voip.SelectedRecordingInput
 import com.scamshield.scamshield_mobile.watcher.IncomingMessage
 import com.scamshield.scamshield_mobile.watcher.MessageChannelSource
 import com.scamshield.scamshield_mobile.watcher.ScamCheckBackgroundClient
@@ -502,13 +505,50 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
-                    "scanLatestNow" -> {
-                        PostCallAnalysisClient.scanAndAnalyzeAsync(
-                            context = applicationContext,
-                            trigger = null,
-                            delayBeforeScanMs = 0L,
+                    "listCallRecordings" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val maxItems = ((args?.get("maxItems") as? Number)?.toInt() ?: 20).coerceIn(1, 50)
+                        val maxAgeDays = ((args?.get("maxAgeDays") as? Number)?.toInt() ?: 30).coerceIn(1, 90)
+                        val callLogGranted = permissionCoordinator.hasCallLogPermission()
+                        val appCtx = applicationContext
+                        runCallScreeningIo(result) {
+                            val config = PostCallConfigStore.load(appCtx)
+                            val accountKey = callScreeningRepository.getActiveAccountKey()
+                            val existingById = AnalyzedCallStore.readAllRecords(appCtx, accountKey)
+                                .associateBy { it.id }
+                            RecordingFolderScanner.scanRecordingsForPicker(
+                                context = appCtx,
+                                safTreeUriOrPath = config.recordingTreeUri,
+                                existingById = existingById,
+                                callLogPermissionGranted = callLogGranted,
+                                maxItems = maxItems,
+                                maxAgeDays = maxAgeDays,
+                            ).toMap()
+                        }
+                    }
+
+                    "analyzeSelectedRecording" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val input = SelectedRecordingInput(
+                            audioUri = args?.get("audioUri") as? String ?: "",
+                            displayName = args?.get("displayName") as? String ?: "",
+                            sizeBytes = (args?.get("sizeBytes") as? Number)?.toLong() ?: 0L,
+                            lastModifiedMs = (args?.get("lastModifiedMs") as? Number)?.toLong() ?: 0L,
+                            relativePath = args?.get("relativePath") as? String ?: "",
+                            sourceMode = args?.get("sourceMode") as? String ?: "MEDIA_STORE",
+                            callNumber = args?.get("callNumber") as? String ?: "",
+                            direction = args?.get("direction") as? String
+                                ?: AnalyzedCallRecord.DIRECTION_INCOMING,
+                            answeredAtMs = (args?.get("answeredAtMs") as? Number)?.toLong()
+                                ?: (args?.get("callTimestampMs") as? Number)?.toLong()
+                                ?: 0L,
+                            endedAtMs = (args?.get("endedAtMs") as? Number)?.toLong() ?: 0L,
+                            durationSec = (args?.get("durationSec") as? Number)?.toLong() ?: 0L,
                         )
-                        result.success(true)
+                        val appCtx = applicationContext
+                        runCallScreeningIo(result) {
+                            PostCallAnalysisClient.admitAndAnalyzeSelectedRecording(appCtx, input).toMap()
+                        }
                     }
 
                     "retryAnalysis" -> {

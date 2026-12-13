@@ -117,7 +117,7 @@ class _FakeCallGateway implements CallAnalysisGateway {
   bool contactsPermissionGranted = false;
   bool grantRoleOnRequest;
   String? pendingOpenCallId;
-  int scanLatestCount = 0;
+  int listRecordingsCount = 0;
   int roleRequestCount = 0;
   int openSettingsCount = 0;
   int contactsRequestCount = 0;
@@ -182,9 +182,18 @@ class _FakeCallGateway implements CallAnalysisGateway {
   }) async {}
 
   @override
-  Future<void> scanLatestNow() async {
-    scanLatestCount += 1;
+  Future<CallRecordingListResult> listCallRecordings({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async {
+    listRecordingsCount += 1;
+    return const CallRecordingListResult(items: []);
   }
+
+  @override
+  Future<StartRecordingAnalysisResult> analyzeSelectedRecording(
+    CallRecordingCandidate candidate,
+  ) async => const StartRecordingAnalysisResult(ok: false);
 
   @override
   Future<void> retryAnalysis(String id) async {}
@@ -789,7 +798,7 @@ void main() {
       await tester.tap(refreshFinder);
       await tester.pumpAndSettle();
       expect(permGateway.requestedScopes.length, 2);
-      expect(callGateway.scanLatestCount, 0);
+      expect(callGateway.listRecordingsCount, 0);
 
       ScaffoldMessenger.of(
         tester.element(find.byType(CallAnalysisScreen)),
@@ -802,10 +811,10 @@ void main() {
         audio: AndroidPermissionState.granted,
       );
       await tester.tap(refreshFinder);
-      await tester.pump(const Duration(milliseconds: 900));
       await tester.pumpAndSettle();
       expect(permGateway.requestedScopes.length, 3);
-      expect(callGateway.scanLatestCount, 1);
+      expect(callGateway.listRecordingsCount, 1);
+      expect(find.text('Chọn bản ghi âm để phân tích'), findsOneWidget);
     },
   );
 

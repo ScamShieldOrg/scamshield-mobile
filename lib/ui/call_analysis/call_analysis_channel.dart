@@ -28,7 +28,14 @@ abstract class CallAnalysisGateway {
     required String transcript,
   });
 
-  Future<void> scanLatestNow();
+  Future<CallRecordingListResult> listCallRecordings({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  });
+
+  Future<StartRecordingAnalysisResult> analyzeSelectedRecording(
+    CallRecordingCandidate candidate,
+  );
 
   Future<void> retryAnalysis(String id);
 
@@ -222,8 +229,53 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<void> scanLatestNow() async {
-    await _channel.invokeMethod<void>('scanLatestNow');
+  Future<CallRecordingListResult> listCallRecordings({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'listCallRecordings',
+        {'maxItems': maxItems, 'maxAgeDays': maxAgeDays},
+      );
+      if (raw == null) {
+        return const CallRecordingListResult(items: []);
+      }
+      return CallRecordingListResult.fromMap(_asMap(raw));
+    } on MissingPluginException {
+      return const CallRecordingListResult(items: []);
+    }
+  }
+
+  @override
+  Future<StartRecordingAnalysisResult> analyzeSelectedRecording(
+    CallRecordingCandidate candidate,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'analyzeSelectedRecording',
+        candidate.toAnalyzePayload(),
+      );
+      if (raw == null) {
+        return const StartRecordingAnalysisResult(
+          ok: false,
+          message:
+              'Không thể bắt đầu phân tích bản ghi âm này. Vui lòng thử lại.',
+        );
+      }
+      return StartRecordingAnalysisResult.fromMap(_asMap(raw));
+    } on MissingPluginException {
+      return const StartRecordingAnalysisResult(
+        ok: false,
+        message: 'Tính năng phân tích bản ghi âm chỉ khả dụng trên Android.',
+      );
+    } on PlatformException {
+      return const StartRecordingAnalysisResult(
+        ok: false,
+        message:
+            'Không thể bắt đầu phân tích bản ghi âm này. Vui lòng thử lại.',
+      );
+    }
   }
 
   @override

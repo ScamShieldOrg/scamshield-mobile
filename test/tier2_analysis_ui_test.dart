@@ -159,7 +159,15 @@ class _StubCallAnalysisGateway implements CallAnalysisGateway {
   }) async {}
 
   @override
-  Future<void> scanLatestNow() async {}
+  Future<CallRecordingListResult> listCallRecordings({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async => const CallRecordingListResult(items: []);
+
+  @override
+  Future<StartRecordingAnalysisResult> analyzeSelectedRecording(
+    CallRecordingCandidate candidate,
+  ) async => const StartRecordingAnalysisResult(ok: false);
 
   @override
   Future<void> retryAnalysis(String id) async {}
