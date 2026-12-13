@@ -47,6 +47,7 @@ class AndroidPermissionSnapshot {
     required this.callLog,
     required this.audio,
     required this.callScreeningRole,
+    this.callRedirectionRole = AndroidPermissionState.unavailable,
     this.openedSettings = false,
     this.busy = false,
   });
@@ -72,6 +73,7 @@ class AndroidPermissionSnapshot {
   final AndroidPermissionState callLog;
   final AndroidPermissionState audio;
   final AndroidPermissionState callScreeningRole;
+  final AndroidPermissionState callRedirectionRole;
   final bool openedSettings;
   final bool busy;
 
@@ -124,6 +126,7 @@ class AndroidPermissionSnapshot {
     AndroidPermissionState? callLog,
     AndroidPermissionState? audio,
     AndroidPermissionState? callScreeningRole,
+    AndroidPermissionState? callRedirectionRole,
     bool? openedSettings,
     bool? busy,
   }) {
@@ -137,6 +140,7 @@ class AndroidPermissionSnapshot {
       callLog: callLog ?? this.callLog,
       audio: audio ?? this.audio,
       callScreeningRole: callScreeningRole ?? this.callScreeningRole,
+      callRedirectionRole: callRedirectionRole ?? this.callRedirectionRole,
       openedSettings: openedSettings ?? this.openedSettings,
       busy: busy ?? this.busy,
     );
@@ -160,6 +164,9 @@ class AndroidPermissionSnapshot {
       callScreeningRole: AndroidPermissionState.fromWire(
         map['callScreeningRole'],
       ),
+      callRedirectionRole: map.containsKey('callRedirectionRole')
+          ? AndroidPermissionState.fromWire(map['callRedirectionRole'])
+          : AndroidPermissionState.unavailable,
       openedSettings: map['openedSettings'] == true,
       busy: map['busy'] == true,
     );

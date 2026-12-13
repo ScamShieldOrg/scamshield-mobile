@@ -8,6 +8,7 @@ import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
+import com.scamshield.scamshield_mobile.voip.PostCallNotificationContent
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationFormatter
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -105,7 +106,7 @@ class ScamShieldNotificationPublisherTest {
             "Số 0782513469 nằm trong danh sách đen ScamShield.",
             child.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
-        assertNotNull(child.getLargeIcon())
+        assertNull(child.getLargeIcon())
 
         val summarySbn = active.single { it.id == ScamShieldNotificationPublisher.ID_GROUP_SUMMARY }
         assertNull(summarySbn.tag)
@@ -544,5 +545,73 @@ class ScamShieldNotificationPublisherTest {
             .notification
         assertTrue(NotificationCompat.isGroupSummary(summary))
         assertEquals("1 thông báo", summary.extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString())
+    }
+
+    @Test
+    fun blockedOutgoingCallPostsDistinctTagAndVietnameseCopy() {
+        ScamShieldNotificationPublisher.postBlockedOutgoingCall(context, "+84782513469")
+
+        val active = manager.activeNotifications
+        val childSbn = active.single { it.tag == "blocked_outgoing_call:0782513469" }
+        val child = childSbn.notification
+        assertNull(child.getLargeIcon())
+        assertEquals("Đã chặn cuộc gọi đi", child.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(
+            "Số 0782513469 nằm trong danh sách chặn ScamShield. Bạn không thể gọi đi cho số này.",
+            child.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+    }
+
+    @Test
+    fun groupSummaryKeepsBrandColorAndNewerChildrenSortBeforeOlderOnes() {
+        val coordinator = newCoordinator()
+
+        coordinator.postBlockedCall(context, "0782513469")
+        advanceClocks(60_000L)
+        coordinator.postPostCallResult(
+            context = context,
+            recordId = "safe-call-1",
+            content = PostCallNotificationContent(
+                title = "Cuộc gọi an toàn: 0947 979 716",
+                body = "Đã phân tích xong cuộc gọi.",
+                accentColorArgb = ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR,
+                isAlert = false,
+            ),
+        )
+
+        val active = manager.activeNotifications
+        val summary = active.single { it.id == ScamShieldNotificationPublisher.ID_GROUP_SUMMARY }.notification
+        assertEquals(ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR, summary.color)
+
+        val blockedChild = active.single { it.tag == "blocked_call:0782513469" }.notification
+        val safeChild = active.single { it.tag == "post_call:safe-call-1" }.notification
+        assertNotNull(blockedChild.sortKey)
+        assertNotNull(safeChild.sortKey)
+        assertTrue(
+            "Expected newer safe notification sortKey (${safeChild.sortKey}) < older blocked sortKey (${blockedChild.sortKey})",
+            safeChild.sortKey!! < blockedChild.sortKey!!,
+        )
+    }
+
+    @Test
+    fun historyPrunedNotificationPostsCountAndConfiguredTtlDays() {
+        val coordinator = newCoordinator()
+
+        coordinator.postHistoryPruned(context, deletedCount = 0, ttlDays = 7)
+        assertTrue(manager.activeNotifications.isEmpty())
+
+        coordinator.postHistoryPruned(context, deletedCount = 4, ttlDays = 7)
+        val childSbn = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_HISTORY_PRUNED
+        }
+        val child = childSbn.notification
+        assertEquals("history_pruned", childSbn.tag)
+        assertNull(child.getLargeIcon())
+        assertEquals(ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR, child.color)
+        assertEquals("Đã dọn lịch sử cuộc gọi hết hạn", child.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(
+            "Đã tự động xóa 4 cuộc gọi cũ hơn 7 ngày theo cài đặt của bạn.",
+            child.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
     }
 }

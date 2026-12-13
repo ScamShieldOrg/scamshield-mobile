@@ -10,6 +10,7 @@ import com.scamshield.scamshield_mobile.call.db.CallScreeningDatabase
 import com.scamshield.scamshield_mobile.call.db.CallScreeningLogEntity
 import com.scamshield.scamshield_mobile.call.db.CallScreeningSettingsEntity
 import com.scamshield.scamshield_mobile.call.db.DeviceCallScreeningStateEntity
+import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallStore
 import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
@@ -25,6 +26,9 @@ class CallScreeningRepository internal constructor(
     private val legacyAnalyzedPrefsName: String = LEGACY_ANALYZED_V3_PREFS_NAME,
     private val legacyAnalyzedV2PrefsName: String = LEGACY_ANALYZED_V2_PREFS_NAME,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val onExpiredAnalyzedCallsPruned: (deletedCount: Int, ttlDays: Int) -> Unit = { count, ttlDays ->
+        ScamShieldNotificationPublisher.postHistoryPruned(context.applicationContext, count, ttlDays)
+    },
 ) {
     private val appContext = context.applicationContext
     private val dao: CallScreeningDao = database.callScreeningDao()
@@ -118,6 +122,8 @@ class CallScreeningRepository internal constructor(
             val now = clock()
             var previousKey: String? = null
             var changed = false
+            var prunedCount = 0
+            var prunedTtlDays = CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS
 
             AnalyzedCallStore.withStateLock {
                 database.runInTransaction {
@@ -172,7 +178,8 @@ class CallScreeningRepository internal constructor(
                         } else {
                             emptySet()
                         }
-                        pruneExpiredAnalyzedCallsLocked(targetKey, ttlDays, activeIds, now)
+                        prunedTtlDays = ttlDays
+                        prunedCount = pruneExpiredAnalyzedCallsLocked(targetKey, ttlDays, activeIds, now)
                     }
 
                     changed = previousKey != targetKey || claimedAny
@@ -210,6 +217,7 @@ class CallScreeningRepository internal constructor(
                     Log.w(TAG, "ACCOUNT_SWITCH_RECOVERY_FAILED: ${error.message}")
                 }
             }
+            notifyExpiredPrunedIfNeeded(prunedCount, prunedTtlDays)
             if (changed) {
                 notifyListeners()
             }
@@ -247,6 +255,7 @@ class CallScreeningRepository internal constructor(
             val key = normalizeAccountKey(accountKey) ?: return false
             val clamped = CallScreeningSettingsEntity.clampHistoryTtlDays(days)
             val now = clock()
+            var prunedCount = 0
             AnalyzedCallStore.withStateLock {
                 val activeIds = AnalyzedCallStore.activeRecordIdsForAccountLocked(key)
                 database.runInTransaction {
@@ -259,9 +268,10 @@ class CallScreeningRepository internal constructor(
                             updatedAtMs = now,
                         ),
                     )
-                    pruneExpiredAnalyzedCallsLocked(key, clamped, activeIds, now)
+                    prunedCount = pruneExpiredAnalyzedCallsLocked(key, clamped, activeIds, now)
                 }
             }
+            notifyExpiredPrunedIfNeeded(prunedCount, clamped)
             notifyListeners()
             true
         } catch (error: Exception) {
@@ -348,7 +358,81 @@ class CallScreeningRepository internal constructor(
         }
     }
 
-    fun evaluateIncomingCallWithAccount(rawNumber: String?): Pair<String?, CallScreenDecision> {
+    fun setNumbersBlocked(
+        rawNumbers: List<String>,
+        blocked: Boolean,
+        enableScreening: Boolean = blocked,
+    ): List<String> {
+        val normalizedEntries = LinkedHashMap<String, String>()
+        for (raw in rawNumbers) {
+            val trimmed = raw.trim()
+            val canonical = CallNumberMatcher.normalize(trimmed)
+            if (canonical.isNotEmpty() && !normalizedEntries.containsKey(canonical)) {
+                normalizedEntries[canonical] = trimmed
+            }
+        }
+        if (normalizedEntries.isEmpty()) return emptyList()
+        return try {
+            ensureInitialized()
+            val accountKey = getActiveAccountKey() ?: return emptyList()
+            val now = clock()
+            database.runInTransaction {
+                val existingSettings = dao.getSettings(accountKey)
+                val currentEnabled = existingSettings?.enabled ?: true
+                val ttlDays = CallScreeningSettingsEntity.clampHistoryTtlDays(
+                    existingSettings?.analyzedHistoryTtlDays
+                        ?: CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
+                )
+                if (blocked) {
+                    for ((canonical, trimmed) in normalizedEntries) {
+                        dao.upsertBlockedNumber(
+                            BlockedNumberEntity(
+                                accountKey = accountKey,
+                                canonicalNumber = canonical,
+                                rawNumber = trimmed,
+                                createdAtMs = now,
+                                updatedAtMs = now,
+                            ),
+                        )
+                    }
+                } else {
+                    for (canonical in normalizedEntries.keys) {
+                        dao.deleteBlockedNumber(accountKey, canonical)
+                    }
+                }
+                dao.upsertSettings(
+                    CallScreeningSettingsEntity(
+                        accountKey = accountKey,
+                        enabled = if (enableScreening) true else currentEnabled,
+                        analyzedHistoryTtlDays = ttlDays,
+                        updatedAtMs = now,
+                    ),
+                )
+            }
+            notifyListeners()
+            normalizedEntries.keys.toList()
+        } catch (error: Exception) {
+            Log.w(TAG, "SET_NUMBERS_BLOCKED_FAILED: ${error.message}")
+            emptyList()
+        }
+    }
+
+    fun evaluateIncomingCallWithAccount(rawNumber: String?): Pair<String?, CallScreenDecision> =
+        evaluateCallWithAccount(rawNumber, blockedReason = "blacklist_exact_match")
+
+    fun evaluateIncomingCall(rawNumber: String?): CallScreenDecision =
+        evaluateIncomingCallWithAccount(rawNumber).second
+
+    fun evaluateOutgoingCallWithAccount(rawNumber: String?): Pair<String?, CallScreenDecision> =
+        evaluateCallWithAccount(rawNumber, blockedReason = "outgoing_blacklist_exact_match")
+
+    fun evaluateOutgoingCall(rawNumber: String?): CallScreenDecision =
+        evaluateOutgoingCallWithAccount(rawNumber).second
+
+    private fun evaluateCallWithAccount(
+        rawNumber: String?,
+        blockedReason: String,
+    ): Pair<String?, CallScreenDecision> {
         ensureInitialized()
         val normalized = CallNumberMatcher.normalize(rawNumber)
         val accountKey = getActiveAccountKey()
@@ -361,15 +445,12 @@ class CallScreeningRepository internal constructor(
             return accountKey to CallScreenDecision.Allow("", "empty_number")
         }
         val decision = if (dao.isNumberBlocked(accountKey, normalized)) {
-            CallScreenDecision.Block(normalized, "blacklist_exact_match")
+            CallScreenDecision.Block(normalized, blockedReason)
         } else {
             CallScreenDecision.Allow(normalized, "clean_number")
         }
         return accountKey to decision
     }
-
-    fun evaluateIncomingCall(rawNumber: String?): CallScreenDecision =
-        evaluateIncomingCallWithAccount(rawNumber).second
 
     fun appendLog(entry: CallLogEntry, explicitAccountKey: String? = null): Boolean {
         if (entry.reason == REASON_NO_ACTIVE_ACCOUNT) return false
@@ -427,6 +508,7 @@ class CallScreeningRepository internal constructor(
         val key = normalizeAccountKey(accountKey) ?: return emptyList()
         return dao.getBlockedLogs(key, MAX_BLOCKED_LOGS).map { log ->
             mapOf(
+                "id" to log.id,
                 "timestampMs" to log.timestampMs,
                 "rawNumber" to log.rawNumber,
                 "normalizedNumber" to log.normalizedNumber,
@@ -438,15 +520,28 @@ class CallScreeningRepository internal constructor(
     fun deleteBlockedLogsForNumber(
         rawNumber: String,
         accountKey: String? = getActiveAccountKey(),
+        recordIds: List<Long>? = null,
+        maxTimestampMs: Long? = null,
     ): Boolean {
         val canonical = CallNumberMatcher.normalize(rawNumber)
         if (canonical.isEmpty()) return false
         return try {
             ensureInitialized()
             val key = normalizeAccountKey(accountKey) ?: return false
+            val validIds = recordIds?.filter { it > 0L }?.distinct().orEmpty()
             var deleted = 0
             database.runInTransaction {
-                deleted = dao.deleteBlockedLogsForNumber(key, canonical)
+                deleted = when {
+                    validIds.isNotEmpty() -> validIds.chunked(500).sumOf { chunk ->
+                        dao.deleteBlockedLogsForNumberByIds(key, canonical, chunk)
+                    }
+                    maxTimestampMs != null -> dao.deleteBlockedLogsForNumberUpToTimestamp(
+                        key,
+                        canonical,
+                        maxTimestampMs,
+                    )
+                    else -> dao.deleteBlockedLogsForNumber(key, canonical)
+                }
             }
             if (deleted > 0) {
                 notifyListeners()
@@ -501,11 +596,15 @@ class CallScreeningRepository internal constructor(
         ensureInitialized()
         val key = normalizeAccountKey(accountKey) ?: return emptyList()
         var entities: List<AnalyzedCallEntity> = emptyList()
+        var prunedCount = 0
+        var prunedTtlDays = CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS
         database.runInTransaction {
             val ttlDays = resolveTtlDaysLocked(key)
-            pruneExpiredAnalyzedCallsLocked(key, ttlDays, activeRecordIds, clock())
+            prunedTtlDays = ttlDays
+            prunedCount = pruneExpiredAnalyzedCallsLocked(key, ttlDays, activeRecordIds, clock())
             entities = dao.getAnalyzedCalls(key, MAX_ANALYZED_CALLS)
         }
+        notifyExpiredPrunedIfNeeded(prunedCount, prunedTtlDays)
         return entities.mapNotNull(::parseAnalyzedCallEntity)
     }
 
@@ -517,11 +616,15 @@ class CallScreeningRepository internal constructor(
         ensureInitialized()
         val key = normalizeAccountKey(accountKey) ?: return null
         var entity: AnalyzedCallEntity? = null
+        var prunedCount = 0
+        var prunedTtlDays = CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS
         database.runInTransaction {
             val ttlDays = resolveTtlDaysLocked(key)
-            pruneExpiredAnalyzedCallsLocked(key, ttlDays, activeRecordIds, clock())
+            prunedTtlDays = ttlDays
+            prunedCount = pruneExpiredAnalyzedCallsLocked(key, ttlDays, activeRecordIds, clock())
             entity = dao.getAnalyzedCallById(key, id)
         }
+        notifyExpiredPrunedIfNeeded(prunedCount, prunedTtlDays)
         return entity?.let(::parseAnalyzedCallEntity)
     }
 
@@ -535,12 +638,15 @@ class CallScreeningRepository internal constructor(
         val key = normalizeAccountKey(accountKey) ?: return false
         val now = clock()
         var retained = false
+        var prunedCount = 0
+        var prunedTtlDays = CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS
         database.runInTransaction {
             if (normalizeAccountKey(dao.getDeviceState()?.activeAccountKey) != key) {
                 return@runInTransaction
             }
             val ttlDays = resolveTtlDaysLocked(key)
-            pruneExpiredAnalyzedCallsLocked(key, ttlDays, activeRecordIds + record.id, now)
+            prunedTtlDays = ttlDays
+            prunedCount = pruneExpiredAnalyzedCallsLocked(key, ttlDays, activeRecordIds + record.id, now)
             dao.upsertAnalyzedCall(toAnalyzedCallEntity(key, record))
             dao.trimAnalyzedCalls(key, MAX_ANALYZED_CALLS)
             retained = dao.getAnalyzedCallById(key, record.id) != null
@@ -554,6 +660,7 @@ class CallScreeningRepository internal constructor(
                 )
             }
         }
+        notifyExpiredPrunedIfNeeded(prunedCount, prunedTtlDays)
         return retained
     }
 
@@ -670,6 +777,15 @@ class CallScreeningRepository internal constructor(
                 cutoffMs = cutoffMs,
                 excludedIds = activeRecordIds.toList(),
             )
+        }
+    }
+
+    private fun notifyExpiredPrunedIfNeeded(deletedCount: Int, ttlDays: Int) {
+        if (deletedCount <= 0) return
+        try {
+            onExpiredAnalyzedCallsPruned(deletedCount, ttlDays)
+        } catch (error: Exception) {
+            Log.w(TAG, "NOTIFY_HISTORY_PRUNED_FAILED: ${error.message}")
         }
     }
 

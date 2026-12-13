@@ -15,6 +15,7 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_block_dialog.dart';
 import 'package:scamshield_mobile/ui/proto/call_screening_proto_screen.dart';
 import 'package:scamshield_mobile/ui/proto/message_watcher_proto_screen.dart';
 
@@ -216,6 +217,9 @@ class _FakeCallGateway implements CallAnalysisGateway {
   }
 
   @override
+  Future<bool> requestCallRedirectionRole() async => true;
+
+  @override
   Future<bool?> setNumberBlocked(String number, {required bool blocked}) async {
     setBlockedCalls.add((number, blocked));
     final canonical = normalizeCanonicalCallNumber(number);
@@ -232,7 +236,35 @@ class _FakeCallGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> deleteBlockedCallHistory(String number) async => true;
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  }) async {
+    final updated = <String>[];
+    for (final number in numbers) {
+      final result = await setNumberBlocked(number, blocked: blocked);
+      if (result == blocked) {
+        updated.add(normalizeCanonicalCallNumber(number));
+      }
+    }
+    return updated;
+  }
+
+  @override
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async => const RecentCallListResult(items: []);
+
+  @override
+  Future<String?> lookupContactName(String number) async => null;
+
+  @override
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  }) async => true;
 
   @override
   Future<bool> clearBlockedCallHistory() async => true;
@@ -860,6 +892,8 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(kConfirmBlockNumberDialogKey));
       await tester.pumpAndSettle();
 
       expect(callGateway.roleRequestCount, 1);

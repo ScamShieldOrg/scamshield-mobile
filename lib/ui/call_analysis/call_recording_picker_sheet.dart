@@ -273,10 +273,13 @@ class _CallRecordingPickerSheetState extends State<CallRecordingPickerSheet> {
   }
 
   List<CallRecordingCandidate> get _filteredItems {
-    if (_filter == RecordingPickerFilter.unanalyzed) {
-      return _items.where((item) => item.isUnanalyzed).toList(growable: false);
-    }
-    return _items;
+    return switch (_filter) {
+      RecordingPickerFilter.all => _items,
+      RecordingPickerFilter.unanalyzed =>
+        _items.where((item) => item.isUnanalyzed).toList(growable: false),
+      RecordingPickerFilter.analyzed =>
+        _items.where((item) => item.isAnalyzed).toList(growable: false),
+    };
   }
 
   @override
@@ -288,7 +291,6 @@ class _CallRecordingPickerSheetState extends State<CallRecordingPickerSheet> {
     final dividerColor = isDark ? const Color(0xFF233047) : AppTheme.border;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     final visibleItems = _filteredItems;
-    final unanalyzedCount = _items.where((item) => item.isUnanalyzed).length;
 
     return DraggableScrollableSheet(
       key: const Key('call_recording_picker_sheet'),
@@ -324,8 +326,6 @@ class _CallRecordingPickerSheetState extends State<CallRecordingPickerSheet> {
                       isDark: isDark,
                       colors: colors,
                       dividerColor: dividerColor,
-                      totalCount: _items.length,
-                      unanalyzedCount: unanalyzedCount,
                     ),
                   ),
                   if (_loading)
@@ -400,8 +400,6 @@ class _CallRecordingPickerSheetState extends State<CallRecordingPickerSheet> {
     required bool isDark,
     required ColorScheme colors,
     required Color dividerColor,
-    required int totalCount,
-    required int unanalyzedCount,
   }) {
     final skippedCount = _result?.skippedWithoutPhoneCount ?? 0;
     final callLogGranted = _result?.callLogPermissionGranted ?? true;
@@ -459,25 +457,37 @@ class _CallRecordingPickerSheetState extends State<CallRecordingPickerSheet> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(18, 2, 18, 12),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          child: Row(
             children: [
-              _PickerFilterChip(
-                chipKey: const Key('picker_filter_all'),
-                label: 'Tất cả',
-                count: _loading ? null : totalCount,
-                selected: _filter == RecordingPickerFilter.all,
-                onTap: () =>
-                    setState(() => _filter = RecordingPickerFilter.all),
+              Flexible(
+                child: _PickerFilterChip(
+                  chipKey: const Key('picker_filter_all'),
+                  label: 'Tất cả',
+                  selected: _filter == RecordingPickerFilter.all,
+                  onTap: () =>
+                      setState(() => _filter = RecordingPickerFilter.all),
+                ),
               ),
-              _PickerFilterChip(
-                chipKey: const Key('picker_filter_unanalyzed'),
-                label: 'Chưa phân tích',
-                count: _loading ? null : unanalyzedCount,
-                selected: _filter == RecordingPickerFilter.unanalyzed,
-                onTap: () =>
-                    setState(() => _filter = RecordingPickerFilter.unanalyzed),
+              const SizedBox(width: 8),
+              Flexible(
+                child: _PickerFilterChip(
+                  chipKey: const Key('picker_filter_unanalyzed'),
+                  label: 'Chưa phân tích',
+                  selected: _filter == RecordingPickerFilter.unanalyzed,
+                  onTap: () => setState(
+                    () => _filter = RecordingPickerFilter.unanalyzed,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: _PickerFilterChip(
+                  chipKey: const Key('picker_filter_analyzed'),
+                  label: 'Đã phân tích',
+                  selected: _filter == RecordingPickerFilter.analyzed,
+                  onTap: () =>
+                      setState(() => _filter = RecordingPickerFilter.analyzed),
+                ),
               ),
             ],
           ),
@@ -537,8 +547,11 @@ class _CallRecordingPickerSheetState extends State<CallRecordingPickerSheet> {
     required bool isDark,
     required bool hasAnyRecordings,
   }) {
-    final isFiltered =
+    final isUnanalyzedEmpty =
         hasAnyRecordings && _filter == RecordingPickerFilter.unanalyzed;
+    final isAnalyzedEmpty =
+        hasAnyRecordings && _filter == RecordingPickerFilter.analyzed;
+    final isFiltered = isUnanalyzedEmpty || isAnalyzedEmpty;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
@@ -556,16 +569,20 @@ class _CallRecordingPickerSheetState extends State<CallRecordingPickerSheet> {
             ),
             const SizedBox(height: 12),
             Text(
-              isFiltered
+              isUnanalyzedEmpty
                   ? 'Tất cả bản ghi âm đã được phân tích'
+                  : isAnalyzedEmpty
+                  ? 'Chưa có bản ghi âm nào được phân tích'
                   : 'Chưa tìm thấy bản ghi âm cuộc gọi',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
             Text(
-              isFiltered
+              isUnanalyzedEmpty
                   ? 'Chuyển sang mục Tất cả để mở lại kết quả phân tích của các cuộc gọi trước đó.'
+                  : isAnalyzedEmpty
+                  ? 'Chuyển sang mục Tất cả hoặc Chưa phân tích để chọn bản ghi âm cần kiểm tra.'
                   : 'Các bản ghi âm cuộc gọi trong ${widget.maxAgeDays} ngày qua sẽ hiển thị tại đây để bạn chọn phân tích.',
               textAlign: TextAlign.center,
               style: TextStyle(
@@ -593,14 +610,12 @@ class _PickerFilterChip extends StatelessWidget {
   const _PickerFilterChip({
     required this.chipKey,
     required this.label,
-    required this.count,
     required this.selected,
     required this.onTap,
   });
 
   final Key chipKey;
   final String label;
-  final int? count;
   final bool selected;
   final VoidCallback onTap;
 
@@ -615,13 +630,6 @@ class _PickerFilterChip extends StatelessWidget {
     final fg = selected
         ? (isDark ? const Color(0xFFEAF1FF) : Colors.white)
         : colors.onSurfaceVariant;
-    final countBg = selected
-        ? (isDark
-              ? Colors.white.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.18))
-        : (isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : AppTheme.navy.withValues(alpha: 0.08));
 
     return Material(
       color: bg,
@@ -631,41 +639,18 @@ class _PickerFilterChip extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(999),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                  color: fg,
-                ),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: fg,
               ),
-              if (count != null) ...[
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6.5,
-                    vertical: 1.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: countBg,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '$count',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: fg,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),
@@ -994,9 +979,12 @@ class _PickerStatusBadge extends StatelessWidget {
             bg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
             fg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
           } else if (item.verdict == CallVerdict.lowRisk) {
-            label = 'Đã phân tích · An toàn';
-            bg = isDark ? const Color(0xFF1D3352) : const Color(0xFFEAF3FF);
-            fg = isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid;
+            final verified = AppTheme.verifiedColors(
+              isDark ? Brightness.dark : Brightness.light,
+            );
+            label = 'An toàn';
+            bg = verified.background;
+            fg = verified.foreground;
           } else {
             label = 'Đã phân tích · Chưa rõ';
             bg = isDark ? const Color(0xFF232D40) : AppTheme.muted;

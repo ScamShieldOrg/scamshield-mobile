@@ -182,13 +182,38 @@ class _StubCallAnalysisGateway implements CallAnalysisGateway {
   Future<bool> requestCallScreeningRole() async => true;
 
   @override
+  Future<bool> requestCallRedirectionRole() async => true;
+
+  @override
   Future<bool?> setNumberBlocked(
     String number, {
     required bool blocked,
   }) async => blocked;
 
   @override
-  Future<bool> deleteBlockedCallHistory(String number) async => true;
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  }) async => numbers
+      .map(normalizeCanonicalCallNumber)
+      .where((n) => n.isNotEmpty)
+      .toList(growable: false);
+
+  @override
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async => const RecentCallListResult(items: []);
+
+  @override
+  Future<String?> lookupContactName(String number) async => null;
+
+  @override
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  }) async => true;
 
   @override
   Future<bool> clearBlockedCallHistory() async => true;

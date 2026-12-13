@@ -15,6 +15,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
+import com.scamshield.scamshield_mobile.call.RecentCallLogReader
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.permissions.AndroidPermissionCoordinator
 import com.scamshield.scamshield_mobile.permissions.PermissionGrantState
@@ -46,7 +47,9 @@ class MainActivity : FlutterActivity() {
     private var callScreeningListenerRegistered = false
     private var pickerResult: MethodChannel.Result? = null
     private var callScreeningRoleResult: MethodChannel.Result? = null
+    private var callRedirectionRoleResult: MethodChannel.Result? = null
     private var permissionRoleResult: MethodChannel.Result? = null
+    private var permissionRedirectionRoleResult: MethodChannel.Result? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingRequestedPermissions: List<String> = emptyList()
     private var pendingContactsPermissionResult: MethodChannel.Result? = null
@@ -61,6 +64,7 @@ class MainActivity : FlutterActivity() {
     }
     private val pickerRequest = 4101
     private val callScreeningRoleRequest = 4103
+    private val callRedirectionRoleRequest = 4104
     private val runtimePermissionRequest = 4110
     private val contactsPermissionRequest = 4111
 
@@ -215,6 +219,35 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "requestCallRedirectionRole" -> {
+                        val roleState = permissionCoordinator.callRedirectionRoleState()
+                        when {
+                            roleState == PermissionGrantState.GRANTED ||
+                                roleState == PermissionGrantState.UNAVAILABLE -> {
+                                result.success(permissionCoordinator.getStatus())
+                            }
+
+                            isCallRedirectionRoleInFlight() -> {
+                                result.success(permissionCoordinator.getStatus() + ("busy" to true))
+                            }
+
+                            else -> {
+                                val roleIntent = permissionCoordinator.createCallRedirectionRoleIntent()
+                                if (roleIntent == null) {
+                                    result.success(permissionCoordinator.getStatus())
+                                } else {
+                                    permissionRedirectionRoleResult = result
+                                    try {
+                                        startActivityForResult(roleIntent, callRedirectionRoleRequest)
+                                    } catch (_: Exception) {
+                                        permissionRedirectionRoleResult = null
+                                        result.success(permissionCoordinator.getStatus())
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     "openNotificationListenerSettings" -> {
                         result.success(permissionCoordinator.openNotificationListenerSettings())
                     }
@@ -362,6 +395,8 @@ class MainActivity : FlutterActivity() {
                         val notifGranted = permissionCoordinator.hasNotificationPermission()
                         val roleAvailable = permissionCoordinator.isCallScreeningRoleAvailable()
                         val roleHeld = permissionCoordinator.hasCallScreeningRole()
+                        val redirectionRoleAvailable = permissionCoordinator.isCallRedirectionRoleAvailable()
+                        val redirectionRoleHeld = permissionCoordinator.hasCallRedirectionRole()
                         val contactsGranted = permissionCoordinator.hasContactsPermission()
                         val playbackState = AudioPlaybackPlayer.getState()
                         val appCtx = applicationContext
@@ -372,6 +407,15 @@ class MainActivity : FlutterActivity() {
                             val historyTtlDays = callScreeningRepository.getAnalyzedHistoryTtlDays(accountKey)
                             val analyzedCalls = AnalyzedCallStore.readAll(appCtx, accountKey)
                             val blockedCallLogs = callScreeningRepository.readBlockedLogs(accountKey)
+                            val contactNamesByCanonical = RecentCallLogReader.lookupContactNames(
+                                context = appCtx,
+                                rawNumbers = screeningConfig.blacklist + blockedCallLogs.mapNotNull {
+                                    (it["rawNumber"] as? String)?.takeIf { raw -> raw.isNotBlank() }
+                                        ?: (it["normalizedNumber"] as? String)
+                                },
+                                hasContactsPermission = contactsGranted,
+                                hasCallLogPermission = callLogGranted,
+                            )
                             mapOf(
                                 "autoSyncEnabled" to config.autoSyncEnabled,
                                 "apiBaseUrl" to config.apiBaseUrl,
@@ -384,12 +428,15 @@ class MainActivity : FlutterActivity() {
                                 "notificationPermissionGranted" to notifGranted,
                                 "callScreeningRoleAvailable" to roleAvailable,
                                 "callScreeningRoleHeld" to roleHeld,
+                                "callRedirectionRoleAvailable" to redirectionRoleAvailable,
+                                "callRedirectionRoleHeld" to redirectionRoleHeld,
                                 "callScreeningEnabled" to screeningConfig.enabled,
                                 "contactsPermissionGranted" to contactsGranted,
                                 "analyzedCalls" to analyzedCalls,
                                 "playbackState" to playbackState,
                                 "blacklistedNumbers" to screeningConfig.blacklist,
                                 "blockedCallLogs" to blockedCallLogs,
+                                "contactNamesByCanonical" to contactNamesByCanonical,
                             )
                         }
                     }
@@ -409,6 +456,27 @@ class MainActivity : FlutterActivity() {
                                     startActivityForResult(roleIntent, callScreeningRoleRequest)
                                 } catch (_: Exception) {
                                     callScreeningRoleResult = null
+                                    result.success(false)
+                                }
+                            }
+                        }
+                    }
+
+                    "requestCallRedirectionRole" -> {
+                        if (permissionCoordinator.hasCallRedirectionRole()) {
+                            result.success(true)
+                        } else if (isCallRedirectionRoleInFlight()) {
+                            result.error("busy", "Đang yêu cầu quyền chặn cuộc gọi chiều đi.", null)
+                        } else {
+                            val roleIntent = permissionCoordinator.createCallRedirectionRoleIntent()
+                            if (roleIntent == null) {
+                                result.success(false)
+                            } else {
+                                callRedirectionRoleResult = result
+                                try {
+                                    startActivityForResult(roleIntent, callRedirectionRoleRequest)
+                                } catch (_: Exception) {
+                                    callRedirectionRoleResult = null
                                     result.success(false)
                                 }
                             }
@@ -591,8 +659,16 @@ class MainActivity : FlutterActivity() {
                     "deleteBlockedCallHistory" -> {
                         val args = call.arguments as? Map<*, *>
                         val number = (args?.get("number") as? String)?.trim().orEmpty()
+                        val recordIds = (args?.get("recordIds") as? List<*>)
+                            ?.mapNotNull { (it as? Number)?.toLong() }
+                            ?.takeIf { it.isNotEmpty() }
+                        val maxTimestampMs = (args?.get("maxTimestampMs") as? Number)?.toLong()
                         runCallScreeningIo(result, fallbackOnError = { false }) {
-                            callScreeningRepository.deleteBlockedLogsForNumber(number)
+                            callScreeningRepository.deleteBlockedLogsForNumber(
+                                rawNumber = number,
+                                recordIds = recordIds,
+                                maxTimestampMs = maxTimestampMs,
+                            )
                         }
                     }
 
@@ -612,6 +688,57 @@ class MainActivity : FlutterActivity() {
                                 rawNumber = raw,
                                 blocked = blocked,
                                 enableScreening = enableScreening,
+                            )
+                        }
+                    }
+
+                    "setNumbersBlocked" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val numbers = (args?.get("numbers") as? List<*>)
+                            ?.mapNotNull { it?.toString()?.trim() }
+                            ?.filter { it.isNotEmpty() }
+                            ?: emptyList()
+                        val blocked = args?.get("blocked") as? Boolean ?: true
+                        val enableScreening = args?.get("enableScreening") as? Boolean ?: blocked
+                        runCallScreeningIo(result, fallbackOnError = { emptyList<String>() }) {
+                            callScreeningRepository.setNumbersBlocked(
+                                rawNumbers = numbers,
+                                blocked = blocked,
+                                enableScreening = enableScreening,
+                            )
+                        }
+                    }
+
+                    "listRecentCallNumbers" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val maxItems = ((args?.get("maxItems") as? Number)?.toInt() ?: RecentCallLogReader.DEFAULT_MAX_ITEMS)
+                            .coerceIn(1, 50)
+                        val maxAgeDays = ((args?.get("maxAgeDays") as? Number)?.toInt() ?: RecentCallLogReader.DEFAULT_MAX_AGE_DAYS)
+                            .coerceIn(1, 90)
+                        val callLogGranted = permissionCoordinator.hasCallLogPermission()
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runCallScreeningIo(result) {
+                            RecentCallLogReader.queryRecentUniqueCalls(
+                                context = appCtx,
+                                maxItems = maxItems,
+                                maxAgeDays = maxAgeDays,
+                                hasCallLogPermission = callLogGranted,
+                                hasContactsPermission = contactsGranted,
+                            ).toMap()
+                        }
+                    }
+
+                    "lookupContactName" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val number = (args?.get("number") as? String)?.trim().orEmpty()
+                        val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val appCtx = applicationContext
+                        runCallScreeningIo(result, fallbackOnError = { null }) {
+                            RecentCallLogReader.lookupContactName(
+                                context = appCtx,
+                                rawNumber = number,
+                                hasContactsPermission = contactsGranted,
                             )
                         }
                     }
@@ -656,7 +783,9 @@ class MainActivity : FlutterActivity() {
         pendingRequestedPermissions = emptyList()
         pendingContactsPermissionResult = null
         permissionRoleResult = null
+        permissionRedirectionRoleResult = null
         callScreeningRoleResult = null
+        callRedirectionRoleResult = null
         super.onDestroy()
     }
 
@@ -725,6 +854,9 @@ class MainActivity : FlutterActivity() {
 
     private fun isCallScreeningRoleInFlight(): Boolean =
         callScreeningRoleResult != null || permissionRoleResult != null
+
+    private fun isCallRedirectionRoleInFlight(): Boolean =
+        callRedirectionRoleResult != null || permissionRedirectionRoleResult != null
 
     private fun handleNotificationIntent(intent: Intent?) {
         val recordId = intent?.getStringExtra(PostCallAnalysisClient.EXTRA_OPEN_CALL_RECORD_ID)
@@ -809,6 +941,19 @@ class MainActivity : FlutterActivity() {
 
             val permPending = permissionRoleResult
             permissionRoleResult = null
+            permPending?.success(permissionCoordinator.getStatus())
+
+            mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+            return
+        }
+        if (requestCode == callRedirectionRoleRequest) {
+            val held = permissionCoordinator.hasCallRedirectionRole()
+            val voipPending = callRedirectionRoleResult
+            callRedirectionRoleResult = null
+            voipPending?.success(held)
+
+            val permPending = permissionRedirectionRoleResult
+            permissionRedirectionRoleResult = null
             permPending?.success(permissionCoordinator.getStatus())
 
             mainHandler.post { callAnalysisEventSink?.success("records_changed") }

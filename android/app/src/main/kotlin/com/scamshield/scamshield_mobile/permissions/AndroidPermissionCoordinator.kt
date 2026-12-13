@@ -43,6 +43,7 @@ class AndroidPermissionCoordinator(private val activity: Activity) {
             "callLog" to runtimePermissionState(Manifest.permission.READ_CALL_LOG).wireValue,
             "audio" to audioState(sdkInt).wireValue,
             "callScreeningRole" to callScreeningRoleState(sdkInt).wireValue,
+            "callRedirectionRole" to callRedirectionRoleState(sdkInt).wireValue,
         )
     }
 
@@ -133,6 +134,33 @@ class AndroidPermissionCoordinator(private val activity: Activity) {
 
     fun isCallScreeningRoleAvailable(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
         callScreeningRoleState(sdkInt) != PermissionGrantState.UNAVAILABLE
+
+    fun createCallRedirectionRoleIntent(): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val roleManager = activity.getSystemService(RoleManager::class.java) ?: return null
+        if (!roleManager.isRoleAvailable(RoleManager.ROLE_CALL_REDIRECTION)) return null
+        return roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_REDIRECTION)
+    }
+
+    fun callRedirectionRoleState(sdkInt: Int = Build.VERSION.SDK_INT): PermissionGrantState {
+        if (sdkInt < Build.VERSION_CODES.Q) return PermissionGrantState.UNAVAILABLE
+        val roleManager = activity.getSystemService(RoleManager::class.java)
+            ?: return PermissionGrantState.UNAVAILABLE
+        if (!roleManager.isRoleAvailable(RoleManager.ROLE_CALL_REDIRECTION)) {
+            return PermissionGrantState.UNAVAILABLE
+        }
+        return if (roleManager.isRoleHeld(RoleManager.ROLE_CALL_REDIRECTION)) {
+            PermissionGrantState.GRANTED
+        } else {
+            PermissionGrantState.DENIED
+        }
+    }
+
+    fun hasCallRedirectionRole(): Boolean =
+        callRedirectionRoleState() == PermissionGrantState.GRANTED
+
+    fun isCallRedirectionRoleAvailable(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+        callRedirectionRoleState(sdkInt) != PermissionGrantState.UNAVAILABLE
 
     fun hasContactsPermission(): Boolean = isPermissionGranted(Manifest.permission.READ_CONTACTS)
 
