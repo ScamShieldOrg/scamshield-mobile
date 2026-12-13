@@ -15,6 +15,7 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_block_dialog.dart';
 import 'package:scamshield_mobile/ui/proto/call_screening_proto_screen.dart';
 import 'package:scamshield_mobile/ui/proto/message_watcher_proto_screen.dart';
 
@@ -214,6 +215,9 @@ class _FakeCallGateway implements CallAnalysisGateway {
     }
     return callScreeningRoleHeld;
   }
+
+  @override
+  Future<bool> requestCallRedirectionRole() async => true;
 
   @override
   Future<bool?> setNumberBlocked(String number, {required bool blocked}) async {
@@ -860,6 +864,8 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(kConfirmBlockNumberDialogKey));
       await tester.pumpAndSettle();
 
       expect(callGateway.roleRequestCount, 1);

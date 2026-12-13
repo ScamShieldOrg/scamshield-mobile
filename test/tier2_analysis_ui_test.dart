@@ -182,6 +182,9 @@ class _StubCallAnalysisGateway implements CallAnalysisGateway {
   Future<bool> requestCallScreeningRole() async => true;
 
   @override
+  Future<bool> requestCallRedirectionRole() async => true;
+
+  @override
   Future<bool?> setNumberBlocked(
     String number, {
     required bool blocked,

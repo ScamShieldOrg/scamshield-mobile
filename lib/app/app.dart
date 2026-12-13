@@ -343,6 +343,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
             initialCallScreeningRoleAvailable:
                 snapshot.callScreeningRoleAvailable,
             initialCallScreeningRoleHeld: snapshot.callScreeningRoleHeld,
+            initialCallRedirectionRoleAvailable:
+                snapshot.callRedirectionRoleAvailable,
+            initialCallRedirectionRoleHeld: snapshot.callRedirectionRoleHeld,
             initialCallScreeningEnabled: snapshot.callScreeningEnabled,
             initialContactsPermissionGranted:
                 snapshot.contactsPermissionGranted,

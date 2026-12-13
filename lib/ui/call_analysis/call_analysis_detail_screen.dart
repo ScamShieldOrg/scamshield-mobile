@@ -13,6 +13,7 @@ import '../shared/tier2_analysis_model.dart';
 import '../shared/tier2_analysis_panel.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_models.dart';
+import 'call_block_dialog.dart';
 
 class CallAnalysisDetailScreen extends StatefulWidget {
   const CallAnalysisDetailScreen({
@@ -22,6 +23,8 @@ class CallAnalysisDetailScreen extends StatefulWidget {
     this.initialBlacklisted = false,
     this.initialCallScreeningRoleAvailable = true,
     this.initialCallScreeningRoleHeld = false,
+    this.initialCallRedirectionRoleAvailable = true,
+    this.initialCallRedirectionRoleHeld = false,
     this.initialCallScreeningEnabled = true,
     this.initialContactsPermissionGranted = false,
     this.accessToken,
@@ -34,6 +37,8 @@ class CallAnalysisDetailScreen extends StatefulWidget {
   final bool initialBlacklisted;
   final bool initialCallScreeningRoleAvailable;
   final bool initialCallScreeningRoleHeld;
+  final bool initialCallRedirectionRoleAvailable;
+  final bool initialCallRedirectionRoleHeld;
   final bool initialCallScreeningEnabled;
   final bool initialContactsPermissionGranted;
   final String? accessToken;
@@ -54,6 +59,8 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
   late bool _isBlacklisted;
   late bool _callScreeningRoleAvailable;
   late bool _callScreeningRoleHeld;
+  late bool _callRedirectionRoleAvailable;
+  late bool _callRedirectionRoleHeld;
   late bool _callScreeningEnabled;
   late bool _contactsPermissionGranted;
   AudioPlaybackState _playback = const AudioPlaybackState();
@@ -85,6 +92,8 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     _isBlacklisted = widget.initialBlacklisted;
     _callScreeningRoleAvailable = widget.initialCallScreeningRoleAvailable;
     _callScreeningRoleHeld = widget.initialCallScreeningRoleHeld;
+    _callRedirectionRoleAvailable = widget.initialCallRedirectionRoleAvailable;
+    _callRedirectionRoleHeld = widget.initialCallRedirectionRoleHeld;
     _callScreeningEnabled = widget.initialCallScreeningEnabled;
     _contactsPermissionGranted = widget.initialContactsPermissionGranted;
     _syncPlaybackState();
@@ -152,6 +161,8 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
         _isBlacklisted = snapshot.isNumberBlacklisted(_record.callNumber);
         _callScreeningRoleAvailable = snapshot.callScreeningRoleAvailable;
         _callScreeningRoleHeld = snapshot.callScreeningRoleHeld;
+        _callRedirectionRoleAvailable = snapshot.callRedirectionRoleAvailable;
+        _callRedirectionRoleHeld = snapshot.callRedirectionRoleHeld;
         _callScreeningEnabled = snapshot.callScreeningEnabled;
         _contactsPermissionGranted = snapshot.contactsPermissionGranted;
         _playback = snapshot.playbackState;
@@ -247,6 +258,11 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
       case CallBlockState.blockedPendingActivation:
       case CallBlockState.notBlockedReady:
       case CallBlockState.notBlockedNeedsRole:
+        final confirmed = await showBlockNumberConfirmationDialog(
+          context,
+          formattedPhoneNumber: _record.formattedPhoneNumber,
+        );
+        if (!confirmed || !mounted) return;
         await _activateAndBlockNumber();
         return;
     }
@@ -276,6 +292,13 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
             );
           return;
         }
+      }
+
+      if (_callRedirectionRoleAvailable && !_callRedirectionRoleHeld) {
+        final redirectionGranted = await widget.gateway
+            .requestCallRedirectionRole();
+        if (!mounted) return;
+        setState(() => _callRedirectionRoleHeld = redirectionGranted);
       }
 
       final blocked = await widget.gateway.setNumberBlocked(
@@ -310,13 +333,25 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
       }
       await _reloadRecord();
       if (!mounted) return;
+      final missingOutgoingRole =
+          _callRedirectionRoleAvailable && !_callRedirectionRoleHeld;
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
           SnackBar(
             content: Text(
-              'Đã bật chặn tự động cho ${_record.formattedPhoneNumber}.',
+              missingOutgoingRole
+                  ? 'Đã chặn cuộc gọi đến cho ${_record.formattedPhoneNumber}. Cấp quyền chuyển hướng cuộc gọi để chặn cả chiều đi.'
+                  : _callRedirectionRoleAvailable
+                  ? 'Đã bật chặn cuộc gọi đến và đi cho ${_record.formattedPhoneNumber}.'
+                  : 'Đã bật chặn tự động cho ${_record.formattedPhoneNumber}.',
             ),
+            action: missingOutgoingRole
+                ? SnackBarAction(
+                    label: 'Mở cài đặt',
+                    onPressed: _openCallScreeningSettings,
+                  )
+                : null,
           ),
         );
     } catch (_) {

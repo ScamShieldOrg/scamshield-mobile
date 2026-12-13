@@ -998,4 +998,103 @@ class CallScreeningRepositoryTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun evaluateOutgoingCallBlocksBlacklistedNumbersAndRespectsAccountAndEnabledState() {
+        assertTrue(repository.setActiveAccount(null))
+        val noAccountDecision = repository.evaluateOutgoingCall("+84901234567")
+        assertTrue(noAccountDecision is CallScreenDecision.Allow)
+        assertEquals(CallScreeningRepository.REASON_NO_ACTIVE_ACCOUNT, noAccountDecision.reason)
+
+        assertTrue(repository.setActiveAccount("user:outgoing"))
+        assertEquals(true, repository.setNumberBlocked("0901234567", blocked = true))
+
+        val (accountKey, blockedDecision) = repository.evaluateOutgoingCallWithAccount("+84 901 234 567")
+        assertEquals("user:outgoing", accountKey)
+        assertTrue(blockedDecision is CallScreenDecision.Block)
+        assertEquals("0901234567", blockedDecision.normalizedNumber)
+        assertEquals("outgoing_blacklist_exact_match", blockedDecision.reason)
+
+        val cleanDecision = repository.evaluateOutgoingCall("0988777666")
+        assertTrue(cleanDecision is CallScreenDecision.Allow)
+        assertEquals("clean_number", cleanDecision.reason)
+
+        assertTrue(repository.saveConfig(enabled = false, blacklist = listOf("0901234567")))
+        val disabledDecision = repository.evaluateOutgoingCall("0901234567")
+        assertTrue(disabledDecision is CallScreenDecision.Allow)
+        assertEquals("screening_disabled", disabledDecision.reason)
+    }
+
+    @Test
+    fun ttlPruningNotifiesExactDeletedCountAndConfiguredDays() {
+        val prunedEvents = mutableListOf<Pair<Int, Int>>()
+        val notifyingRepo = CallScreeningRepository(
+            context = context,
+            database = database,
+            legacyPrefsName = isolatedLegacyPrefs,
+            legacyAnalyzedPrefsName = isolatedAnalyzedV3Prefs,
+            legacyAnalyzedV2PrefsName = isolatedAnalyzedV2Prefs,
+            clock = { nowMs.get() },
+            onExpiredAnalyzedCallsPruned = { count, days -> prunedEvents.add(count to days) },
+        )
+        assertTrue(notifyingRepo.setActiveAccount("user:ttl-notify"))
+        val oldTs = nowMs.get() - 8L * 86_400_000L
+        notifyingRepo.upsertAnalyzedCall(
+            "user:ttl-notify",
+            AnalyzedCallRecord(
+                id = "old-1",
+                callNumber = "0901111111",
+                direction = "INCOMING",
+                answeredAtMs = oldTs,
+                endedAtMs = oldTs + 10_000L,
+                durationSec = 10,
+                filename = "old1.m4a",
+                audioUri = "",
+                status = AnalyzedCallRecord.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                riskScore = 0.1,
+                tierExecuted = 1,
+                scamType = "",
+                summary = "ok",
+                transcript = "",
+                evidence = emptyList(),
+                sttLatencyMs = 0.0,
+                aiLatencyMs = 0.0,
+                errorMessage = "",
+                updatedAtMs = oldTs,
+            ),
+        )
+        notifyingRepo.upsertAnalyzedCall(
+            "user:ttl-notify",
+            AnalyzedCallRecord(
+                id = "old-2",
+                callNumber = "0902222222",
+                direction = "INCOMING",
+                answeredAtMs = oldTs,
+                endedAtMs = oldTs + 10_000L,
+                durationSec = 10,
+                filename = "old2.m4a",
+                audioUri = "",
+                status = AnalyzedCallRecord.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                riskScore = 0.1,
+                tierExecuted = 1,
+                scamType = "",
+                summary = "ok",
+                transcript = "",
+                evidence = emptyList(),
+                sttLatencyMs = 0.0,
+                aiLatencyMs = 0.0,
+                errorMessage = "",
+                updatedAtMs = oldTs,
+            ),
+        )
+
+        assertTrue(notifyingRepo.setAnalyzedHistoryTtlDays(5, "user:ttl-notify"))
+        assertEquals(listOf(2 to 5), prunedEvents)
+
+        // Second prune with no expired rows should not notify again
+        assertTrue(notifyingRepo.readAnalyzedCalls("user:ttl-notify").isEmpty())
+        assertEquals(listOf(2 to 5), prunedEvents)
+    }
 }

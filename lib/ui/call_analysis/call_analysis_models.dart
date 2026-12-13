@@ -31,11 +31,11 @@ enum CallDirection { incoming, outgoing }
 
 enum CallVerdict { scamRisk, lowRisk, unknown, none }
 
-enum CallFilterTab { all, scam, analyzing }
+enum CallFilterTab { all, scam, safe }
 
 enum RecordingAnalysisState { unanalyzed, analyzing, completed, failed }
 
-enum RecordingPickerFilter { all, unanalyzed }
+enum RecordingPickerFilter { all, unanalyzed, analyzed }
 
 @immutable
 class CallRecordingCandidate {
@@ -148,6 +148,8 @@ class CallRecordingCandidate {
   );
 
   bool get isUnanalyzed => analysisState == RecordingAnalysisState.unanalyzed;
+
+  bool get isAnalyzed => analysisState == RecordingAnalysisState.completed;
 
   bool get isScamRisk =>
       analysisState == RecordingAnalysisState.completed &&
@@ -395,6 +397,9 @@ class AnalyzedCallItem {
   bool get isScamRisk =>
       status == CallAnalysisStatus.completed && verdict == CallVerdict.scamRisk;
 
+  bool get isSafe =>
+      status == CallAnalysisStatus.completed && verdict == CallVerdict.lowRisk;
+
   bool get isAnalyzing => status == CallAnalysisStatus.analyzing;
 
   bool get isRetrying => isAnalyzing && retryAttempt > 0;
@@ -488,7 +493,7 @@ class AnalyzedCallItem {
     return switch (filter) {
       CallFilterTab.all => true,
       CallFilterTab.scam => isScamRisk,
-      CallFilterTab.analyzing => isAnalyzing || isFailed,
+      CallFilterTab.safe => isSafe,
     };
   }
 
@@ -703,6 +708,8 @@ class CallAnalysisSnapshot {
     required this.notificationGranted,
     this.callScreeningRoleAvailable = true,
     this.callScreeningRoleHeld = false,
+    this.callRedirectionRoleAvailable = true,
+    this.callRedirectionRoleHeld = false,
     this.callScreeningEnabled = true,
     this.contactsPermissionGranted = false,
     this.historyTtlDays = kDefaultAnalyzedCallTtlDays,
@@ -722,6 +729,8 @@ class CallAnalysisSnapshot {
   final bool notificationGranted;
   final bool callScreeningRoleAvailable;
   final bool callScreeningRoleHeld;
+  final bool callRedirectionRoleAvailable;
+  final bool callRedirectionRoleHeld;
   final bool callScreeningEnabled;
   final bool contactsPermissionGranted;
   final int historyTtlDays;
@@ -803,6 +812,9 @@ class CallAnalysisSnapshot {
       notificationGranted: map['notificationPermissionGranted'] == true,
       callScreeningRoleAvailable: map['callScreeningRoleAvailable'] != false,
       callScreeningRoleHeld: map['callScreeningRoleHeld'] == true,
+      callRedirectionRoleAvailable:
+          map['callRedirectionRoleAvailable'] != false,
+      callRedirectionRoleHeld: map['callRedirectionRoleHeld'] == true,
       callScreeningEnabled: map['callScreeningEnabled'] != false,
       contactsPermissionGranted: map['contactsPermissionGranted'] == true,
       historyTtlDays: historyTtlDays,
@@ -1128,21 +1140,6 @@ bool _containsRawTechnicalError(String text) {
         : CallAnalysisErrorType.analysis,
     message: trimmed,
   );
-}
-
-String sanitizeCallAnalysisStatus(String rawStatus) {
-  final trimmed = rawStatus.trim();
-  if (trimmed.isEmpty) return '';
-  if (_containsRawNetworkError(trimmed)) {
-    return _callAnalysisNetworkFallbackMessage;
-  }
-  if (_containsRawTechnicalError(trimmed)) {
-    final lower = trimmed.toLowerCase();
-    return _vietnameseNetworkHints.any(lower.contains)
-        ? _callAnalysisNetworkFallbackMessage
-        : _callAnalysisFailureFallbackMessage;
-  }
-  return trimmed;
 }
 
 final _speakerLinePattern = RegExp(

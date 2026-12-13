@@ -26,6 +26,10 @@ class CallScreeningResponder(
     },
 ) {
     fun screenIncomingCall(rawNumber: String?) {
+        screenCall(rawNumber)
+    }
+
+    fun screenCall(rawNumber: String?) {
         val safeRaw = rawNumber.orEmpty()
         val responded = AtomicBoolean(false)
         val startedElapsed = elapsedMs()

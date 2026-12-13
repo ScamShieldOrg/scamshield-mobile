@@ -13,6 +13,7 @@ import 'blocked_calls_history_sheet.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_detail_screen.dart';
 import 'call_analysis_models.dart';
+import 'call_history_ttl_picker.dart';
 import 'call_recording_picker_sheet.dart';
 
 class CallAnalysisScreen extends StatefulWidget {
@@ -254,6 +255,9 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
     final blacklisted = snapshot?.isNumberBlacklisted(item.callNumber) ?? false;
     final screeningRoleAvailable = snapshot?.callScreeningRoleAvailable ?? true;
     final screeningRoleHeld = snapshot?.callScreeningRoleHeld ?? false;
+    final redirectionRoleAvailable =
+        snapshot?.callRedirectionRoleAvailable ?? true;
+    final redirectionRoleHeld = snapshot?.callRedirectionRoleHeld ?? false;
     final screeningEnabled = snapshot?.callScreeningEnabled ?? true;
     final contactsGranted = snapshot?.contactsPermissionGranted ?? false;
     await Navigator.of(context).push(
@@ -264,6 +268,8 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
           initialBlacklisted: blacklisted,
           initialCallScreeningRoleAvailable: screeningRoleAvailable,
           initialCallScreeningRoleHeld: screeningRoleHeld,
+          initialCallRedirectionRoleAvailable: redirectionRoleAvailable,
+          initialCallRedirectionRoleHeld: redirectionRoleHeld,
           initialCallScreeningEnabled: screeningEnabled,
           initialContactsPermissionGranted: contactsGranted,
           accessToken: widget.accessToken,
@@ -692,7 +698,7 @@ class _SegmentedFilterPill extends StatelessWidget {
         children: [
           buildTab(CallFilterTab.all, 'Tất cả'),
           buildTab(CallFilterTab.scam, 'Lừa đảo'),
-          buildTab(CallFilterTab.analyzing, 'Đang xử lý'),
+          buildTab(CallFilterTab.safe, 'An toàn'),
         ],
       ),
     );
@@ -1024,14 +1030,6 @@ class _CallAnalysisSettingsSheetState
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
-    final ttlBadgeBg = isDark
-        ? const Color(0xFF1D3352)
-        : const Color(0xFFEAF3FF);
-    final ttlBadgeFg = isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid;
-    final ttlSliderActive = isDark ? const Color(0xFF89CEFF) : AppTheme.blue;
-    final ttlSliderInactive = isDark
-        ? const Color(0xFF2B3B58)
-        : AppTheme.border;
 
     return AnimatedBuilder(
       animation: widget.permissionController,
@@ -1052,9 +1050,6 @@ class _CallAnalysisSettingsSheetState
             : _snapshot.notificationGranted;
         final showCallScreeningChip =
             usePermSnapshot && !permSnapshot.callScreeningRole.isUnavailable;
-        final sanitizedStatus = sanitizeCallAnalysisStatus(
-          _snapshot.lastScanStatus,
-        );
 
         return Padding(
           padding: EdgeInsets.fromLTRB(18, 0, 18, 22 + bottomInset),
@@ -1063,9 +1058,88 @@ class _CallAnalysisSettingsSheetState
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'Cài đặt phân tích cuộc gọi',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                Row(
+                  children: [
+                    const Flexible(
+                      child: Text(
+                        'Cài đặt phân tích cuộc gọi',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      key: const Key('call_analysis_settings_tooltip'),
+                      triggerMode: TooltipTriggerMode.tap,
+                      showDuration: const Duration(seconds: 6),
+                      preferBelow: true,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      margin: const EdgeInsets.symmetric(horizontal: 20),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF243451)
+                            : AppTheme.navyMid,
+                        borderRadius: BorderRadius.circular(14),
+                        border: isDark
+                            ? Border.all(color: const Color(0xFF3E557B))
+                            : null,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: isDark ? 0.38 : 0.18,
+                            ),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      richMessage: TextSpan(
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          height: 1.45,
+                        ),
+                        children: [
+                          const TextSpan(
+                            text: 'Tự động phân tích sau khi cúp máy\n',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          const TextSpan(
+                            text:
+                                'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.\n\n',
+                          ),
+                          const TextSpan(
+                            text: 'Lưu lịch sử phân tích\n',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          TextSpan(
+                            text:
+                                'Tự động xóa lịch sử phân tích cũ hơn $_historyTtlDays ngày (tối đa 60 bản ghi).',
+                          ),
+                        ],
+                      ),
+                      child: Semantics(
+                        button: true,
+                        label: 'Xem mô tả cài đặt',
+                        child: Padding(
+                          key: const Key(
+                            'call_analysis_settings_tooltip_button',
+                          ),
+                          padding: const EdgeInsets.all(6),
+                          child: Icon(
+                            Icons.info_outline_rounded,
+                            size: 19,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 SwitchListTile(
@@ -1074,126 +1148,33 @@ class _CallAnalysisSettingsSheetState
                     'Tự động phân tích sau khi cúp máy',
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  subtitle: const Text(
-                    'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.',
-                  ),
                   value: _autoSync,
                   onChanged: (value) {
                     setState(() => _autoSync = value);
                     _save();
                   },
                 ),
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF1A2438)
-                        : const Color(0xFFF4F6FB),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: isDark ? const Color(0xFF2B3B58) : AppTheme.border,
-                    ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Lưu lịch sử phân tích',
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              'Lưu lịch sử phân tích',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: ttlBadgeBg,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '$_historyTtlDays ngày',
-                              key: const Key('call_history_ttl_value'),
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: ttlBadgeFg,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Tự động xóa lịch sử phân tích cũ hơn $_historyTtlDays ngày (tối đa 60 bản ghi).',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          height: 1.4,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                      SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          activeTrackColor: ttlSliderActive,
-                          inactiveTrackColor: ttlSliderInactive,
-                          thumbColor: ttlSliderActive,
-                          overlayColor: ttlSliderActive.withValues(alpha: 0.16),
-                          valueIndicatorColor: AppTheme.navyMid,
-                          valueIndicatorTextStyle: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        child: Slider(
-                          key: const Key('call_history_ttl_slider'),
-                          min: kMinAnalyzedCallTtlDays.toDouble(),
-                          max: kMaxAnalyzedCallTtlDays.toDouble(),
-                          divisions:
-                              kMaxAnalyzedCallTtlDays - kMinAnalyzedCallTtlDays,
-                          value: _historyTtlDays.toDouble(),
-                          label: '$_historyTtlDays ngày',
-                          onChanged: (value) {
-                            setState(() {
-                              _historyTtlDays = clampAnalyzedCallTtlDays(
-                                value.round(),
-                              );
-                            });
-                          },
-                          onChangeEnd: (_) => _save(),
-                        ),
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            '$kMinAnalyzedCallTtlDays ngày',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                          Text(
-                            '$kMaxAnalyzedCallTtlDays ngày',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                  trailing: CallHistoryTtlPicker(
+                    value: _historyTtlDays,
+                    minValue: kMinAnalyzedCallTtlDays,
+                    maxValue: kMaxAnalyzedCallTtlDays,
+                    onPreviewChanged: (days) {
+                      final clamped = clampAnalyzedCallTtlDays(days);
+                      if (clamped == _historyTtlDays) return;
+                      setState(() => _historyTtlDays = clamped);
+                    },
+                    onChanged: (days) {
+                      setState(() {
+                        _historyTtlDays = clampAnalyzedCallTtlDays(days);
+                      });
+                      _save();
+                    },
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -1212,16 +1193,6 @@ class _CallAnalysisSettingsSheetState
                       ),
                   ],
                 ),
-                if (sanitizedStatus.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'Trạng thái gần nhất: $sanitizedStatus',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
                 const SizedBox(height: 12),
                 TextButton(
                   onPressed: () async {

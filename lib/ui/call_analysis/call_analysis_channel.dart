@@ -45,6 +45,8 @@ abstract class CallAnalysisGateway {
 
   Future<bool> requestCallScreeningRole();
 
+  Future<bool> requestCallRedirectionRole();
+
   Future<bool?> setNumberBlocked(String number, {required bool blocked});
 
   Future<bool> deleteBlockedCallHistory(String number);
@@ -300,6 +302,18 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   Future<bool> requestCallScreeningRole() async {
     try {
       return (await _channel.invokeMethod<bool>('requestCallScreeningRole')) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> requestCallRedirectionRole() async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'requestCallRedirectionRole',
+          )) ==
           true;
     } on MissingPluginException {
       return false;

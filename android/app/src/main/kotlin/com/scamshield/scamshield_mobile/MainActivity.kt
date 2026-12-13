@@ -46,7 +46,9 @@ class MainActivity : FlutterActivity() {
     private var callScreeningListenerRegistered = false
     private var pickerResult: MethodChannel.Result? = null
     private var callScreeningRoleResult: MethodChannel.Result? = null
+    private var callRedirectionRoleResult: MethodChannel.Result? = null
     private var permissionRoleResult: MethodChannel.Result? = null
+    private var permissionRedirectionRoleResult: MethodChannel.Result? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingRequestedPermissions: List<String> = emptyList()
     private var pendingContactsPermissionResult: MethodChannel.Result? = null
@@ -61,6 +63,7 @@ class MainActivity : FlutterActivity() {
     }
     private val pickerRequest = 4101
     private val callScreeningRoleRequest = 4103
+    private val callRedirectionRoleRequest = 4104
     private val runtimePermissionRequest = 4110
     private val contactsPermissionRequest = 4111
 
@@ -215,6 +218,35 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "requestCallRedirectionRole" -> {
+                        val roleState = permissionCoordinator.callRedirectionRoleState()
+                        when {
+                            roleState == PermissionGrantState.GRANTED ||
+                                roleState == PermissionGrantState.UNAVAILABLE -> {
+                                result.success(permissionCoordinator.getStatus())
+                            }
+
+                            isCallRedirectionRoleInFlight() -> {
+                                result.success(permissionCoordinator.getStatus() + ("busy" to true))
+                            }
+
+                            else -> {
+                                val roleIntent = permissionCoordinator.createCallRedirectionRoleIntent()
+                                if (roleIntent == null) {
+                                    result.success(permissionCoordinator.getStatus())
+                                } else {
+                                    permissionRedirectionRoleResult = result
+                                    try {
+                                        startActivityForResult(roleIntent, callRedirectionRoleRequest)
+                                    } catch (_: Exception) {
+                                        permissionRedirectionRoleResult = null
+                                        result.success(permissionCoordinator.getStatus())
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     "openNotificationListenerSettings" -> {
                         result.success(permissionCoordinator.openNotificationListenerSettings())
                     }
@@ -362,6 +394,8 @@ class MainActivity : FlutterActivity() {
                         val notifGranted = permissionCoordinator.hasNotificationPermission()
                         val roleAvailable = permissionCoordinator.isCallScreeningRoleAvailable()
                         val roleHeld = permissionCoordinator.hasCallScreeningRole()
+                        val redirectionRoleAvailable = permissionCoordinator.isCallRedirectionRoleAvailable()
+                        val redirectionRoleHeld = permissionCoordinator.hasCallRedirectionRole()
                         val contactsGranted = permissionCoordinator.hasContactsPermission()
                         val playbackState = AudioPlaybackPlayer.getState()
                         val appCtx = applicationContext
@@ -384,6 +418,8 @@ class MainActivity : FlutterActivity() {
                                 "notificationPermissionGranted" to notifGranted,
                                 "callScreeningRoleAvailable" to roleAvailable,
                                 "callScreeningRoleHeld" to roleHeld,
+                                "callRedirectionRoleAvailable" to redirectionRoleAvailable,
+                                "callRedirectionRoleHeld" to redirectionRoleHeld,
                                 "callScreeningEnabled" to screeningConfig.enabled,
                                 "contactsPermissionGranted" to contactsGranted,
                                 "analyzedCalls" to analyzedCalls,
@@ -409,6 +445,27 @@ class MainActivity : FlutterActivity() {
                                     startActivityForResult(roleIntent, callScreeningRoleRequest)
                                 } catch (_: Exception) {
                                     callScreeningRoleResult = null
+                                    result.success(false)
+                                }
+                            }
+                        }
+                    }
+
+                    "requestCallRedirectionRole" -> {
+                        if (permissionCoordinator.hasCallRedirectionRole()) {
+                            result.success(true)
+                        } else if (isCallRedirectionRoleInFlight()) {
+                            result.error("busy", "Đang yêu cầu quyền chặn cuộc gọi chiều đi.", null)
+                        } else {
+                            val roleIntent = permissionCoordinator.createCallRedirectionRoleIntent()
+                            if (roleIntent == null) {
+                                result.success(false)
+                            } else {
+                                callRedirectionRoleResult = result
+                                try {
+                                    startActivityForResult(roleIntent, callRedirectionRoleRequest)
+                                } catch (_: Exception) {
+                                    callRedirectionRoleResult = null
                                     result.success(false)
                                 }
                             }
@@ -656,7 +713,9 @@ class MainActivity : FlutterActivity() {
         pendingRequestedPermissions = emptyList()
         pendingContactsPermissionResult = null
         permissionRoleResult = null
+        permissionRedirectionRoleResult = null
         callScreeningRoleResult = null
+        callRedirectionRoleResult = null
         super.onDestroy()
     }
 
@@ -725,6 +784,9 @@ class MainActivity : FlutterActivity() {
 
     private fun isCallScreeningRoleInFlight(): Boolean =
         callScreeningRoleResult != null || permissionRoleResult != null
+
+    private fun isCallRedirectionRoleInFlight(): Boolean =
+        callRedirectionRoleResult != null || permissionRedirectionRoleResult != null
 
     private fun handleNotificationIntent(intent: Intent?) {
         val recordId = intent?.getStringExtra(PostCallAnalysisClient.EXTRA_OPEN_CALL_RECORD_ID)
@@ -809,6 +871,19 @@ class MainActivity : FlutterActivity() {
 
             val permPending = permissionRoleResult
             permissionRoleResult = null
+            permPending?.success(permissionCoordinator.getStatus())
+
+            mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+            return
+        }
+        if (requestCode == callRedirectionRoleRequest) {
+            val held = permissionCoordinator.hasCallRedirectionRole()
+            val voipPending = callRedirectionRoleResult
+            callRedirectionRoleResult = null
+            voipPending?.success(held)
+
+            val permPending = permissionRedirectionRoleResult
+            permissionRedirectionRoleResult = null
             permPending?.success(permissionCoordinator.getStatus())
 
             mainHandler.post { callAnalysisEventSink?.success("records_changed") }
