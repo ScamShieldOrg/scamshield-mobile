@@ -9,6 +9,8 @@ import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/tab_content_reveal.dart';
+import '../shared/tab_skeleton.dart';
 import 'blocked_calls_history_sheet.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_detail_screen.dart';
@@ -520,49 +522,52 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
               ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: _handleListScrollNotification,
-                      child: RefreshIndicator(
-                        onRefresh: () => _refresh(showLoader: false),
-                        child: calls.isEmpty
-                            ? _buildEmptyState(context)
-                            : ListView.separated(
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.only(bottom: 96),
-                                itemCount: calls.length,
-                                separatorBuilder: (_, _) => Divider(
-                                  height: 1,
-                                  indent: 74,
-                                  endIndent: 16,
-                                  color: isDark
-                                      ? const Color(0xFF233047)
-                                      : AppTheme.border,
+                  ? const TabSkeleton()
+                  : TabContentReveal(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _handleListScrollNotification,
+                        child: RefreshIndicator(
+                          onRefresh: () => _refresh(showLoader: false),
+                          child: calls.isEmpty
+                              ? _buildEmptyState(context)
+                              : ListView.separated(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  padding: const EdgeInsets.only(bottom: 96),
+                                  itemCount: calls.length,
+                                  separatorBuilder: (_, _) => Divider(
+                                    height: 1,
+                                    indent: 74,
+                                    endIndent: 16,
+                                    color: isDark
+                                        ? const Color(0xFF233047)
+                                        : AppTheme.border,
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final item = calls[index];
+                                    return Dismissible(
+                                      key: ValueKey('call_row_${item.id}'),
+                                      direction: DismissDirection.endToStart,
+                                      background: Container(
+                                        color: AppTheme.error,
+                                        alignment: Alignment.centerRight,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 22,
+                                        ),
+                                        child: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      onDismissed: (_) => _deleteCall(item),
+                                      child: _CallRecentsRow(
+                                        item: item,
+                                        onTap: () => _openDetail(item),
+                                      ),
+                                    );
+                                  },
                                 ),
-                                itemBuilder: (context, index) {
-                                  final item = calls[index];
-                                  return Dismissible(
-                                    key: ValueKey('call_row_${item.id}'),
-                                    direction: DismissDirection.endToStart,
-                                    background: Container(
-                                      color: AppTheme.error,
-                                      alignment: Alignment.centerRight,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 22,
-                                      ),
-                                      child: const Icon(
-                                        Icons.delete_outline_rounded,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    onDismissed: (_) => _deleteCall(item),
-                                    child: _CallRecentsRow(
-                                      item: item,
-                                      onTap: () => _openDetail(item),
-                                    ),
-                                  );
-                                },
-                              ),
+                        ),
                       ),
                     ),
             ),

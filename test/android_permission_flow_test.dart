@@ -21,13 +21,15 @@ import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_models.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_screen.dart';
 
 class _FakeAuthRepository extends AuthRepository {
-  _FakeAuthRepository({this.restoredSession})
+  _FakeAuthRepository({this.restoredSession, this.pendingRestore})
     : super(storageService: InMemorySessionStorageService());
 
   final AuthSession? restoredSession;
+  final Future<AuthSession?>? pendingRestore;
 
   @override
-  Future<AuthSession?> restoreSession() async => restoredSession;
+  Future<AuthSession?> restoreSession() async =>
+      pendingRestore ?? Future.value(restoredSession);
 }
 
 class _FakePermissionGateway implements AndroidPermissionGateway {
@@ -463,6 +465,7 @@ void main() {
   testWidgets(
     '1. First launch on Android gates HomeScreen with TermsConsentScreen, redirects unauthenticated users to LoginScreen on Xác nhận, and popping returns to HomeScreen',
     (tester) async {
+      final restore = Completer<AuthSession?>();
       final permGateway = _FakePermissionGateway(_androidSnapshot())
         ..onRequestScope = (scope, current) => current.copyWith(
           notifications: AndroidPermissionState.granted,
@@ -473,8 +476,7 @@ void main() {
 
       await tester.pumpWidget(
         ScamShieldApp(
-          authRepository: _FakeAuthRepository(),
-          restoreSessionOnStart: false,
+          authRepository: _FakeAuthRepository(pendingRestore: restore.future),
           permissionGateway: permGateway,
           callAnalysisGateway: callGateway,
         ),
@@ -503,6 +505,15 @@ void main() {
       expect(tester.widget<FilledButton>(confirmFinder).onPressed, isNotNull);
 
       await tester.tap(confirmFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(NavigationBar).hitTestable(), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      restore.complete(null);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(find.byType(NavigationBar).hitTestable(), findsNothing);
       await tester.pumpAndSettle();
 
       expect(permGateway.setTermsAcceptedCalls, 1);
@@ -510,7 +521,8 @@ void main() {
       expect(find.byType(LoginScreen), findsOneWidget);
       expect(find.text('Đăng nhập'), findsWidgets);
 
-      await tester.pageBack();
+      expect(find.byType(BackButton), findsNothing);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
       expect(find.byType(LoginScreen), findsNothing);
@@ -750,7 +762,8 @@ void main() {
       expect(find.text('Khôi phục quyền bảo vệ'), findsNothing);
       expect(find.byType(LoginScreen), findsOneWidget);
 
-      await tester.pageBack();
+      expect(find.byType(BackButton), findsNothing);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
       expect(find.byType(LoginScreen), findsNothing);
@@ -777,7 +790,8 @@ void main() {
       expect(find.text('Khôi phục quyền bảo vệ'), findsNothing);
       expect(find.byType(LoginScreen), findsOneWidget);
 
-      await tester.pageBack();
+      expect(find.byType(BackButton), findsNothing);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
       expect(find.byType(LoginScreen), findsNothing);

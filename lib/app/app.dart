@@ -258,7 +258,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
 
   Future<void> _handleTermsConfirmed() async {
     if (_redirectingToLogin) return;
-    _redirectingToLogin = true;
+    setState(() => _redirectingToLogin = true);
     try {
       final authInit = _authInitFuture;
       if (authInit != null) {
@@ -284,14 +284,18 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       }
       final navigator = _navigatorKey.currentState;
       if (navigator == null) return;
-      await navigator.push<bool>(
-        MaterialPageRoute<bool>(
-          settings: const RouteSettings(name: '/login'),
-          builder: (_) => const LoginScreen(),
+      // Reveal login in the same frame that removes the onboarding overlay.
+      unawaited(
+        navigator.push<bool>(
+          PageRouteBuilder<bool>(
+            settings: const RouteSettings(name: '/login'),
+            transitionDuration: Duration.zero,
+            pageBuilder: (_, _, _) => const LoginScreen(),
+          ),
         ),
       );
     } finally {
-      _redirectingToLogin = false;
+      if (mounted) setState(() => _redirectingToLogin = false);
     }
   }
 
@@ -711,7 +715,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
               animation: _permissionController,
               builder: (context, _) {
                 final blocked = _isPermissionGateBlocking;
-                if (!blocked) {
+                if (!blocked && !_redirectingToLogin) {
                   return base;
                 }
                 return Stack(
@@ -722,7 +726,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
                       ),
                     ),
                     Positioned.fill(
-                      child: _permissionController.initialized
+                      child: blocked && _permissionController.initialized
                           ? TermsConsentScreen(
                               controller: _permissionController,
                               onConfirmed: _handleTermsConfirmed,

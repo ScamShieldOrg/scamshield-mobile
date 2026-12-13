@@ -9,6 +9,8 @@ import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/tab_content_reveal.dart';
+import '../shared/tab_skeleton.dart';
 import 'add_watched_sms_sender_sheet.dart';
 import 'sms_analysis_channel.dart';
 import 'sms_analysis_models.dart';
@@ -561,52 +563,55 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
               ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: _handleListScrollNotification,
-                      child: RefreshIndicator(
-                        onRefresh: () => _refresh(showLoader: false),
-                        child: senders.isEmpty
-                            ? _buildEmptyState(context)
-                            : ListView.separated(
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.only(bottom: 96),
-                                itemCount: senders.length,
-                                separatorBuilder: (_, _) => Divider(
-                                  height: 1,
-                                  indent: 74,
-                                  endIndent: 16,
-                                  color: isDark
-                                      ? const Color(0xFF233047)
-                                      : AppTheme.border,
+                  ? const TabSkeleton()
+                  : TabContentReveal(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _handleListScrollNotification,
+                        child: RefreshIndicator(
+                          onRefresh: () => _refresh(showLoader: false),
+                          child: senders.isEmpty
+                              ? _buildEmptyState(context)
+                              : ListView.separated(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  padding: const EdgeInsets.only(bottom: 96),
+                                  itemCount: senders.length,
+                                  separatorBuilder: (_, _) => Divider(
+                                    height: 1,
+                                    indent: 74,
+                                    endIndent: 16,
+                                    color: isDark
+                                        ? const Color(0xFF233047)
+                                        : AppTheme.border,
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final sender = senders[index];
+                                    return Dismissible(
+                                      key: ValueKey(
+                                        'watched_sender_dismiss_${sender.canonicalSender}',
+                                      ),
+                                      direction: DismissDirection.endToStart,
+                                      confirmDismiss: (_) =>
+                                          _confirmAndRemoveSender(sender),
+                                      background: Container(
+                                        color: AppTheme.error,
+                                        alignment: Alignment.centerRight,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 22,
+                                        ),
+                                        child: const Icon(
+                                          Icons.notifications_off_outlined,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      child: _WatchedSmsSenderRow(
+                                        sender: sender,
+                                        onTap: () => _openSenderThread(sender),
+                                      ),
+                                    );
+                                  },
                                 ),
-                                itemBuilder: (context, index) {
-                                  final sender = senders[index];
-                                  return Dismissible(
-                                    key: ValueKey(
-                                      'watched_sender_dismiss_${sender.canonicalSender}',
-                                    ),
-                                    direction: DismissDirection.endToStart,
-                                    confirmDismiss: (_) =>
-                                        _confirmAndRemoveSender(sender),
-                                    background: Container(
-                                      color: AppTheme.error,
-                                      alignment: Alignment.centerRight,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 22,
-                                      ),
-                                      child: const Icon(
-                                        Icons.notifications_off_outlined,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    child: _WatchedSmsSenderRow(
-                                      sender: sender,
-                                      onTap: () => _openSenderThread(sender),
-                                    ),
-                                  );
-                                },
-                              ),
+                        ),
                       ),
                     ),
             ),

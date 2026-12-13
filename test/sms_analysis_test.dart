@@ -25,6 +25,8 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/dispute/submit_dispute_screen.dart';
 import 'package:scamshield_mobile/ui/shared/guest_menu.dart';
+import 'package:scamshield_mobile/ui/shared/tab_content_reveal.dart';
+import 'package:scamshield_mobile/ui/shared/tab_skeleton.dart';
 import 'package:scamshield_mobile/ui/shared/scamshield_navigation.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_detail_screen.dart';
@@ -163,8 +165,11 @@ class _FakeSmsAnalysisGateway implements SmsAnalysisGateway {
   @override
   Stream<String> get events => _events.stream;
 
+  Completer<void>? pendingStatus;
+
   @override
   Future<SmsAnalysisSnapshot> getStatus() async {
+    if (pendingStatus != null) await pendingStatus!.future;
     return SmsAnalysisSnapshot(
       smsEnabled: smsEnabled,
       zaloEnabled: zaloEnabled,
@@ -483,6 +488,13 @@ class _FakeAuthRepository extends AuthRepository {
         ),
         storageService: InMemorySessionStorageService(),
       );
+
+  final checks = <Completer<void>>[];
+
+  @override
+  Future<void> verifySession(String accessToken) => checks.isEmpty
+      ? super.verifySession(accessToken)
+      : checks.removeAt(0).future;
 
   final AuthSession? restoredSession;
   final Future<AuthSession?> Function()? onRestoreSession;
@@ -1530,6 +1542,72 @@ void main() {
         expect(saved.zaloWhitelist, ['Gia đình', 'Mẹ', 'Công ty']);
       },
     );
+
+    testWidgets('Tabs switch before verification and ignore late results', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final report = Completer<void>();
+      final sms = Completer<void>();
+      final repo = _FakeAuthRepository()..checks.addAll([report, sms]);
+      final auth = AuthState(authRepository: repo)
+        ..setAuthenticatedSession(
+          const AuthSession(accessToken: 'jwt-member', user: registeredUser),
+        );
+      final status = Completer<void>();
+      final gateway = _FakeSmsAnalysisGateway()..pendingStatus = status;
+      addTearDown(gateway.dispose);
+      addTearDown(auth.dispose);
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: auth,
+          child: Provider<SmsAnalysisGateway>.value(
+            value: gateway,
+            child: const MaterialApp(
+              home: Scaffold(
+                bottomNavigationBar: ScamShieldNavigation(
+                  selected: ScamShieldTab.check,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (final tab in [ScamShieldTab.report, ScamShieldTab.smsAnalysis]) {
+        await tester.tap(find.byType(NavigationDestination).at(tab.index));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<NavigationBar>(find.byType(NavigationBar))
+              .selectedIndex,
+          tab.index,
+        );
+        expect(find.byType(TabSkeleton), findsOneWidget);
+      }
+      expect(find.byType(SmsAnalysisScreen), findsNothing);
+      sms.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(SmsAnalysisScreen), findsOneWidget);
+      expect(find.byType(TabSkeleton), findsOneWidget);
+      report.complete();
+      status.complete();
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      final fade = find
+          .descendant(
+            of: find.byType(TabContentReveal),
+            matching: find.byType(Opacity),
+          )
+          .first;
+      expect(tester.widget<Opacity>(fade).opacity, inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Opacity>(fade).opacity, 1);
+      expect(find.byType(TabSkeleton), findsNothing);
+      expect(find.byType(SmsAnalysisScreen), findsOneWidget);
+    });
 
     testWidgets(
       '6. Navigation shows Tin nhắn tab instead of Khiếu nại, GuestMenu opens SubmitDisputeScreen, and ScamShieldApp handles auth sync + SMS deep-link',
