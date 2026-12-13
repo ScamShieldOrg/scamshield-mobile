@@ -1748,7 +1748,6 @@ class _SwipeableBlockedHistoryItemState
         onHeaderHeightChanged: _handleHeaderHeightChanged,
         onTap: widget.onTap,
         onToggleBlock: widget.onToggleBlock,
-        onDelete: widget.onDismissed,
       ),
     );
   }
@@ -1803,7 +1802,6 @@ class _BlockedHistoryRow extends StatelessWidget {
     required this.onHeaderHeightChanged,
     required this.onTap,
     required this.onToggleBlock,
-    required this.onDelete,
   });
 
   final BlockedCallHistoryGroup group;
@@ -1813,7 +1811,6 @@ class _BlockedHistoryRow extends StatelessWidget {
   final ValueChanged<double> onHeaderHeightChanged;
   final VoidCallback onTap;
   final VoidCallback onToggleBlock;
-  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -1873,16 +1870,44 @@ class _BlockedHistoryRow extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          group.formattedPhoneNumber,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            color: colors.onSurface,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                group.formattedPhoneNumber,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: colors.onSurface,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Semantics(
+                              label: '${group.blockedCount} lần chặn',
+                              excludeSemantics: true,
+                              child: Text(
+                                '(${group.blockedCount})',
+                                key: Key(
+                                  'blocked_history_count_${group.canonicalNumber}',
+                                ),
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                  color: dangerColor,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 5),
                         Container(
@@ -1920,59 +1945,17 @@ class _BlockedHistoryRow extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Semantics(
-                            label: '${group.blockedCount} lần chặn',
-                            excludeSemantics: true,
-                            child: Text(
-                              '${group.blockedCount}',
-                              key: Key(
-                                'blocked_history_count_${group.canonicalNumber}',
-                              ),
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w800,
-                                color: dangerColor,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          AnimatedRotation(
-                            turns: isExpanded ? 0.5 : 0.0,
-                            duration: const Duration(milliseconds: 180),
-                            curve: Curves.easeOutCubic,
-                            child: Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 20,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                      AnimatedRotation(
+                        turns: isExpanded ? 0.5 : 0.0,
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 20,
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
                     ],
-                  ),
-                  const SizedBox(width: 2),
-                  IconButton(
-                    key: Key('blocked_history_delete_${group.canonicalNumber}'),
-                    tooltip:
-                        'Xóa lịch sử chặn của ${group.formattedPhoneNumber}',
-                    onPressed: mutating ? null : onDelete,
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    padding: EdgeInsets.zero,
-                    icon: Icon(
-                      Icons.delete_outline_rounded,
-                      size: 20,
-                      color: colors.onSurfaceVariant,
-                    ),
                   ),
                 ],
               ),
