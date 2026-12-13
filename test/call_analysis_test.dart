@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/app.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
@@ -16,6 +17,7 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_recording_picker_sheet.dart';
 import 'package:scamshield_mobile/ui/shared/scamshield_navigation.dart';
 
 class _DelayedAuthRepository extends AuthRepository {
@@ -42,6 +44,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     required List<AnalyzedCallItem> initialCalls,
     List<String> blacklist = const [],
     List<BlockedCallLogEntry> blockedCallLogs = const [],
+    this.recordingListResult = const CallRecordingListResult(items: []),
     this.pendingOpenCallId,
     this.pendingOpenBlockedHistory,
     this.callScreeningRoleHeld = true,
@@ -55,6 +58,19 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   final List<AnalyzedCallItem> _calls;
   final List<String> _blacklist;
   final List<BlockedCallLogEntry> _blockedCallLogs;
+  CallRecordingListResult recordingListResult;
+  Future<CallRecordingListResult> Function(int maxItems, int maxAgeDays)?
+  onListCallRecordings;
+  Future<StartRecordingAnalysisResult> Function(
+    CallRecordingCandidate candidate,
+  )?
+  onAnalyzeSelectedRecording;
+  final List<({int maxItems, int maxAgeDays})> listRecordingsCalls = [];
+  final List<CallRecordingCandidate> analyzedCandidates = [];
+  final List<String> playAudioRecordIds = [];
+  int pauseAudioCount = 0;
+  int resumeAudioCount = 0;
+  int stopAudioCount = 0;
   String? pendingOpenCallId;
   PendingBlockedHistoryRequest? pendingOpenBlockedHistory;
   bool callScreeningRoleAvailable = true;
@@ -88,6 +104,17 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     _calls
       ..clear()
       ..addAll(next);
+  }
+
+  void setRecordingListResult(CallRecordingListResult next) {
+    recordingListResult = next;
+  }
+
+  void setPlaybackState(AudioPlaybackState next, {bool emit = true}) {
+    _playback = next;
+    if (emit) {
+      emitEvent('playback_changed');
+    }
   }
 
   void updateCalls(List<AnalyzedCallItem> next) {
@@ -174,7 +201,56 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   }) async {}
 
   @override
-  Future<void> scanLatestNow() async {}
+  Future<CallRecordingListResult> listCallRecordings({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async {
+    listRecordingsCalls.add((maxItems: maxItems, maxAgeDays: maxAgeDays));
+    if (onListCallRecordings != null) {
+      return onListCallRecordings!(maxItems, maxAgeDays);
+    }
+    return recordingListResult;
+  }
+
+  @override
+  Future<StartRecordingAnalysisResult> analyzeSelectedRecording(
+    CallRecordingCandidate candidate,
+  ) async {
+    analyzedCandidates.add(candidate);
+    if (onAnalyzeSelectedRecording != null) {
+      return onAnalyzeSelectedRecording!(candidate);
+    }
+    final admitted = AnalyzedCallItem(
+      id: 'admitted-${candidate.id}',
+      callNumber: candidate.callNumber,
+      direction: candidate.direction,
+      answeredAtMs: candidate.callTimestampMs,
+      endedAtMs: candidate.endedAtMs,
+      durationSec: candidate.durationSec,
+      filename: candidate.displayName,
+      audioUri: candidate.audioUri,
+      status: CallAnalysisStatus.analyzing,
+      uploadProgress: 0.23,
+      verdict: CallVerdict.none,
+      riskScore: 0,
+      tierExecuted: 0,
+      scamType: '',
+      summary: '',
+      transcript: '',
+      evidence: const [],
+      sttLatencyMs: 0,
+      aiLatencyMs: 0,
+      errorMessage: '',
+      updatedAtMs: candidate.lastModifiedMs,
+    );
+    _calls.insert(0, admitted);
+    return StartRecordingAnalysisResult(
+      ok: true,
+      alreadyExists: false,
+      recordId: admitted.id,
+      record: admitted,
+    );
+  }
 
   @override
   Future<void> retryAnalysis(String id) async {}
@@ -261,6 +337,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     required String filename,
     double speed = 1.0,
   }) async {
+    playAudioRecordIds.add(recordId);
     _playback = AudioPlaybackState(
       recordId: recordId,
       audioUri: audioUri,
@@ -275,6 +352,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
 
   @override
   Future<AudioPlaybackState> pauseAudio() async {
+    pauseAudioCount += 1;
     _playback = AudioPlaybackState(
       recordId: _playback.recordId,
       audioUri: _playback.audioUri,
@@ -289,6 +367,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
 
   @override
   Future<AudioPlaybackState> resumeAudio() async {
+    resumeAudioCount += 1;
     _playback = AudioPlaybackState(
       recordId: _playback.recordId,
       audioUri: _playback.audioUri,
@@ -334,6 +413,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
 
   @override
   Future<AudioPlaybackState> stopAudio() async {
+    stopAudioCount += 1;
     _playback = const AudioPlaybackState();
     return _playback;
   }
@@ -2259,4 +2339,631 @@ void main() {
       );
     },
   );
+
+  group('CallRecordingPickerSheet & manual recording picker', () {
+    CallRecordingCandidate sampleCandidate({
+      required String id,
+      required String callNumber,
+      String contactName = '',
+      CallDirection direction = CallDirection.incoming,
+      required int callTimestampMs,
+      int durationSec = 42,
+      RecordingAnalysisState analysisState = RecordingAnalysisState.unanalyzed,
+      String existingRecordId = '',
+      CallVerdict verdict = CallVerdict.none,
+    }) {
+      return CallRecordingCandidate(
+        id: id,
+        audioUri: 'content://media/external/audio/media/$id',
+        displayName: 'Call_${callNumber}_$id.m4a',
+        sizeBytes: 128000,
+        lastModifiedMs: callTimestampMs + durationSec * 1000,
+        relativePath: 'Recordings/Call/',
+        sourceMode: 'MEDIA_STORE',
+        callNumber: callNumber,
+        contactName: contactName,
+        direction: direction,
+        callTimestampMs: callTimestampMs,
+        endedAtMs: callTimestampMs + durationSec * 1000,
+        durationSec: durationSec,
+        analysisState: analysisState,
+        existingRecordId: existingRecordId,
+        verdict: verdict,
+      );
+    }
+
+    test(
+      'MethodChannelCallAnalysisGateway listCallRecordings and analyzeSelectedRecording match exact wire contract',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        const methodChannelName = 'scamshield/voip_shield';
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        Map<Object?, Object?>? lastListArgs;
+        Map<Object?, Object?>? lastAnalyzeArgs;
+
+        messenger.setMockMethodCallHandler(
+          const MethodChannel(methodChannelName),
+          (call) async {
+            if (call.method == 'listCallRecordings') {
+              lastListArgs = call.arguments as Map<Object?, Object?>?;
+              return <String, Object?>{
+                'callLogPermissionGranted': false,
+                'skippedWithoutPhoneCount': 3,
+                'items': [
+                  <String, Object?>{
+                    'id': 'rec-cand-1',
+                    'audioUri': 'content://media/external/audio/media/501',
+                    'displayName': 'Call_0947979716.m4a',
+                    'sizeBytes': 65432,
+                    'lastModifiedMs': 1765500045000,
+                    'relativePath': 'Recordings/Call/',
+                    'sourceMode': 'SAF',
+                    'callNumber': '0947979716',
+                    'contactName': 'Anh Minh',
+                    'direction': 'OUTGOING',
+                    'callTimestampMs': 1765500000000,
+                    'endedAtMs': 1765500045000,
+                    'durationSec': 45,
+                    'analysisState': 'UNANALYZED',
+                    'existingRecordId': '',
+                    'verdict': '',
+                  },
+                ],
+              };
+            }
+            if (call.method == 'analyzeSelectedRecording') {
+              lastAnalyzeArgs = call.arguments as Map<Object?, Object?>?;
+              return <String, Object?>{
+                'ok': true,
+                'alreadyExists': false,
+                'recordId': 'call-501',
+                'code': '',
+                'message': '',
+                'record': <String, Object?>{
+                  'id': 'call-501',
+                  'callNumber': '0947979716',
+                  'direction': 'OUTGOING',
+                  'answeredAtMs': 1765500000000,
+                  'endedAtMs': 1765500045000,
+                  'durationSec': 45,
+                  'filename': 'Call_0947979716.m4a',
+                  'audioUri': 'content://media/external/audio/media/501',
+                  'status': 'ANALYZING',
+                  'analysisPhase': 'UPLOADING',
+                  'uploadProgress': 0.12,
+                  'verdict': '',
+                  'updatedAtMs': 1765500045000,
+                },
+              };
+            }
+            return null;
+          },
+        );
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(
+            const MethodChannel(methodChannelName),
+            null,
+          ),
+        );
+
+        const gateway = MethodChannelCallAnalysisGateway();
+        final listResult = await gateway.listCallRecordings();
+        expect(lastListArgs, {'maxItems': 20, 'maxAgeDays': 30});
+        expect(listResult.callLogPermissionGranted, isFalse);
+        expect(listResult.skippedWithoutPhoneCount, 3);
+        expect(listResult.items.length, 1);
+
+        final candidate = listResult.items.first;
+        expect(candidate.id, 'rec-cand-1');
+        expect(candidate.displayTitle, 'Anh Minh');
+        expect(candidate.formattedPhoneNumber, '0947 979 716');
+        expect(candidate.direction, CallDirection.outgoing);
+        expect(candidate.directionLabel, 'Cuộc gọi đi');
+        expect(candidate.isUnanalyzed, isTrue);
+        expect(candidate.isScamRisk, isFalse);
+
+        final startResult = await gateway.analyzeSelectedRecording(candidate);
+        expect(lastAnalyzeArgs, {
+          'audioUri': 'content://media/external/audio/media/501',
+          'displayName': 'Call_0947979716.m4a',
+          'sizeBytes': 65432,
+          'lastModifiedMs': 1765500045000,
+          'relativePath': 'Recordings/Call/',
+          'sourceMode': 'SAF',
+          'callNumber': '0947979716',
+          'direction': 'OUTGOING',
+          'answeredAtMs': 1765500000000,
+          'endedAtMs': 1765500045000,
+          'durationSec': 45,
+        });
+        expect(startResult.ok, isTrue);
+        expect(startResult.alreadyExists, isFalse);
+        expect(startResult.recordId, 'call-501');
+        expect(startResult.record, isNotNull);
+        expect(startResult.record!.isAnalyzing, isTrue);
+
+        const rawError = StartRecordingAnalysisResult(
+          ok: false,
+          code: 'store_evicted',
+          message: 'SocketException: http://127.0.0.1:8080 failed',
+        );
+        expect(
+          rawError.displayErrorMessage,
+          isNot(contains('SocketException')),
+        );
+        expect(rawError.displayErrorMessage, isNot(contains('127.0.0.1')));
+
+        messenger.setMockMethodCallHandler(
+          const MethodChannel(methodChannelName),
+          null,
+        );
+        final fallbackList = await gateway.listCallRecordings();
+        expect(fallbackList.items, isEmpty);
+        final fallbackStart = await gateway.analyzeSelectedRecording(candidate);
+        expect(fallbackStart.ok, isFalse);
+      },
+    );
+
+    testWidgets(
+      'CallRecordingPickerSheet orders newest-first, filters All vs Unanalyzed, and renders cleanly on 320px dark & light screens',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(320, 760));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final baseMs = DateTime(2026, 12, 12, 10, 0).millisecondsSinceEpoch;
+        final olderUnanalyzed = sampleCandidate(
+          id: 'cand-old',
+          callNumber: '0911222333',
+          callTimestampMs: baseMs - 3600 * 1000,
+          analysisState: RecordingAnalysisState.unanalyzed,
+        );
+        final newestScam = sampleCandidate(
+          id: 'cand-new',
+          callNumber: '0947979716',
+          contactName: 'Người gọi giả danh',
+          callTimestampMs: baseMs,
+          analysisState: RecordingAnalysisState.completed,
+          existingRecordId: 'rec-scam-1',
+          verdict: CallVerdict.scamRisk,
+        );
+        final middleSafe = sampleCandidate(
+          id: 'cand-mid',
+          callNumber: '0988777666',
+          callTimestampMs: baseMs - 1800 * 1000,
+          analysisState: RecordingAnalysisState.completed,
+          existingRecordId: 'rec-safe-1',
+          verdict: CallVerdict.lowRisk,
+        );
+
+        final gateway = _FakeCallAnalysisGateway(
+          initialCalls: const [],
+          recordingListResult: CallRecordingListResult(
+            items: [olderUnanalyzed, newestScam, middleSafe],
+          ),
+        );
+        addTearDown(gateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: CallAnalysisScreen(gateway: gateway),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final pickerBtn = find.byKey(const Key('call_analysis_refresh_button'));
+        expect(
+          find.descendant(
+            of: pickerBtn,
+            matching: find.byIcon(Icons.audio_file_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester.widget<IconButton>(pickerBtn).tooltip,
+          'Chọn bản ghi âm để phân tích',
+        );
+
+        await tester.tap(pickerBtn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Chọn bản ghi âm để phân tích'), findsOneWidget);
+        expect(gateway.listRecordingsCalls.single, (
+          maxItems: 20,
+          maxAgeDays: 30,
+        ));
+
+        final newestTop = tester
+            .getTopLeft(find.byKey(const Key('picker_recording_row_cand-new')))
+            .dy;
+        final middleTop = tester
+            .getTopLeft(find.byKey(const Key('picker_recording_row_cand-mid')))
+            .dy;
+        final oldestTop = tester
+            .getTopLeft(find.byKey(const Key('picker_recording_row_cand-old')))
+            .dy;
+        expect(newestTop, lessThan(middleTop));
+        expect(middleTop, lessThan(oldestTop));
+
+        expect(find.text('Người gọi giả danh'), findsOneWidget);
+        expect(find.text('Nguy cơ lừa đảo'), findsOneWidget);
+        expect(find.text('Đã phân tích · An toàn'), findsOneWidget);
+        expect(find.text('Chưa phân tích'), findsWidgets);
+
+        await tester.tap(find.byKey(const Key('picker_filter_unanalyzed')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('picker_recording_row_cand-old')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('picker_recording_row_cand-new')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('picker_recording_row_cand-mid')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const Key('picker_filter_all')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('picker_recording_row_cand-new')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'CallRecordingPickerSheet previews audio inline with play/pause/live progress and stops audio on close',
+      (tester) async {
+        final baseMs = DateTime(2026, 12, 12, 11, 0).millisecondsSinceEpoch;
+        final cand = sampleCandidate(
+          id: 'prev-1',
+          callNumber: '0947979716',
+          callTimestampMs: baseMs,
+          durationSec: 18,
+        );
+        final gateway = _FakeCallAnalysisGateway(
+          initialCalls: const [],
+          recordingListResult: CallRecordingListResult(items: [cand]),
+        );
+        addTearDown(gateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark,
+            home: CallAnalysisScreen(gateway: gateway),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('call_analysis_refresh_button')));
+        await tester.pumpAndSettle();
+
+        final previewBtn = find.byKey(const Key('picker_preview_prev-1'));
+        expect(previewBtn, findsOneWidget);
+
+        await tester.tap(previewBtn);
+        await tester.pump();
+        expect(gateway.playAudioRecordIds, ['prev-1']);
+        expect(
+          find.descendant(
+            of: previewBtn,
+            matching: find.byIcon(Icons.pause_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('00:02 / 00:18'), findsOneWidget);
+
+        gateway.setPlaybackState(
+          const AudioPlaybackState(
+            recordId: 'prev-1',
+            audioUri: 'content://media/external/audio/media/prev-1',
+            isPlaying: true,
+            isPaused: false,
+            positionMs: 7000,
+            durationMs: 18000,
+          ),
+        );
+        await tester.pump();
+        expect(find.text('00:07 / 00:18'), findsOneWidget);
+
+        await tester.tap(previewBtn);
+        await tester.pump();
+        expect(gateway.pauseAudioCount, 1);
+        expect(
+          find.descendant(
+            of: previewBtn,
+            matching: find.byIcon(Icons.play_arrow_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(previewBtn);
+        await tester.pump();
+        expect(gateway.resumeAudioCount, 1);
+
+        await tester.tap(find.byKey(const Key('picker_close_button')));
+        await tester.pumpAndSettle();
+        expect(gateway.stopAudioCount, 1);
+        expect(find.text('Chọn bản ghi âm để phân tích'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Tapping an unanalyzed recording stops preview, calls analyzeSelectedRecording, refreshes list, and opens CallAnalysisDetailScreen',
+      (tester) async {
+        final baseMs = DateTime(2026, 12, 12, 12, 0).millisecondsSinceEpoch;
+        final unanalyzed = sampleCandidate(
+          id: 'u-100',
+          callNumber: '0933444555',
+          callTimestampMs: baseMs,
+          durationSec: 25,
+          analysisState: RecordingAnalysisState.unanalyzed,
+        );
+        final gateway = _FakeCallAnalysisGateway(
+          initialCalls: const [],
+          recordingListResult: CallRecordingListResult(items: [unanalyzed]),
+        );
+        addTearDown(gateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: CallAnalysisScreen(gateway: gateway),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('call_analysis_refresh_button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('picker_preview_u-100')));
+        await tester.pump();
+        expect(gateway.playAudioRecordIds, ['u-100']);
+
+        await tester.tap(find.byKey(const Key('picker_recording_row_u-100')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+
+        expect(gateway.stopAudioCount, 1);
+        expect(gateway.analyzedCandidates.length, 1);
+        expect(gateway.analyzedCandidates.single.id, 'u-100');
+        expect(find.text('Chọn bản ghi âm để phân tích'), findsNothing);
+        expect(find.byType(CallAnalysisDetailScreen), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(CallAnalysisDetailScreen),
+            matching: find.text('0933 444 555'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'Tapping an already-analyzed recording stops preview and opens CallAnalysisDetailScreen without duplicate analyze call',
+      (tester) async {
+        final existing = _sampleItem(
+          id: 'existing-77',
+          number: '0947979716',
+          status: CallAnalysisStatus.completed,
+          verdict: CallVerdict.scamRisk,
+          transcript: 'A: Chuyển tiền ngay.',
+        );
+        final completedCandidate = sampleCandidate(
+          id: 'c-77',
+          callNumber: '0947979716',
+          callTimestampMs: existing.answeredAtMs,
+          durationSec: existing.durationSec,
+          analysisState: RecordingAnalysisState.completed,
+          existingRecordId: 'existing-77',
+          verdict: CallVerdict.scamRisk,
+        );
+        final gateway = _FakeCallAnalysisGateway(
+          initialCalls: [existing],
+          recordingListResult: CallRecordingListResult(
+            items: [completedCandidate],
+          ),
+        );
+        addTearDown(gateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: CallAnalysisScreen(gateway: gateway),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('call_analysis_refresh_button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('picker_preview_c-77')));
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('picker_recording_row_c-77')));
+        await tester.pumpAndSettle();
+
+        expect(gateway.stopAudioCount, 1);
+        expect(gateway.analyzedCandidates, isEmpty);
+        expect(find.byType(CallAnalysisDetailScreen), findsOneWidget);
+        expect(find.text('0947 979 716'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'CallRecordingPickerSheet shows CallLog permission CTA when skipped files exist without CallLog permission and reloads on grant',
+      (tester) async {
+        final baseMs = DateTime(2026, 12, 12, 13, 0).millisecondsSinceEpoch;
+        final permGateway = _PickerFakePermissionGateway(
+          const AndroidPermissionSnapshot(
+            supported: true,
+            termsAccepted: true,
+            notifications: AndroidPermissionState.granted,
+            sms: AndroidPermissionState.granted,
+            notificationListener: AndroidPermissionState.granted,
+            phoneState: AndroidPermissionState.granted,
+            callLog: AndroidPermissionState.denied,
+            audio: AndroidPermissionState.granted,
+            callScreeningRole: AndroidPermissionState.granted,
+          ),
+        );
+        var listCallCount = 0;
+        final gateway = _FakeCallAnalysisGateway(initialCalls: const [])
+          ..onListCallRecordings = (maxItems, maxAgeDays) async {
+            listCallCount += 1;
+            if (listCallCount == 1) {
+              return CallRecordingListResult(
+                items: const [],
+                skippedWithoutPhoneCount: 4,
+                callLogPermissionGranted: false,
+              );
+            }
+            return CallRecordingListResult(
+              items: [
+                sampleCandidate(
+                  id: 'after-grant-1',
+                  callNumber: '0909888777',
+                  callTimestampMs: baseMs,
+                ),
+              ],
+              skippedWithoutPhoneCount: 0,
+              callLogPermissionGranted: true,
+            );
+          };
+        addTearDown(gateway.dispose);
+
+        final permissionController = AndroidPermissionController(
+          gateway: permGateway,
+        );
+        addTearDown(permissionController.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: CallRecordingPickerSheet(
+                gateway: gateway,
+                permissionController: permissionController,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('picker_skipped_without_phone_notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('4 bản ghi âm chưa rõ số điện thoại'),
+          findsOneWidget,
+        );
+        final grantButton = find.byKey(
+          const Key('picker_grant_call_log_button'),
+        );
+        expect(grantButton, findsOneWidget);
+
+        await tester.tap(grantButton);
+        await tester.pumpAndSettle();
+
+        expect(permGateway.requestedScopes, [
+          AndroidPermissionScope.callRuntime,
+        ]);
+        expect(listCallCount, 2);
+        expect(
+          find.byKey(const Key('picker_skipped_without_phone_notice')),
+          findsNothing,
+        );
+        expect(find.text('0909 888 777'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'CallRecordingPickerSheet shows Vietnamese SnackBar and stays open when analyzeSelectedRecording returns store_evicted',
+      (tester) async {
+        final baseMs = DateTime(2026, 12, 12, 14, 0).millisecondsSinceEpoch;
+        final candidate = sampleCandidate(
+          id: 'evict-1',
+          callNumber: '0977111222',
+          callTimestampMs: baseMs,
+          analysisState: RecordingAnalysisState.unanalyzed,
+        );
+        final gateway =
+            _FakeCallAnalysisGateway(
+                initialCalls: const [],
+                recordingListResult: CallRecordingListResult(
+                  items: [candidate],
+                ),
+              )
+              ..onAnalyzeSelectedRecording = (_) async =>
+                  const StartRecordingAnalysisResult(
+                    ok: false,
+                    code: 'store_evicted',
+                    message:
+                        'Bản ghi này quá cũ so với thời gian lưu lịch sử hiện tại.',
+                  );
+        addTearDown(gateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: CallAnalysisScreen(gateway: gateway),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('call_analysis_refresh_button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('picker_recording_row_evict-1')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(
+            'Bản ghi này quá cũ so với thời gian lưu lịch sử hiện tại.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Chọn bản ghi âm để phân tích'), findsOneWidget);
+        expect(find.byType(CallAnalysisDetailScreen), findsNothing);
+      },
+    );
+  });
+}
+
+class _PickerFakePermissionGateway implements AndroidPermissionGateway {
+  _PickerFakePermissionGateway(this.snapshot);
+
+  AndroidPermissionSnapshot snapshot;
+  final List<AndroidPermissionScope> requestedScopes = [];
+
+  @override
+  Future<AndroidPermissionSnapshot> getStatus() async => snapshot;
+
+  @override
+  Future<AndroidPermissionSnapshot> setTermsAccepted(bool accepted) async =>
+      snapshot.copyWith(termsAccepted: accepted);
+
+  @override
+  Future<AndroidPermissionSnapshot> requestScope(
+    AndroidPermissionScope scope,
+  ) async {
+    requestedScopes.add(scope);
+    snapshot = snapshot.copyWith(callLog: AndroidPermissionState.granted);
+    return snapshot;
+  }
+
+  @override
+  Future<AndroidPermissionSnapshot> requestCallScreeningRole() async =>
+      snapshot;
+
+  @override
+  Future<bool> openNotificationListenerSettings() async => true;
+
+  @override
+  Future<bool> openAppSettings() async => true;
 }

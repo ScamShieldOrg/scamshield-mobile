@@ -33,6 +33,215 @@ enum CallVerdict { scamRisk, lowRisk, unknown, none }
 
 enum CallFilterTab { all, scam, analyzing }
 
+enum RecordingAnalysisState { unanalyzed, analyzing, completed, failed }
+
+enum RecordingPickerFilter { all, unanalyzed }
+
+@immutable
+class CallRecordingCandidate {
+  const CallRecordingCandidate({
+    required this.id,
+    required this.audioUri,
+    required this.displayName,
+    this.sizeBytes = 0,
+    this.lastModifiedMs = 0,
+    this.relativePath = '',
+    this.sourceMode = 'MEDIA_STORE',
+    required this.callNumber,
+    this.contactName = '',
+    this.direction = CallDirection.incoming,
+    this.callTimestampMs = 0,
+    this.endedAtMs = 0,
+    this.durationSec = 0,
+    this.analysisState = RecordingAnalysisState.unanalyzed,
+    this.existingRecordId = '',
+    this.verdict = CallVerdict.none,
+  });
+
+  final String id;
+  final String audioUri;
+  final String displayName;
+  final int sizeBytes;
+  final int lastModifiedMs;
+  final String relativePath;
+  final String sourceMode;
+  final String callNumber;
+  final String contactName;
+  final CallDirection direction;
+  final int callTimestampMs;
+  final int endedAtMs;
+  final int durationSec;
+  final RecordingAnalysisState analysisState;
+  final String existingRecordId;
+  final CallVerdict verdict;
+
+  factory CallRecordingCandidate.fromMap(Map<String, dynamic> map) {
+    final rawDirection = ((map['direction'] as String?) ?? 'INCOMING')
+        .trim()
+        .toUpperCase();
+    final direction = rawDirection == 'OUTGOING'
+        ? CallDirection.outgoing
+        : CallDirection.incoming;
+    final rawState = ((map['analysisState'] as String?) ?? 'UNANALYZED')
+        .trim()
+        .toUpperCase();
+    final analysisState = switch (rawState) {
+      'ANALYZING' => RecordingAnalysisState.analyzing,
+      'COMPLETED' => RecordingAnalysisState.completed,
+      'FAILED' => RecordingAnalysisState.failed,
+      _ => RecordingAnalysisState.unanalyzed,
+    };
+    final rawVerdict = ((map['verdict'] as String?) ?? '').trim().toUpperCase();
+    final verdict = switch (rawVerdict) {
+      'SCAM_RISK' || 'SCAM' => CallVerdict.scamRisk,
+      'LOW_RISK' || 'SAFE' || 'HAM' => CallVerdict.lowRisk,
+      'UNKNOWN' => CallVerdict.unknown,
+      _ => CallVerdict.none,
+    };
+
+    return CallRecordingCandidate(
+      id: (map['id'] as String?) ?? '',
+      audioUri: (map['audioUri'] as String?) ?? '',
+      displayName: (map['displayName'] as String?) ?? '',
+      sizeBytes: (map['sizeBytes'] as num?)?.toInt() ?? 0,
+      lastModifiedMs: (map['lastModifiedMs'] as num?)?.toInt() ?? 0,
+      relativePath: (map['relativePath'] as String?) ?? '',
+      sourceMode: (map['sourceMode'] as String?) ?? '',
+      callNumber: ((map['callNumber'] as String?) ?? '').trim(),
+      contactName: ((map['contactName'] as String?) ?? '').trim(),
+      direction: direction,
+      callTimestampMs: (map['callTimestampMs'] as num?)?.toInt() ?? 0,
+      endedAtMs: (map['endedAtMs'] as num?)?.toInt() ?? 0,
+      durationSec: (map['durationSec'] as num?)?.toInt() ?? 0,
+      analysisState: analysisState,
+      existingRecordId: ((map['existingRecordId'] as String?) ?? '').trim(),
+      verdict: verdict,
+    );
+  }
+
+  Map<String, Object?> toAnalyzePayload() => {
+    'audioUri': audioUri,
+    'displayName': displayName,
+    'sizeBytes': sizeBytes,
+    'lastModifiedMs': lastModifiedMs,
+    'relativePath': relativePath,
+    'sourceMode': sourceMode,
+    'callNumber': callNumber,
+    'direction': direction == CallDirection.outgoing ? 'OUTGOING' : 'INCOMING',
+    'answeredAtMs': callTimestampMs,
+    'endedAtMs': endedAtMs,
+    'durationSec': durationSec,
+  };
+
+  String get formattedPhoneNumber => formatVietnamesePhone(callNumber);
+
+  bool get hasContactName => contactName.trim().isNotEmpty;
+
+  String get displayTitle =>
+      hasContactName ? contactName.trim() : formattedPhoneNumber;
+
+  String get directionLabel =>
+      direction == CallDirection.outgoing ? 'Cuộc gọi đi' : 'Cuộc gọi đến';
+
+  DateTime get callTime => DateTime.fromMillisecondsSinceEpoch(
+    callTimestampMs > 0 ? callTimestampMs : lastModifiedMs,
+  );
+
+  bool get isUnanalyzed => analysisState == RecordingAnalysisState.unanalyzed;
+
+  bool get isScamRisk =>
+      analysisState == RecordingAnalysisState.completed &&
+      verdict == CallVerdict.scamRisk;
+
+  bool get hasAudio => audioUri.isNotEmpty || displayName.isNotEmpty;
+}
+
+@immutable
+class CallRecordingListResult {
+  const CallRecordingListResult({
+    required this.items,
+    this.skippedWithoutPhoneCount = 0,
+    this.callLogPermissionGranted = true,
+  });
+
+  final List<CallRecordingCandidate> items;
+  final int skippedWithoutPhoneCount;
+  final bool callLogPermissionGranted;
+
+  factory CallRecordingListResult.fromMap(Map<String, dynamic> map) {
+    final rawItems = map['items'] as List<Object?>? ?? const [];
+    final items = rawItems
+        .whereType<Map<Object?, Object?>>()
+        .map(
+          (entry) => CallRecordingCandidate.fromMap(
+            entry.map((k, v) => MapEntry(k.toString(), v)),
+          ),
+        )
+        .toList(growable: false);
+
+    return CallRecordingListResult(
+      items: items,
+      skippedWithoutPhoneCount:
+          (map['skippedWithoutPhoneCount'] as num?)?.toInt() ?? 0,
+      callLogPermissionGranted: map['callLogPermissionGranted'] == true,
+    );
+  }
+}
+
+@immutable
+class StartRecordingAnalysisResult {
+  const StartRecordingAnalysisResult({
+    required this.ok,
+    this.alreadyExists = false,
+    this.recordId = '',
+    this.record,
+    this.code = '',
+    this.message = '',
+  });
+
+  final bool ok;
+  final bool alreadyExists;
+  final String recordId;
+  final AnalyzedCallItem? record;
+  final String code;
+  final String message;
+
+  factory StartRecordingAnalysisResult.fromMap(Map<String, dynamic> map) {
+    final rawRecord = map['record'];
+    final record = rawRecord is Map<Object?, Object?>
+        ? AnalyzedCallItem.fromMap(
+            rawRecord.map((k, v) => MapEntry(k.toString(), v)),
+          )
+        : null;
+    return StartRecordingAnalysisResult(
+      ok: map['ok'] == true,
+      alreadyExists: map['alreadyExists'] == true,
+      recordId: ((map['recordId'] as String?) ?? '').trim(),
+      record: record,
+      code: ((map['code'] as String?) ?? '').trim(),
+      message: ((map['message'] as String?) ?? '').trim(),
+    );
+  }
+
+  String get displayErrorMessage {
+    final trimmed = message.trim();
+    if (trimmed.isNotEmpty &&
+        !_containsRawNetworkError(trimmed) &&
+        !_containsRawTechnicalError(trimmed)) {
+      return trimmed;
+    }
+    return switch (code) {
+      'no_account' =>
+        'Vui lòng đăng nhập tài khoản để bắt đầu phân tích bản ghi âm.',
+      'invalid_phone' =>
+        'Không xác định được số điện thoại hợp lệ cho bản ghi âm này.',
+      'store_evicted' =>
+        'Bộ nhớ lịch sử đã đầy bản ghi cũ hơn. Vui lòng tăng thời gian lưu hoặc xóa bớt lịch sử rồi thử lại.',
+      _ => 'Không thể bắt đầu phân tích bản ghi âm này. Vui lòng thử lại.',
+    };
+  }
+}
+
 enum CallBlockState {
   unavailableNumber,
   unsupportedDevice,

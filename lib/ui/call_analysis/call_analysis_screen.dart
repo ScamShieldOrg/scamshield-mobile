@@ -13,6 +13,7 @@ import 'blocked_calls_history_sheet.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_detail_screen.dart';
 import 'call_analysis_models.dart';
+import 'call_recording_picker_sheet.dart';
 
 class CallAnalysisScreen extends StatefulWidget {
   const CallAnalysisScreen({
@@ -334,20 +335,32 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
     return true;
   }
 
-  Future<void> _scanLatestNow() async {
+  Future<void> _openRecordingPicker() async {
     final ready = await _ensureReadyForScan();
     if (!ready || !mounted) return;
-    await widget.gateway.scanLatestNow();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('Đang quét bản ghi âm cuộc gọi mới nhất...'),
-        ),
-      );
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    final selection = await showCallRecordingPickerSheet(
+      context,
+      gateway: widget.gateway,
+      permissionController: _permissionController,
+    );
+    if (!mounted || selection == null) return;
     await _refresh(showLoader: false);
+    if (!mounted) return;
+    final targetRecord = _resolveSelectedRecord(selection);
+    if (targetRecord != null) {
+      await _openDetail(targetRecord);
+    }
+  }
+
+  AnalyzedCallItem? _resolveSelectedRecord(
+    CallRecordingPickerSelection selection,
+  ) {
+    final calls = _snapshot?.analyzedCalls ?? const <AnalyzedCallItem>[];
+    if (selection.recordId.isNotEmpty) {
+      final match = calls.where((c) => c.id == selection.recordId).firstOrNull;
+      if (match != null) return match;
+    }
+    return selection.admittedRecord;
   }
 
   void _openSettingsSheet() {
@@ -469,9 +482,9 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
                   const SizedBox(width: 8),
                   IconButton.filledTonal(
                     key: const Key('call_analysis_refresh_button'),
-                    tooltip: 'Quét bản ghi âm mới nhất',
-                    onPressed: _scanLatestNow,
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                    tooltip: 'Chọn bản ghi âm để phân tích',
+                    onPressed: _openRecordingPicker,
+                    icon: const Icon(Icons.audio_file_rounded, size: 20),
                   ),
                   const SizedBox(width: 6),
                   IconButton.filledTonal(
@@ -582,7 +595,7 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
         Text(
           isFilteredEmpty
               ? 'Thử đổi bộ lọc hoặc từ khóa tìm kiếm.'
-              : 'Cuộc gọi không ghi âm sẽ không hiển thị tại đây. Khi máy lưu file ghi âm sau cuộc gọi, hệ thống tự động phân tích hoặc bạn có thể chạm nút làm mới ở trên để quét ngay.',
+              : 'Cuộc gọi không ghi âm sẽ không hiển thị tại đây. Khi máy lưu file ghi âm sau cuộc gọi, hệ thống tự động phân tích hoặc bạn có thể chạm nút chọn bản ghi âm ở trên để chọn tệp cần phân tích.',
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 14,
