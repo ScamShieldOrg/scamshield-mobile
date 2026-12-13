@@ -549,7 +549,7 @@ object AnalyzedCallStore {
         }
     }
 
-    private fun resolveRepository(context: Context): CallScreeningRepository {
+    internal fun resolveRepository(context: Context): CallScreeningRepository {
         return repositoryOverride ?: CallScreeningRepository.getInstance(context)
     }
 
@@ -815,13 +815,17 @@ object AnalyzedCallStore {
         }
     }
 
-    fun readAll(context: Context, accountKey: String?): List<Map<String, Any?>> {
+    fun readAllRecords(context: Context, accountKey: String?): List<AnalyzedCallRecord> {
         val key = CallScreeningRepository.normalizeAccountKey(accountKey) ?: return emptyList()
         return synchronized(stateLock) {
             val repo = resolveRepository(context)
             ensureAccountRecoveredLocked(repo, key)
-            repo.readAnalyzedCalls(key, activeRecordIdsForAccountLocked(key)).map { it.toMap() }
+            repo.readAnalyzedCalls(key, activeRecordIdsForAccountLocked(key))
         }
+    }
+
+    fun readAll(context: Context, accountKey: String?): List<Map<String, Any?>> {
+        return readAllRecords(context, accountKey).map { it.toMap() }
     }
 
     fun readAll(context: Context): List<Map<String, Any?>> {

@@ -30,15 +30,22 @@ sealed class CallScreenDecision {
 }
 
 object CallNumberMatcher {
-    fun normalize(raw: String?): String {
-        if (raw.isNullOrBlank()) return ""
-        var value = raw.trim()
-        if (value.startsWith("tel:", ignoreCase = true) ||
-            value.startsWith("sip:", ignoreCase = true)
-        ) {
-            value = value.substring(4)
-        }
-        value = value.substringBefore(';').substringBefore('?').substringBefore('@')
+    const val MIN_VALID_PHONE_DIGITS = 6
+
+    private fun stripTelecomUri(trimmed: String): Pair<String, Boolean> {
+        val isUri = trimmed.startsWith("tel:", ignoreCase = true) ||
+            trimmed.startsWith("sip:", ignoreCase = true)
+        if (!isUri) return trimmed to false
+        val stripped = trimmed
+            .substring(4)
+            .substringBefore(';')
+            .substringBefore('?')
+            .substringBefore('@')
+            .trim()
+        return stripped to true
+    }
+
+    private fun normalizeDigits(value: String): String {
         val digits = value.filter { it in '0'..'9' }
         if (digits.isEmpty()) return ""
         if (digits.startsWith("0084") && digits.length >= 12) {
@@ -50,6 +57,25 @@ object CallNumberMatcher {
             return "0$subscriber"
         }
         return digits
+    }
+
+    fun sanitizePhoneNumber(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val (trimmed, isUri) = stripTelecomUri(raw.trim())
+        if (trimmed.isEmpty() || trimmed.startsWith('-')) return null
+        if (trimmed.any { it !in '0'..'9' && it !in "+-(). " }) return null
+        val canonical = normalizeDigits(trimmed)
+        if (canonical.length < MIN_VALID_PHONE_DIGITS) return null
+        return if (isUri) canonical else trimmed
+    }
+
+    fun hasValidPhoneNumber(raw: String?): Boolean = sanitizePhoneNumber(raw) != null
+
+    fun normalize(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val (withoutScheme, _) = stripTelecomUri(raw.trim())
+        val value = withoutScheme.substringBefore(';').substringBefore('?').substringBefore('@')
+        return normalizeDigits(value)
     }
 
     fun setBlocked(

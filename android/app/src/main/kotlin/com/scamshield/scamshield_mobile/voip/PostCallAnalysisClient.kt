@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import com.scamshield.scamshield_mobile.call.CallNumberMatcher
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.network.AnalysisAttemptAbortedException
 import com.scamshield.scamshield_mobile.network.AnalysisFailureKind
@@ -94,6 +95,38 @@ object PostCallNotificationFormatter {
         }
         return trimmed
     }
+}
+
+data class SelectedRecordingInput(
+    val audioUri: String,
+    val displayName: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val relativePath: String = "",
+    val sourceMode: String = "MEDIA_STORE",
+    val callNumber: String,
+    val direction: String = AnalyzedCallRecord.DIRECTION_INCOMING,
+    val answeredAtMs: Long = 0L,
+    val endedAtMs: Long = 0L,
+    val durationSec: Long = 0L,
+)
+
+data class SelectedAnalysisStartResult(
+    val ok: Boolean,
+    val alreadyExists: Boolean = false,
+    val recordId: String = "",
+    val record: Map<String, Any?>? = null,
+    val code: String = "",
+    val message: String = "",
+) {
+    fun toMap(): Map<String, Any?> = mapOf(
+        "ok" to ok,
+        "alreadyExists" to alreadyExists,
+        "recordId" to recordId,
+        "record" to record,
+        "code" to code,
+        "message" to message,
+    )
 }
 
 object PostCallAnalysisClient {
@@ -190,12 +223,19 @@ object PostCallAnalysisClient {
                 )
             }
             val scanLatencyMs = maxOf(0L, SystemClock.elapsedRealtime() - scanStartElapsed)
-            val match = selection.candidate
+            val resolvedMatch = selection.match
 
-            if (match == null) {
-                val msg = "Không tìm thấy file ghi âm mới (nguồn ${selection.sourceMode}, ${selection.scannedCount} audio, scan=${scanLatencyMs}ms)."
+            if (resolvedMatch == null) {
+                val msg = if (selection.skippedWithoutPhoneCount > 0) {
+                    "Không tìm thấy file ghi âm mới có số điện thoại (bỏ qua ${selection.skippedWithoutPhoneCount} file không có số điện thoại)."
+                } else {
+                    "Không tìm thấy file ghi âm mới (nguồn ${selection.sourceMode}, ${selection.scannedCount} audio, scan=${scanLatencyMs}ms)."
+                }
                 PostCallConfigStore.updateLastStatus(appContext, msg)
-                Log.i(TAG, "NO_NEW_RECORDING source=${selection.sourceMode} candidates=${selection.scannedCount} scan_latency_ms=$scanLatencyMs")
+                Log.i(
+                    TAG,
+                    "NO_NEW_RECORDING source=${selection.sourceMode} candidates=${selection.scannedCount} skipped_without_phone=${selection.skippedWithoutPhoneCount} scan_latency_ms=$scanLatencyMs",
+                )
                 return
             }
 
@@ -210,21 +250,25 @@ object PostCallAnalysisClient {
                 return
             }
 
+            val match = resolvedMatch.candidate
             val measuredDurationSec = readAudioDurationSec(appContext, match.uriString)
             val durationSec = when {
                 trigger != null && trigger.durationSec > 0L -> trigger.durationSec
+                (resolvedMatch.durationSec ?: 0L) > 0L -> resolvedMatch.durationSec!!
                 measuredDurationSec > 0L -> measuredDurationSec
                 else -> 0L
             }
-            val endedAtMs = trigger?.callEndMs
+            val endedAtMs = trigger?.callEndMs?.takeIf { it > 0L }
+                ?: resolvedMatch.callEndMs?.takeIf { it > 0L }
                 ?: match.lastModifiedMs.takeIf { it > 0L }
                 ?: System.currentTimeMillis()
-            val answeredAtMs = trigger?.callStartMs
+            val answeredAtMs = trigger?.callStartMs?.takeIf { it > 0L }
+                ?: resolvedMatch.callStartMs?.takeIf { it > 0L }
                 ?: maxOf(0L, endedAtMs - durationSec * 1000L)
-            val callNumber = trigger?.callNumber?.takeIf { it.isNotBlank() && it != "Unknown" }
-                ?: RecordingFolderScanner.extractPhoneFromFilename(match.displayName)
-                ?: "Unknown"
-            val direction = trigger?.direction ?: AnalyzedCallRecord.DIRECTION_INCOMING
+            val callNumber = resolvedMatch.callNumber
+            val direction = trigger?.direction?.takeIf { it.isNotBlank() }
+                ?: resolvedMatch.direction?.takeIf { it.isNotBlank() }
+                ?: AnalyzedCallRecord.DIRECTION_INCOMING
             val recordId = match.dedupKey()
 
             val analyzingRecord = AnalyzedCallRecord(
@@ -275,6 +319,128 @@ object PostCallAnalysisClient {
             PostCallConfigStore.updateLastStatus(appContext, "Lỗi quét ghi âm: ${classified.userMessage}")
             Log.e(TAG, "ERROR: ${error.message}", error)
         }
+    }
+
+    fun admitAndAnalyzeSelectedRecording(
+        appContext: Context,
+        selection: SelectedRecordingInput,
+    ): SelectedAnalysisStartResult {
+        return admitAndAnalyzeSelectedRecording(
+            appContext = appContext,
+            selection = selection,
+            nowMs = System.currentTimeMillis(),
+            durationResolver = { uri -> readAudioDurationSec(appContext, uri) },
+            dispatch = { runnable -> executor.execute(runnable) },
+        )
+    }
+
+    internal fun admitAndAnalyzeSelectedRecording(
+        appContext: Context,
+        selection: SelectedRecordingInput,
+        nowMs: Long,
+        durationResolver: (String) -> Long,
+        dispatch: (Runnable) -> Unit,
+    ): SelectedAnalysisStartResult {
+        AudioPlaybackPlayer.stop()
+
+        val repository = AnalyzedCallStore.resolveRepository(appContext)
+        val accountKey = repository.getActiveAccountKey()
+            ?: return SelectedAnalysisStartResult(
+                ok = false,
+                code = "no_account",
+                message = "Vui lòng đăng nhập để phân tích cuộc gọi.",
+            )
+
+        val sanitizedNumber = CallNumberMatcher.sanitizePhoneNumber(selection.callNumber)
+            ?: return SelectedAnalysisStartResult(
+                ok = false,
+                code = "invalid_phone",
+                message = "Bản ghi âm không có số điện thoại hợp lệ.",
+            )
+
+        val recordId = "${selection.displayName}|${selection.sizeBytes}|${selection.lastModifiedMs}"
+        val existing = AnalyzedCallStore.findById(appContext, accountKey, recordId)
+        if (existing != null) {
+            return SelectedAnalysisStartResult(
+                ok = true,
+                alreadyExists = true,
+                recordId = existing.id,
+                record = existing.toMap(),
+            )
+        }
+
+        val durationSec = if (selection.durationSec > 0L) {
+            selection.durationSec
+        } else {
+            durationResolver(selection.audioUri).coerceAtLeast(0L)
+        }
+        val endedAtMs = selection.endedAtMs.takeIf { it > 0L }
+            ?: selection.lastModifiedMs.takeIf { it > 0L }
+            ?: nowMs
+        val answeredAtMs = selection.answeredAtMs.takeIf { it > 0L }
+            ?: maxOf(0L, endedAtMs - durationSec * 1000L)
+        val direction = when (selection.direction.trim().uppercase(Locale.ROOT)) {
+            AnalyzedCallRecord.DIRECTION_OUTGOING -> AnalyzedCallRecord.DIRECTION_OUTGOING
+            else -> AnalyzedCallRecord.DIRECTION_INCOMING
+        }
+
+        val analyzingRecord = AnalyzedCallRecord(
+            id = recordId,
+            clientRecordingId = UUID.randomUUID().toString(),
+            callNumber = sanitizedNumber,
+            direction = direction,
+            answeredAtMs = answeredAtMs,
+            endedAtMs = endedAtMs,
+            durationSec = durationSec,
+            filename = selection.displayName,
+            audioUri = selection.audioUri,
+            status = AnalyzedCallRecord.STATUS_ANALYZING,
+            uploadProgress = StagedAnalysisProgress.STAGES_PERCENT[0] / 100.0,
+            errorMessage = "",
+            errorType = "",
+            retryAttempt = 0,
+            updatedAtMs = nowMs,
+        )
+        val attemptId = UUID.randomUUID().toString()
+        val admitted = AnalyzedCallStore.admitForAnalysis(
+            context = appContext,
+            accountKey = accountKey,
+            record = analyzingRecord,
+            processedKey = recordId,
+            attemptId = attemptId,
+        )
+        if (!admitted) {
+            return SelectedAnalysisStartResult(
+                ok = false,
+                code = "store_evicted",
+                message = "Bản ghi âm này cũ hơn 60 cuộc gọi đang lưu trong lịch sử nên không thể thêm vào danh sách.",
+            )
+        }
+
+        val startElapsed = SystemClock.elapsedRealtime()
+        val sourceMode = selection.sourceMode.ifBlank { "MANUAL_PICKER" }
+        dispatch(
+            Runnable {
+                val config = PostCallConfigStore.load(appContext)
+                analyzeExistingRecord(
+                    appContext = appContext,
+                    accountKey = accountKey,
+                    config = config,
+                    record = analyzingRecord,
+                    attemptId = attemptId,
+                    sourceMode = sourceMode,
+                    scanStartElapsed = startElapsed,
+                    relativePath = selection.relativePath,
+                    existingTranscript = null,
+                )
+            },
+        )
+        return SelectedAnalysisStartResult(
+            ok = true,
+            alreadyExists = false,
+            recordId = analyzingRecord.id,
+            record = analyzingRecord.toMap(),
+        )
     }
 
     fun retryAnalysisAsync(
@@ -853,7 +1019,7 @@ object PostCallAnalysisClient {
             ?.uriString
     }
 
-    private fun readAudioDurationSec(context: Context, uriString: String): Long {
+    internal fun readAudioDurationSec(context: Context, uriString: String): Long {
         val retriever = MediaMetadataRetriever()
         return try {
             val uri = Uri.parse(uriString)
