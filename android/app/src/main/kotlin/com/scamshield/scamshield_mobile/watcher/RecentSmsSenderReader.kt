@@ -134,12 +134,6 @@ object RecentSmsSenderReader {
                 "contactsPermissionGranted" to contactsPermissionGranted,
                 "items" to emptyList<Map<String, Any?>>(),
             )
-        } catch (_: Exception) {
-            return mapOf(
-                "smsPermissionGranted" to true,
-                "contactsPermissionGranted" to contactsPermissionGranted,
-                "items" to emptyList<Map<String, Any?>>(),
-            )
         }
 
         val items = groupRecentSmsSenderRows(

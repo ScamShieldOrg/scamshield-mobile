@@ -718,4 +718,14 @@ class MessageFilterTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun dedupCacheRemoveAllowsImmediateReacceptance() {
+        val cache = DedupCache(windowMs = 5_000L)
+        val key = "SMS|0987654321|hello"
+        assertFalse(cache.checkAndMark(key, 1_000L))
+        assertTrue(cache.checkAndMark(key, 2_000L))
+        cache.remove(key)
+        assertFalse(cache.checkAndMark(key, 2_500L))
+    }
 }

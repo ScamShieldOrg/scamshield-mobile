@@ -34,7 +34,11 @@ abstract class SmsAnalysisGateway {
 
   Future<bool> setActiveAccount(String? accountKey);
 
-  Future<bool> setAuthToken(String? token, {String? apiBaseUrl});
+  Future<bool> setAuthToken(
+    String? token, {
+    String? accountKey,
+    String? apiBaseUrl,
+  });
 
   Future<String?> consumePendingOpenSmsId();
 
@@ -261,21 +265,27 @@ class MethodChannelSmsAnalysisGateway implements SmsAnalysisGateway {
           })) ==
           true;
     } on MissingPluginException {
-      return false;
+      return true;
     }
   }
 
   @override
-  Future<bool> setAuthToken(String? token, {String? apiBaseUrl}) async {
+  Future<bool> setAuthToken(
+    String? token, {
+    String? accountKey,
+    String? apiBaseUrl,
+  }) async {
     try {
       return (await _channel.invokeMethod<bool>('setAuthToken', {
             'token': token ?? '',
+            if (accountKey != null && accountKey.trim().isNotEmpty)
+              'accountKey': accountKey.trim(),
             if (apiBaseUrl != null && apiBaseUrl.trim().isNotEmpty)
               'apiBaseUrl': apiBaseUrl.trim(),
           })) ==
           true;
     } on MissingPluginException {
-      return false;
+      return true;
     }
   }
 

@@ -80,9 +80,6 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
         smsEnabled: _smsEnabled,
         zaloEnabled: _zaloEnabled,
         zaloWhitelist: _parseWhitelist(),
-        apiBaseUrl: widget.initialSnapshot.apiBaseUrl.isNotEmpty
-            ? widget.initialSnapshot.apiBaseUrl
-            : null,
       );
       if (!mounted) return;
       if (!saved) {

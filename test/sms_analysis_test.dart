@@ -119,7 +119,9 @@ class _FakeSmsAnalysisGateway implements SmsAnalysisGateway {
   final List<String> retriedIds = [];
   final List<String> deletedIds = [];
   final List<String?> activeAccountCalls = [];
-  final List<({String? token, String? apiBaseUrl})> authTokenCalls = [];
+  final List<({String? token, String? accountKey, String? apiBaseUrl})>
+  authTokenCalls = [];
+  final List<String> getMessageByIdCalls = [];
   final List<
     ({
       bool smsEnabled,
@@ -131,6 +133,9 @@ class _FakeSmsAnalysisGateway implements SmsAnalysisGateway {
   saveSettingsCalls = [];
 
   void Function(String id)? onRetry;
+  Future<bool> Function(String? accountKey)? onSetActiveAccount;
+  Future<bool> Function(String? token, String? accountKey, String? apiBaseUrl)?
+  onSetAuthToken;
 
   void emitEvent(String event) => _events.add(event);
 
@@ -186,6 +191,7 @@ class _FakeSmsAnalysisGateway implements SmsAnalysisGateway {
 
   @override
   Future<AnalyzedSmsItem?> getMessageById(String id) async {
+    getMessageByIdCalls.add(id);
     return _messages.where((m) => m.id == id).firstOrNull;
   }
 
@@ -273,12 +279,26 @@ class _FakeSmsAnalysisGateway implements SmsAnalysisGateway {
   @override
   Future<bool> setActiveAccount(String? accountKey) async {
     activeAccountCalls.add(accountKey);
+    if (onSetActiveAccount != null) {
+      return onSetActiveAccount!(accountKey);
+    }
     return true;
   }
 
   @override
-  Future<bool> setAuthToken(String? token, {String? apiBaseUrl}) async {
-    authTokenCalls.add((token: token, apiBaseUrl: apiBaseUrl));
+  Future<bool> setAuthToken(
+    String? token, {
+    String? accountKey,
+    String? apiBaseUrl,
+  }) async {
+    authTokenCalls.add((
+      token: token,
+      accountKey: accountKey,
+      apiBaseUrl: apiBaseUrl,
+    ));
+    if (onSetAuthToken != null) {
+      return onSetAuthToken!(token, accountKey, apiBaseUrl);
+    }
     return true;
   }
 
@@ -441,7 +461,7 @@ class _StubCallGateway implements CallAnalysisGateway {
 }
 
 class _FakeAuthRepository extends AuthRepository {
-  _FakeAuthRepository({this.restoredSession})
+  _FakeAuthRepository({this.restoredSession, this.onRestoreSession})
     : super(
         apiService: AuthApiService(
           baseUrl: 'https://api.test/api',
@@ -465,9 +485,15 @@ class _FakeAuthRepository extends AuthRepository {
       );
 
   final AuthSession? restoredSession;
+  final Future<AuthSession?> Function()? onRestoreSession;
 
   @override
-  Future<AuthSession?> restoreSession() async => restoredSession;
+  Future<AuthSession?> restoreSession() async {
+    if (onRestoreSession != null) {
+      return onRestoreSession!();
+    }
+    return restoredSession;
+  }
 }
 
 class _StubUserQuotaRepository extends UserQuotaRepository {
@@ -2096,6 +2122,295 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(smsDotFinder, findsNothing);
+      },
+    );
+
+    testWidgets(
+      'ScamShieldApp waits for session restoration and native SMS account sync before opening SMS detail, and blocks unauthenticated opens',
+      (tester) async {
+        final restoreCompleter = Completer<AuthSession?>();
+        final accountSyncCompleter = Completer<bool>();
+        final authRepo = _FakeAuthRepository(
+          onRestoreSession: () => restoreCompleter.future,
+        );
+        final smsGateway = _FakeSmsAnalysisGateway(
+          pendingOpenSmsId: 'cold-start-sms-1',
+          messages: [
+            AnalyzedSmsItem(
+              id: 'cold-start-sms-1',
+              canonicalSender: 'MOBIFONE',
+              rawSender: 'MobiFone',
+              body: 'Tin nhắn chờ khôi phục phiên đăng nhập.',
+              receivedAtMs: DateTime.now().millisecondsSinceEpoch,
+              status: SmsAnalysisStatus.completed,
+              verdict: 'SCAM_RISK',
+              riskScore: 95,
+            ),
+          ],
+        )..onSetActiveAccount = (_) => accountSyncCompleter.future;
+        final callGateway = _StubCallGateway();
+        final permGateway = _FakePermissionGateway();
+        addTearDown(() {
+          smsGateway.dispose();
+          callGateway.dispose();
+        });
+
+        await tester.pumpWidget(
+          ScamShieldApp(
+            authRepository: authRepo,
+            userQuotaRepository: _StubUserQuotaRepository(),
+            disputeRepository: _stubDisputeRepository(),
+            callAnalysisGateway: callGateway,
+            smsAnalysisGateway: smsGateway,
+            permissionGateway: permGateway,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Still restoring session -> getMessageById must NOT be called yet
+        expect(smsGateway.getMessageByIdCalls, isEmpty);
+        expect(find.byType(SmsAnalysisDetailScreen), findsNothing);
+
+        // Complete session restoration -> waits for setActiveAccount to finish
+        restoreCompleter.complete(
+          const AuthSession(accessToken: 'jwt-member', user: registeredUser),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(smsGateway.activeAccountCalls, ['user:7']);
+        expect(smsGateway.getMessageByIdCalls, isEmpty);
+
+        // Complete native account sync -> opens SMS detail
+        accountSyncCompleter.complete(true);
+        await tester.pumpAndSettle();
+
+        expect(smsGateway.getMessageByIdCalls, contains('cold-start-sms-1'));
+        expect(
+          smsGateway.authTokenCalls.any(
+            (c) => c.token == 'jwt-member' && c.accountKey == 'user:7',
+          ),
+          isTrue,
+        );
+        expect(find.byType(SmsAnalysisDetailScreen), findsOneWidget);
+
+        // Unauthenticated cold-start notification must never call getMessageById
+        final guestAuthRepo = _FakeAuthRepository(restoredSession: null);
+        final guestSmsGateway = _FakeSmsAnalysisGateway(
+          pendingOpenSmsId: 'guest-blocked-sms',
+          messages: [
+            AnalyzedSmsItem(
+              id: 'guest-blocked-sms',
+              canonicalSender: 'MOBIFONE',
+              rawSender: 'MobiFone',
+              body: 'Không được hiển thị khi chưa đăng nhập.',
+              receivedAtMs: DateTime.now().millisecondsSinceEpoch,
+              status: SmsAnalysisStatus.completed,
+              verdict: 'SCAM_RISK',
+              riskScore: 90,
+            ),
+          ],
+        );
+        addTearDown(guestSmsGateway.dispose);
+
+        await tester.pumpWidget(
+          ScamShieldApp(
+            key: const ValueKey('guest_cold_start_app'),
+            authRepository: guestAuthRepo,
+            userQuotaRepository: _StubUserQuotaRepository(),
+            disputeRepository: _stubDisputeRepository(),
+            callAnalysisGateway: callGateway,
+            smsAnalysisGateway: guestSmsGateway,
+            permissionGateway: permGateway,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(guestSmsGateway.getMessageByIdCalls, isEmpty);
+        expect(find.byType(SmsAnalysisDetailScreen), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Failed native SMS account and token sync is not cached and retries on next trigger',
+      (tester) async {
+        var accountAttempts = 0;
+        var tokenAttempts = 0;
+        final authRepo = _FakeAuthRepository(
+          restoredSession: const AuthSession(
+            accessToken: 'jwt-member',
+            user: registeredUser,
+          ),
+        );
+        final smsGateway =
+            _FakeSmsAnalysisGateway(
+                messages: [
+                  AnalyzedSmsItem(
+                    id: 'retry-sync-sms',
+                    canonicalSender: 'VPBANK',
+                    rawSender: 'VPBank',
+                    body: 'Mở chi tiết sau khi đồng bộ lại thành công.',
+                    receivedAtMs: DateTime.now().millisecondsSinceEpoch,
+                    status: SmsAnalysisStatus.completed,
+                    verdict: 'LOW_RISK',
+                    riskScore: 5,
+                  ),
+                ],
+              )
+              ..onSetActiveAccount = (_) async {
+                accountAttempts += 1;
+                return accountAttempts >= 2;
+              }
+              ..onSetAuthToken = (_, _, _) async {
+                tokenAttempts += 1;
+                return tokenAttempts >= 2;
+              };
+        final callGateway = _StubCallGateway();
+        final permGateway = _FakePermissionGateway();
+        addTearDown(() {
+          smsGateway.dispose();
+          callGateway.dispose();
+        });
+
+        await tester.pumpWidget(
+          ScamShieldApp(
+            authRepository: authRepo,
+            userQuotaRepository: _StubUserQuotaRepository(),
+            disputeRepository: _stubDisputeRepository(),
+            callAnalysisGateway: callGateway,
+            smsAnalysisGateway: smsGateway,
+            permissionGateway: permGateway,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // First attempt failed -> not cached
+        expect(accountAttempts, 1);
+        expect(tokenAttempts, 1);
+
+        // Triggering open_sms_detail retries unsynced account & token and succeeds
+        smsGateway.emitEvent('open_sms_detail:retry-sync-sms');
+        await tester.pumpAndSettle();
+
+        expect(accountAttempts, 2);
+        expect(tokenAttempts, 2);
+        expect(smsGateway.getMessageByIdCalls, contains('retry-sync-sms'));
+        expect(find.byType(SmsAnalysisDetailScreen), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'SMS unwatch confirmation dialogs disclose history deletion across sheet, screen, and thread',
+      (tester) async {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final watched = WatchedSmsSenderSummary(
+          canonicalSender: '0987654321',
+          rawSender: '0987654321',
+          contactName: 'Anh Nam',
+          messageCount: 1,
+          latestMessageId: 'sms-del-1',
+          latestBodyPreview: 'Tin nhắn mẫu',
+          latestReceivedAtMs: nowMs,
+          latestStatus: SmsAnalysisStatus.completed,
+          latestVerdict: 'LOW_RISK',
+        );
+        final recent = RecentSmsSenderItem(
+          canonicalSender: '0987654321',
+          rawSender: '0987654321',
+          contactName: 'Anh Nam',
+          latestTimestampMs: nowMs,
+          messageCount: 2,
+        );
+        final smsGateway = _FakeSmsAnalysisGateway(
+          watchedSenders: [watched],
+          recentResult: RecentSmsSenderListResult(
+            smsPermissionGranted: true,
+            items: [recent],
+          ),
+          messages: [
+            AnalyzedSmsItem(
+              id: 'sms-del-1',
+              canonicalSender: '0987654321',
+              rawSender: '0987654321',
+              body: 'Tin nhắn mẫu',
+              receivedAtMs: nowMs,
+              status: SmsAnalysisStatus.completed,
+              verdict: 'LOW_RISK',
+            ),
+          ],
+        );
+        final permGateway = _FakePermissionGateway();
+        addTearDown(smsGateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SmsAnalysisScreen(
+              gateway: smsGateway,
+              permissionGateway: permGateway,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. AddWatchedSmsSenderSheet single unwatch dialog discloses history deletion
+        await tester.tap(find.byKey(const Key('sms_add_watched_fab')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('recent_sms_unwatch_button_0987654321')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Hủy'));
+        await tester.pumpAndSettle();
+
+        // 2. AddWatchedSmsSenderSheet batch unwatch dialog discloses history deletion
+        await tester.longPress(
+          find.byKey(const Key('recent_sms_row_0987654321')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('add_watched_sms_submit_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Hủy'));
+        await tester.pumpAndSettle();
+
+        // Close sheet
+        await tester.tap(find.byKey(const Key('add_watched_sms_close_button')));
+        await tester.pumpAndSettle();
+
+        // 3. SmsAnalysisScreen swipe-to-unwatch dialog discloses history deletion
+        await tester.drag(
+          find.byKey(const Key('watched_sender_row_0987654321')),
+          const Offset(-500, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Hủy'));
+        await tester.pumpAndSettle();
+
+        // 4. SmsSenderThreadScreen unwatch dialog discloses history deletion
+        await tester.tap(
+          find.byKey(const Key('watched_sender_row_0987654321')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('sms_thread_unwatch_button')));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
+          findsOneWidget,
+        );
       },
     );
   });

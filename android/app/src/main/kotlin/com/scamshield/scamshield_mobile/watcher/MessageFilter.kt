@@ -47,6 +47,11 @@ class DedupCache(private val windowMs: Long = 5_000L) {
     }
 
     @Synchronized
+    fun remove(key: String) {
+        seen.remove(key)
+    }
+
+    @Synchronized
     fun clear() {
         seen.clear()
     }

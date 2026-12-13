@@ -84,10 +84,15 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   String? _lastSyncedAccountKey;
   String? _lastSyncedAccessToken;
   String? _lastSyncedApiBase;
-  bool _hasSyncedSmsAuth = false;
+  int _smsAuthSyncGeneration = 0;
+  bool _hasSyncedSmsAccount = false;
+  bool _hasSyncedSmsToken = false;
   String? _lastSyncedSmsAccountKey;
   String? _lastSyncedSmsAccessToken;
+  String? _lastSyncedSmsTokenAccountKey;
   String? _lastSyncedSmsApiBase;
+  Future<bool>? _smsAccountSyncFuture;
+  String? _smsAccountSyncTargetKey;
 
   bool get _isPermissionGateBlocking =>
       !_permissionController.initialized ||
@@ -152,10 +157,15 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       _syncNativeCallAuth(_authState);
     }
     if (oldWidget.smsAnalysisGateway != widget.smsAnalysisGateway) {
-      _hasSyncedSmsAuth = false;
+      _smsAuthSyncGeneration += 1;
+      _hasSyncedSmsAccount = false;
+      _hasSyncedSmsToken = false;
       _lastSyncedSmsAccountKey = null;
       _lastSyncedSmsAccessToken = null;
+      _lastSyncedSmsTokenAccountKey = null;
       _lastSyncedSmsApiBase = null;
+      _smsAccountSyncFuture = null;
+      _smsAccountSyncTargetKey = null;
       _smsEventSub?.cancel();
       _subscribeSmsEvents();
       _syncNativeSmsAuth(_authState);
@@ -441,8 +451,32 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       return;
     }
     try {
+      final authInit = _authInitFuture;
+      if (authInit != null) {
+        try {
+          await authInit;
+        } catch (_) {}
+      }
+      if (!mounted ||
+          _authState.status == AuthStatus.initial ||
+          !_authState.isAuthenticated) {
+        return;
+      }
+      final accountKey = resolveSmsAccountKey(_authState.user);
+      if (accountKey == null) return;
+      final synced = await _ensureSmsAccountSynced(accountKey);
+      if (!mounted ||
+          !synced ||
+          !_authState.isAuthenticated ||
+          resolveSmsAccountKey(_authState.user) != accountKey) {
+        return;
+      }
       final item = await widget.smsAnalysisGateway.getMessageById(recordId);
-      if (!mounted) return;
+      if (!mounted ||
+          !_authState.isAuthenticated ||
+          resolveSmsAccountKey(_authState.user) != accountKey) {
+        return;
+      }
       final navigator = _navigatorKey.currentState;
       if (item == null || navigator == null) return;
 
@@ -460,6 +494,29 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     } finally {
       _activeSmsDetailIds.remove(recordId);
     }
+  }
+
+  Future<bool> _ensureSmsAccountSynced(String accountKey) async {
+    if (_hasSyncedSmsAccount && _lastSyncedSmsAccountKey == accountKey) {
+      return true;
+    }
+    var syncFuture = _smsAccountSyncTargetKey == accountKey
+        ? _smsAccountSyncFuture
+        : null;
+    if (syncFuture == null) {
+      _syncNativeSmsAuth(_authState);
+      syncFuture = _smsAccountSyncTargetKey == accountKey
+          ? _smsAccountSyncFuture
+          : null;
+    }
+    if (syncFuture == null) {
+      return _hasSyncedSmsAccount && _lastSyncedSmsAccountKey == accountKey;
+    }
+    final ok = await syncFuture;
+    return ok &&
+        mounted &&
+        _hasSyncedSmsAccount &&
+        _lastSyncedSmsAccountKey == accountKey;
   }
 
   void _onAuthStateChanged() {
@@ -482,42 +539,82 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     } catch (_) {}
 
     final accountChanged =
-        !_hasSyncedSmsAuth || _lastSyncedSmsAccountKey != accountKey;
+        !_hasSyncedSmsAccount || _lastSyncedSmsAccountKey != accountKey;
     final tokenChanged =
-        !_hasSyncedSmsAuth ||
+        !_hasSyncedSmsToken ||
         _lastSyncedSmsAccessToken != token ||
+        _lastSyncedSmsTokenAccountKey != accountKey ||
         _lastSyncedSmsApiBase != configuredApiBase;
 
-    _hasSyncedSmsAuth = true;
-    _lastSyncedSmsAccountKey = accountKey;
-    _lastSyncedSmsAccessToken = token;
-    _lastSyncedSmsApiBase = configuredApiBase;
+    if (!accountChanged && !tokenChanged) {
+      return;
+    }
+
+    final generation = ++_smsAuthSyncGeneration;
 
     if (accountChanged) {
-      unawaited(
-        widget.smsAnalysisGateway.setActiveAccount(accountKey).catchError((_) {
-          if (_lastSyncedSmsAccountKey == accountKey) {
-            _hasSyncedSmsAuth = false;
-            _lastSyncedSmsAccountKey = null;
-          }
-          return false;
-        }),
+      final accountSync = _runSmsAccountSync(
+        accountKey: accountKey,
+        generation: generation,
       );
+      _smsAccountSyncFuture = accountSync;
+      _smsAccountSyncTargetKey = accountKey;
+      unawaited(accountSync);
     }
     if (tokenChanged) {
       unawaited(
-        widget.smsAnalysisGateway
-            .setAuthToken(token, apiBaseUrl: configuredApiBase)
-            .catchError((_) {
-              if (_lastSyncedSmsAccessToken == token &&
-                  _lastSyncedSmsApiBase == configuredApiBase) {
-                _hasSyncedSmsAuth = false;
-                _lastSyncedSmsAccessToken = null;
-                _lastSyncedSmsApiBase = null;
-              }
-              return false;
-            }),
+        _runSmsTokenSync(
+          token: token,
+          accountKey: accountKey,
+          apiBaseUrl: configuredApiBase,
+          generation: generation,
+        ),
       );
+    }
+  }
+
+  Future<bool> _runSmsAccountSync({
+    required String? accountKey,
+    required int generation,
+  }) async {
+    try {
+      final ok = await widget.smsAnalysisGateway.setActiveAccount(accountKey);
+      if (ok && mounted && _smsAuthSyncGeneration == generation) {
+        _hasSyncedSmsAccount = true;
+        _lastSyncedSmsAccountKey = accountKey;
+      }
+      return ok;
+    } catch (_) {
+      return false;
+    } finally {
+      if (_smsAuthSyncGeneration == generation) {
+        _smsAccountSyncFuture = null;
+        _smsAccountSyncTargetKey = null;
+      }
+    }
+  }
+
+  Future<bool> _runSmsTokenSync({
+    required String? token,
+    required String? accountKey,
+    required String? apiBaseUrl,
+    required int generation,
+  }) async {
+    try {
+      final ok = await widget.smsAnalysisGateway.setAuthToken(
+        token,
+        accountKey: accountKey,
+        apiBaseUrl: apiBaseUrl,
+      );
+      if (ok && mounted && _smsAuthSyncGeneration == generation) {
+        _hasSyncedSmsToken = true;
+        _lastSyncedSmsAccessToken = token;
+        _lastSyncedSmsTokenAccountKey = accountKey;
+        _lastSyncedSmsApiBase = apiBaseUrl;
+      }
+      return ok;
+    } catch (_) {
+      return false;
     }
   }
 

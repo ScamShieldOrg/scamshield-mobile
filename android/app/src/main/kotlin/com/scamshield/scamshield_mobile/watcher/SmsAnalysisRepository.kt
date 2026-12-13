@@ -229,6 +229,7 @@ class SmsAnalysisRepository internal constructor(
             database.runInTransaction {
                 if (canonical.startsWith("ZALO:", ignoreCase = true)) {
                     val deletedPrefixed = dao.deleteMessagesForSender(key, canonical)
+                    val deletedWatched = dao.deleteWatchedSender(key, canonical)
                     val legacyCanonical = canonical.substring(5).trim()
                     var deletedLegacy = 0
                     if (legacyCanonical.isNotEmpty()) {
@@ -238,9 +239,14 @@ class SmsAnalysisRepository internal constructor(
                             deletedLegacy += dao.deleteMessageById(key, msg.id)
                         }
                     }
-                    deleted = deletedPrefixed > 0 || deletedLegacy > 0
+                    deleted = deletedPrefixed > 0 || deletedLegacy > 0 || deletedWatched > 0
                 } else {
-                    val deletedMsgs = dao.deleteMessagesForSender(key, canonical)
+                    var deletedMsgs = 0
+                    val smsMessages = dao.getMessagesForSender(key, canonical)
+                        .filter { it.source != AnalyzedSmsEntity.SOURCE_ZALO }
+                    for (msg in smsMessages) {
+                        deletedMsgs += dao.deleteMessageById(key, msg.id)
+                    }
                     val deletedSender = dao.deleteWatchedSender(key, canonical)
                     deleted = deletedSender > 0 || deletedMsgs > 0
                 }
@@ -407,6 +413,61 @@ class SmsAnalysisRepository internal constructor(
         }
     }
 
+    fun updateMessageIfPresent(entity: AnalyzedSmsEntity): Boolean {
+        return try {
+            val key = normalizeAccountKey(entity.accountKey) ?: return false
+            val normalizedEntity = if (entity.accountKey == key) entity else entity.copy(accountKey = key)
+            var updated = false
+            database.runInTransaction {
+                if (dao.getMessageById(key, normalizedEntity.id) != null) {
+                    dao.upsertMessage(normalizedEntity)
+                    updated = true
+                }
+            }
+            if (updated) {
+                notifyListeners()
+            }
+            updated
+        } catch (error: Exception) {
+            Log.w(TAG, "UPDATE_MESSAGE_IF_PRESENT_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun recoverInterruptedAnalyses(
+        accountKey: String? = getActiveAccountKey(),
+        activeIds: Set<String> = emptySet(),
+    ): Int {
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return 0
+            val now = clock()
+            var recoveredCount = 0
+            database.runInTransaction {
+                val interrupted = dao.getAllMessagesForAccount(key).filter { msg ->
+                    msg.status == AnalyzedSmsEntity.STATUS_ANALYZING && msg.id !in activeIds
+                }
+                for (msg in interrupted) {
+                    dao.upsertMessage(
+                        msg.copy(
+                            status = AnalyzedSmsEntity.STATUS_FAILED,
+                            errorType = AnalyzedSmsEntity.ERROR_TYPE_ANALYSIS,
+                            errorMessage = INTERRUPTED_ANALYSIS_ERROR_MESSAGE,
+                            updatedAtMs = now,
+                        ),
+                    )
+                    recoveredCount += 1
+                }
+            }
+            if (recoveredCount > 0) {
+                notifyListeners()
+            }
+            recoveredCount
+        } catch (error: Exception) {
+            Log.w(TAG, "RECOVER_INTERRUPTED_ANALYSES_FAILED: ${error.message}")
+            0
+        }
+    }
+
     fun getMessagesForSender(
         canonicalSender: String,
         accountKey: String? = getActiveAccountKey(),
@@ -505,6 +566,8 @@ class SmsAnalysisRepository internal constructor(
         const val MAX_ANALYZED_SMS_PER_ACCOUNT = 500
         const val MIN_SENDER_ALNUM_CHARS = 2
         const val MAX_SENDER_LENGTH = 40
+        const val INTERRUPTED_ANALYSIS_ERROR_MESSAGE =
+            "Quá trình phân tích bị gián đoạn khi ứng dụng dừng. Chạm Phân tích lại để tiếp tục."
         private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
         fun normalizeAccountKey(raw: String?): String? {
@@ -515,7 +578,7 @@ class SmsAnalysisRepository internal constructor(
         fun sanitizeWatchedSender(raw: String?): Pair<String, String>? {
             val display = raw?.trim()?.replace(MULTI_SPACE_REGEX, " ").orEmpty()
             if (display.isEmpty() || display.length > MAX_SENDER_LENGTH) return null
-            if (display.any { it.isISOControl() }) return null
+            if (display.any { it.isISOControl() } || display.contains(':')) return null
             val canonical = MessageFilter.normalizeSender(display)
             if (canonical.isEmpty() || canonical.length > MAX_SENDER_LENGTH) return null
             if (canonical.count { it.isLetterOrDigit() } < MIN_SENDER_ALNUM_CHARS) return null

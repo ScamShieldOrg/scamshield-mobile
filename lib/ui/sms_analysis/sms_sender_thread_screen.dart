@@ -132,7 +132,7 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
           content: Text(
             isZalo
                 ? 'Xóa toàn bộ tin nhắn Zalo đã phân tích từ ${widget.sender.displaySender}.'
-                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ ${widget.sender.displaySender}.',
+                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu của ${widget.sender.displaySender}.',
           ),
           actions: [
             TextButton(

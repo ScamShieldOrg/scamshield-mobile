@@ -1,9 +1,22 @@
 package com.scamshield.scamshield_mobile.watcher
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class RecentSmsSenderReaderTest {
     @Test
     fun groupRecentSmsSenderRowsNormalizesDeduplicatesCountsAndSortsDescending() {
@@ -102,5 +115,61 @@ class RecentSmsSenderReaderTest {
                 maxItems = 0,
             ).isEmpty(),
         )
+    }
+
+    @Test
+    fun queryRecentSendersReturnsPermissionDeniedOnSecurityExceptionAndPropagatesOtherErrors() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        ShadowContentResolver.registerProviderInternal(
+            "sms",
+            ThrowingSmsProvider { throw SecurityException("READ_SMS denied") },
+        )
+        val deniedResult = RecentSmsSenderReader.queryRecentSenders(
+            context = context,
+            smsPermissionGranted = true,
+            contactsPermissionGranted = false,
+        )
+        assertFalse(deniedResult["smsPermissionGranted"] as Boolean)
+        assertTrue((deniedResult["items"] as List<*>).isEmpty())
+
+        ShadowContentResolver.registerProviderInternal(
+            "sms",
+            ThrowingSmsProvider { throw IllegalStateException("SMS provider crashed") },
+        )
+        var propagated: IllegalStateException? = null
+        try {
+            RecentSmsSenderReader.queryRecentSenders(
+                context = context,
+                smsPermissionGranted = true,
+                contactsPermissionGranted = false,
+            )
+        } catch (error: IllegalStateException) {
+            propagated = error
+        }
+        assertEquals("SMS provider crashed", propagated?.message)
+    }
+
+    private class ThrowingSmsProvider(
+        private val onQuery: () -> Cursor?,
+    ) : ContentProvider() {
+        override fun onCreate(): Boolean = true
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?,
+        ): Cursor? = onQuery()
+
+        override fun getType(uri: Uri): String? = null
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        override fun update(
+            uri: Uri,
+            values: ContentValues?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+        ): Int = 0
     }
 }

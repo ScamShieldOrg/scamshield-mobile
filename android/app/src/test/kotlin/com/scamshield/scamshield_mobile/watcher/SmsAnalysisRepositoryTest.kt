@@ -429,12 +429,20 @@ class SmsAnalysisRepositoryTest {
             assertEquals(AnalyzedSmsEntity.ERROR_TYPE_ANALYSIS, failedEntity.errorType)
             assertTrue(failedEntity.errorMessage.isNotBlank())
 
-            // 3. After syncing JWT (falling back via PostCallConfigStore), retry succeeds and posts deep-link alert
+            // 3. Unbound PostCall token or token bound to another account is ignored;
+            // only a token bound to user:1 allows retry to succeed and post deep-link alert
             PostCallConfigStore.saveAuthToken(context, "jwt-from-postcall")
+            WatcherStore.saveAuthToken(context, "jwt-other-account", accountKey = "user:2")
+            assertNull(ScamCheckBackgroundClient.resolveAuthToken(context, "user:1"))
+            ScamCheckBackgroundClient.retryAnalysisBlocking(context, failedEntity.id)
+            assertEquals(0, observedRequests.size)
+            assertEquals(AnalyzedSmsEntity.STATUS_FAILED, repository.getMessageById(failedEntity.id)!!.status)
+
+            WatcherStore.saveAuthToken(context, "jwt-user-1", accountKey = "user:1")
             ScamCheckBackgroundClient.retryAnalysisBlocking(context, failedEntity.id)
 
             assertEquals(1, observedRequests.size)
-            assertEquals(listOf("Bearer jwt-from-postcall"), observedAuth)
+            assertEquals(listOf("Bearer jwt-user-1"), observedAuth)
             val requestJson = JSONObject(observedRequests.single())
             assertEquals("MESSAGE", requestJson.getString("inputType"))
             assertEquals(
@@ -475,7 +483,7 @@ class SmsAnalysisRepositoryTest {
     @Test
     fun backgroundClientAnalyzesHighRiskZaloPersistsRecordAndPostsDeepLinkAlert() {
         assertTrue(repository.saveSettings(smsEnabled = true, zaloEnabled = true, zaloWhitelist = listOf("Gia dinh")))
-        WatcherStore.saveAuthToken(context, "jwt-zalo-token")
+        WatcherStore.saveAuthToken(context, "jwt-zalo-token", accountKey = "user:1")
 
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/api/scam-checks") { exchange ->
@@ -726,7 +734,7 @@ class SmsAnalysisRepositoryTest {
     @Test
     fun backgroundClientZaloPersistsAnalyzingBeforeHttpResponseAndHandlesFailure() {
         assertTrue(repository.saveSettings(smsEnabled = true, zaloEnabled = true, zaloWhitelist = emptyList()))
-        WatcherStore.saveAuthToken(context, "jwt-zalo-loading")
+        WatcherStore.saveAuthToken(context, "jwt-zalo-loading", accountKey = "user:1")
 
         val observedInFlightStatuses = CopyOnWriteArrayList<Pair<String?, Boolean?>>()
         val failNext = AtomicInteger(0)
@@ -820,5 +828,201 @@ class SmsAnalysisRepositoryTest {
             repository.removeListener(listener)
             server.stop(0)
         }
+    }
+
+    @Test
+    fun watcherStoreIgnoresExplicitApiBaseUrlInReleaseBuildsAndBindsTokensToAccount() {
+        WatcherStore.saveDefaultApiBaseUrl(context, "https://prod.scamshield.vn")
+        WatcherStore.saveConfig(
+            context = context,
+            enabled = true,
+            apiBaseUrl = "http://192.168.1.99:8080/api",
+            smsPrefixes = emptyList(),
+            zaloWhitelist = emptyList(),
+        )
+
+        // Debuggable build honors explicit override
+        assertEquals("http://192.168.1.99:8080/api", WatcherStore.resolveApiBaseUrl(context))
+
+        // Release build ignores explicit override and uses synced default
+        val originalFlags = context.applicationInfo.flags
+        try {
+            context.applicationInfo.flags = originalFlags and ApplicationInfo.FLAG_DEBUGGABLE.inv()
+            assertEquals("https://prod.scamshield.vn/api", WatcherStore.resolveApiBaseUrl(context))
+        } finally {
+            context.applicationInfo.flags = originalFlags
+        }
+
+        // Account-bound token lookup and mismatch clearing
+        WatcherStore.saveAuthToken(context, "jwt-a", accountKey = "user:1")
+        assertEquals("jwt-a", WatcherStore.readAuthTokenForAccount(context, "user:1"))
+        assertNull(WatcherStore.readAuthTokenForAccount(context, "user:2"))
+        assertNull(WatcherStore.readAuthTokenForAccount(context, null))
+
+        WatcherStore.clearAuthTokenIfAccountMismatch(context, "user:1")
+        assertEquals("jwt-a", WatcherStore.readAuthTokenForAccount(context, "user:1"))
+
+        WatcherStore.clearAuthTokenIfAccountMismatch(context, "user:2")
+        assertNull(WatcherStore.readAuthTokenForAccount(context, "user:1"))
+        assertNull(WatcherStore.readAuthToken(context))
+    }
+
+    @Test
+    fun updateMessageIfPresentDoesNotRecreateDeletedRowAndSuppressesAlert() {
+        val deletedEntity = AnalyzedSmsEntity(
+            accountKey = "user:1",
+            id = "deleted-sms-1",
+            canonicalSender = "0987654321",
+            rawSender = "0987654321",
+            body = "Tin nhan se bi xoa",
+            receivedAtMs = 10_000L,
+            status = AnalyzedSmsEntity.STATUS_COMPLETED,
+            verdict = "SCAM_RISK",
+            updatedAtMs = 10_100L,
+        )
+        assertFalse(repository.updateMessageIfPresent(deletedEntity))
+        assertNull(repository.getMessageById("deleted-sms-1"))
+
+        // End-to-end: delete record while HTTP request is in flight -> no recreation, no notification
+        repository.addWatchedSenders(listOf(WatchedSenderInput("0987654321")))
+        WatcherStore.saveAuthToken(context, "jwt-user-1", accountKey = "user:1")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/scam-checks") { exchange ->
+            exchange.requestBody.readBytes()
+            val inFlight = repository.getMessagesForSender("0987654321").single()
+            assertTrue(repository.deleteAnalyzedSms(inFlight.id))
+            val payload = """
+                {
+                  "isSuccess": true,
+                  "data": {
+                    "checkId": 505,
+                    "verdict": "SCAM_RISK",
+                    "decidedByStage": "AI_TIER_1",
+                    "explanation": "Lừa đảo."
+                  }
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        try {
+            WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.SMS,
+                    sender = "0987654321",
+                    body = "Chuyen khoan gap vao tai khoan nay",
+                    receivedAtMs = 30_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+            assertTrue(repository.getMessagesForSender("0987654321").isEmpty())
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            assertTrue(manager.activeNotifications.isEmpty())
+            assertTrue(WatcherStore.readLogs(context).none { it["action"] == "ANALYZED" })
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun recoverInterruptedAnalysesMarksStaleAnalyzingRecordsFailedAndSkipsActiveIds() {
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "stale-analyzing",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "Stale",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_ANALYZING,
+                updatedAtMs = 1_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "active-analyzing",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "Active",
+                receivedAtMs = 2_000L,
+                status = AnalyzedSmsEntity.STATUS_ANALYZING,
+                updatedAtMs = 2_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "already-done",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "Done",
+                receivedAtMs = 3_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                updatedAtMs = 3_000L,
+            ),
+        )
+
+        val recovered = repository.recoverInterruptedAnalyses(
+            accountKey = "user:1",
+            activeIds = setOf("active-analyzing"),
+        )
+        assertEquals(1, recovered)
+
+        val stale = repository.getMessageById("stale-analyzing")!!
+        assertEquals(AnalyzedSmsEntity.STATUS_FAILED, stale.status)
+        assertEquals(AnalyzedSmsEntity.ERROR_TYPE_ANALYSIS, stale.errorType)
+        assertEquals(SmsAnalysisRepository.INTERRUPTED_ANALYSIS_ERROR_MESSAGE, stale.errorMessage)
+
+        assertEquals(AnalyzedSmsEntity.STATUS_ANALYZING, repository.getMessageById("active-analyzing")!!.status)
+        assertEquals(AnalyzedSmsEntity.STATUS_COMPLETED, repository.getMessageById("already-done")!!.status)
+    }
+
+    @Test
+    fun removeWatchedSmsSenderPreservesLegacyZaloMessagesAndRejectsColonInSanitizer() {
+        assertNull(SmsAnalysisRepository.sanitizeWatchedSender("ZALO:HIẾU SAN"))
+        assertNull(SmsAnalysisRepository.sanitizeWatchedSender("SMS:12345"))
+
+        repository.addWatchedSenders(listOf(WatchedSenderInput("Hiếu San")))
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-same-name",
+                canonicalSender = "HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_SMS,
+                body = "Tin SMS",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                updatedAtMs = 1_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-legacy-same-name",
+                canonicalSender = "HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "Tin Zalo cu",
+                receivedAtMs = 2_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 2_000L,
+            ),
+        )
+
+        assertTrue(repository.removeWatchedSender("HIẾU SAN"))
+        assertNull(repository.isWatchedSmsSender("Hiếu San"))
+        assertNull(repository.getMessageById("sms-same-name"))
+        assertNotNull(repository.getMessageById("zalo-legacy-same-name"))
+        assertEquals(1, repository.getMessagesForSender("ZALO:HIẾU SAN").size)
     }
 }

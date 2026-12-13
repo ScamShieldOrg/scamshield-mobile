@@ -386,7 +386,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     final confirmed = await _confirmUnwatchDialog(
       title: 'Bỏ theo dõi đầu số này?',
       content:
-          'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ ${item.displayTitle}.',
+          'ScamShield sẽ dừng tự động phân tích tin nhắn mới và xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu của ${item.displayTitle}.',
     );
     if (!confirmed || !mounted) return;
     await _executeUnwatchCanonicals([
@@ -428,7 +428,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
         final confirmed = await _confirmUnwatchDialog(
           title: 'Bỏ theo dõi $count đầu số này?',
           content:
-              'ScamShield sẽ dừng tự động phân tích tin nhắn mới từ $count đầu số đã chọn.',
+              'ScamShield sẽ dừng tự động phân tích tin nhắn mới và xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu của $count đầu số đã chọn.',
         );
         if (!confirmed || !mounted) return;
         await _executeUnwatchCanonicals(

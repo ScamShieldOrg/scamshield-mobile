@@ -10,7 +10,6 @@ import com.scamshield.scamshield_mobile.network.AnalysisTransportRetry
 import com.scamshield.scamshield_mobile.network.ClassifiedAnalysisError
 import com.scamshield.scamshield_mobile.network.ClassifiedAnalysisException
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
-import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
 import com.scamshield.scamshield_mobile.watcher.db.AnalyzedSmsEntity
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -19,6 +18,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 internal class HttpStatusException(
@@ -32,6 +32,9 @@ object ScamCheckBackgroundClient {
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "scamshield-watcher-bg").apply { isDaemon = true }
     }
+    private val activeRecordIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun activeRecordIdsSnapshot(): Set<String> = activeRecordIds.toSet()
 
     fun processIncoming(
         context: Context,
@@ -88,8 +91,13 @@ object ScamCheckBackgroundClient {
             errorMessage = "",
             updatedAtMs = System.currentTimeMillis(),
         )
-        repository.upsertAnalyzedSms(analyzing)
-        analyzeAndPersistSmsEntity(appContext, repository, analyzing)
+        if (!repository.updateMessageIfPresent(analyzing)) return
+        activeRecordIds.add(analyzing.id)
+        try {
+            analyzeAndPersistSmsEntity(appContext, repository, analyzing)
+        } finally {
+            activeRecordIds.remove(analyzing.id)
+        }
     }
 
     fun processIncomingBlocking(
@@ -165,12 +173,20 @@ object ScamCheckBackgroundClient {
             localLatencyMs = localLatencyMs,
             updatedAtMs = nowMs,
         )
-        repository.upsertAnalyzedSms(initialEntity)
-        Log.i(
-            TAG,
-            "DISPATCH source=SMS sender=$rawSender id=${initialEntity.id} local_latency_ms=$localLatencyMs",
-        )
-        analyzeAndPersistSmsEntity(appContext, repository, initialEntity)
+        if (!repository.upsertAnalyzedSms(initialEntity)) {
+            WatcherStore.dedupCache.remove(dedupKey)
+            return
+        }
+        activeRecordIds.add(initialEntity.id)
+        try {
+            Log.i(
+                TAG,
+                "DISPATCH source=SMS sender=$rawSender id=${initialEntity.id} local_latency_ms=$localLatencyMs",
+            )
+            analyzeAndPersistSmsEntity(appContext, repository, initialEntity)
+        } finally {
+            activeRecordIds.remove(initialEntity.id)
+        }
     }
 
     private fun analyzeAndPersistSmsEntity(
@@ -179,7 +195,7 @@ object ScamCheckBackgroundClient {
         entity: AnalyzedSmsEntity,
     ) {
         try {
-            val token = resolveAuthToken(appContext)
+            val token = resolveAuthToken(appContext, entity.accountKey)
             if (token.isNullOrBlank()) {
                 val failed = entity.copy(
                     status = AnalyzedSmsEntity.STATUS_FAILED,
@@ -187,9 +203,7 @@ object ScamCheckBackgroundClient {
                     errorMessage = "Phiên đăng nhập chưa sẵn sàng hoặc đã hết hạn. Vui lòng đăng nhập lại rồi thử lại.",
                     updatedAtMs = System.currentTimeMillis(),
                 )
-                if (repository.getMessageById(entity.id, entity.accountKey) != null) {
-                    repository.upsertAnalyzedSms(failed)
-                }
+                repository.updateMessageIfPresent(failed)
                 WatcherStore.appendLog(
                     appContext,
                     WatcherLogEntry(
@@ -221,9 +235,19 @@ object ScamCheckBackgroundClient {
                 data = data,
                 nowMs = System.currentTimeMillis(),
             )
-            val stillPresent = repository.getMessageById(entity.id, entity.accountKey) != null
-            if (stillPresent) {
-                repository.upsertAnalyzedSms(completed)
+            val updated = repository.updateMessageIfPresent(completed)
+            if (!updated) {
+                if (repository.getMessageById(entity.id, entity.accountKey) != null) {
+                    repository.updateMessageIfPresent(
+                        entity.copy(
+                            status = AnalyzedSmsEntity.STATUS_FAILED,
+                            errorType = AnalyzedSmsEntity.ERROR_TYPE_ANALYSIS,
+                            errorMessage = "Không thể lưu kết quả phân tích. Vui lòng thử lại.",
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+                return
             }
             WatcherStore.appendLog(
                 appContext,
@@ -243,7 +267,6 @@ object ScamCheckBackgroundClient {
                 "VERDICT source=$sourceTag sender=${completed.rawSender} id=${completed.id} verdict=${completed.verdict} local_latency_ms=${completed.localLatencyMs}",
             )
             if (
-                stillPresent &&
                 repository.getActiveAccountKey() == completed.accountKey &&
                 (MessageFilter.isHighRiskVerdict(completed.verdict) ||
                     MessageFilter.isSafeVerdict(completed.verdict))
@@ -276,9 +299,7 @@ object ScamCheckBackgroundClient {
                 errorMessage = classified.userMessage,
                 updatedAtMs = System.currentTimeMillis(),
             )
-            if (repository.getMessageById(entity.id, entity.accountKey) != null) {
-                repository.upsertAnalyzedSms(failed)
-            }
+            repository.updateMessageIfPresent(failed)
             val detail = formatFailureDetail(classified)
             Log.e(
                 TAG,
@@ -344,6 +365,7 @@ object ScamCheckBackgroundClient {
                     val rawSender = message.sender.trim().ifEmpty { "Zalo" }
                     val normalizedSender = MessageFilter.normalizeSender(rawSender)
                         .ifEmpty { "ZALO" }
+                    val dedupKey = "${MessageChannelSource.ZALO.name}|${message.sender.trim().lowercase(Locale.ROOT)}|${MessageFilter.normalizeBody(message.body)}"
                     val initialEntity = AnalyzedSmsEntity(
                         accountKey = activeAccountKey,
                         id = UUID.randomUUID().toString(),
@@ -356,13 +378,17 @@ object ScamCheckBackgroundClient {
                         localLatencyMs = localLatencyMs,
                         updatedAtMs = nowMs,
                     )
-                    repo.upsertAnalyzedSms(initialEntity)
+                    if (!repo.upsertAnalyzedSms(initialEntity)) {
+                        WatcherStore.dedupCache.remove(dedupKey)
+                        return
+                    }
                     persistedEntity = initialEntity
+                    activeRecordIds.add(initialEntity.id)
                     Log.i(
                         TAG,
                         "DISPATCH source=ZALO sender=$rawSender id=${initialEntity.id} reason=${decision.reason} local_latency_ms=$localLatencyMs",
                     )
-                    val token = resolveAuthToken(appContext)
+                    val token = resolveAuthToken(appContext, activeAccountKey)
                     if (token.isNullOrBlank()) {
                         val failed = initialEntity.copy(
                             status = AnalyzedSmsEntity.STATUS_FAILED,
@@ -370,9 +396,7 @@ object ScamCheckBackgroundClient {
                             errorMessage = "Phiên đăng nhập chưa sẵn sàng hoặc đã hết hạn. Vui lòng đăng nhập lại rồi thử lại.",
                             updatedAtMs = System.currentTimeMillis(),
                         )
-                        if (repo.getMessageById(initialEntity.id, initialEntity.accountKey) != null) {
-                            repo.upsertAnalyzedSms(failed)
-                        }
+                        repo.updateMessageIfPresent(failed)
                         WatcherStore.appendLog(
                             appContext,
                             WatcherLogEntry(
@@ -398,9 +422,19 @@ object ScamCheckBackgroundClient {
                         data = data,
                         nowMs = System.currentTimeMillis(),
                     )
-                    val stillPresent = repo.getMessageById(initialEntity.id, initialEntity.accountKey) != null
-                    if (stillPresent) {
-                        repo.upsertAnalyzedSms(completed)
+                    val updated = repo.updateMessageIfPresent(completed)
+                    if (!updated) {
+                        if (repo.getMessageById(initialEntity.id, initialEntity.accountKey) != null) {
+                            repo.updateMessageIfPresent(
+                                initialEntity.copy(
+                                    status = AnalyzedSmsEntity.STATUS_FAILED,
+                                    errorType = AnalyzedSmsEntity.ERROR_TYPE_ANALYSIS,
+                                    errorMessage = "Không thể lưu kết quả phân tích. Vui lòng thử lại.",
+                                    updatedAtMs = System.currentTimeMillis(),
+                                ),
+                            )
+                        }
+                        return
                     }
                     WatcherStore.appendLog(
                         appContext,
@@ -420,7 +454,6 @@ object ScamCheckBackgroundClient {
                         "VERDICT source=ZALO sender=${completed.rawSender} id=${completed.id} verdict=${completed.verdict} local_latency_ms=${completed.localLatencyMs}",
                     )
                     if (
-                        stillPresent &&
                         repo.getActiveAccountKey() == completed.accountKey &&
                         (MessageFilter.isHighRiskVerdict(completed.verdict) ||
                             MessageFilter.isSafeVerdict(completed.verdict))
@@ -454,9 +487,7 @@ object ScamCheckBackgroundClient {
                     errorMessage = classified.userMessage,
                     updatedAtMs = System.currentTimeMillis(),
                 )
-                if (repo.getMessageById(entity.id, entity.accountKey) != null) {
-                    repo.upsertAnalyzedSms(failed)
-                }
+                repo.updateMessageIfPresent(failed)
             }
             val detail = formatFailureDetail(classified)
             Log.e(
@@ -477,6 +508,8 @@ object ScamCheckBackgroundClient {
                     localLatencyMs = localLatencyMs,
                 ),
             )
+        } finally {
+            persistedEntity?.let { activeRecordIds.remove(it.id) }
         }
     }
 
@@ -505,11 +538,8 @@ object ScamCheckBackgroundClient {
         )
     }
 
-    internal fun resolveAuthToken(context: Context): String? {
-        val watcherToken = WatcherStore.readAuthToken(context)?.trim().orEmpty()
-        if (watcherToken.isNotEmpty()) return watcherToken
-        val postCallToken = PostCallConfigStore.load(context).accessToken.trim()
-        return postCallToken.takeIf { it.isNotEmpty() }
+    internal fun resolveAuthToken(context: Context, expectedAccountKey: String?): String? {
+        return WatcherStore.readAuthTokenForAccount(context, expectedAccountKey)
     }
 
     internal fun applyScamCheckResponse(

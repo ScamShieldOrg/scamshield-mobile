@@ -381,7 +381,11 @@ class _FakeSmsGateway implements SmsAnalysisGateway {
   Future<bool> setActiveAccount(String? accountKey) async => true;
 
   @override
-  Future<bool> setAuthToken(String? token, {String? apiBaseUrl}) async => true;
+  Future<bool> setAuthToken(
+    String? token, {
+    String? accountKey,
+    String? apiBaseUrl,
+  }) async => true;
 
   @override
   Future<String?> consumePendingOpenSmsId() async => null;

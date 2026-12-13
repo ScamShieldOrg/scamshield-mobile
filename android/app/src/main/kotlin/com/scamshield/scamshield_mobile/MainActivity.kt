@@ -502,8 +502,10 @@ class MainActivity : FlutterActivity() {
                     "setActiveAccount" -> {
                         val args = call.arguments as? Map<*, *>
                         val accountKey = args?.get("accountKey") as? String
+                        val appCtx = applicationContext
                         runCallScreeningIo(result, fallbackOnError = { false }) {
                             val previous = callScreeningRepository.getActiveAccountKey()
+                            val previousSms = smsAnalysisRepository.getActiveAccountKey()
                             val next = CallScreeningRepository.normalizeAccountKey(accountKey)
                             if (previous != next) {
                                 mainHandler.post {
@@ -513,9 +515,21 @@ class MainActivity : FlutterActivity() {
                                     AudioPlaybackPlayer.stop()
                                 }
                             }
+                            WatcherStore.clearAuthTokenIfAccountMismatch(appCtx, next)
                             val callUpdated = callScreeningRepository.setActiveAccount(accountKey)
-                            smsAnalysisRepository.setActiveAccount(accountKey)
-                            callUpdated
+                            val smsUpdated = smsAnalysisRepository.setActiveAccount(accountKey)
+                            if (smsUpdated && next != null) {
+                                val activeIds = if (previousSms == next) {
+                                    ScamCheckBackgroundClient.activeRecordIdsSnapshot()
+                                } else {
+                                    emptySet()
+                                }
+                                smsAnalysisRepository.recoverInterruptedAnalyses(
+                                    accountKey = next,
+                                    activeIds = activeIds,
+                                )
+                            }
+                            callUpdated && smsUpdated
                         }
                     }
 
@@ -523,10 +537,12 @@ class MainActivity : FlutterActivity() {
                         val args = call.arguments as? Map<*, *>
                         val token = args?.get("token") as? String
                         val apiBaseUrl = args?.get("apiBaseUrl") as? String
+                        val requestedAccountKey = args?.get("accountKey") as? String
                         val appCtx = applicationContext
                         runCallScreeningIo(result, fallbackOnError = { false }) {
+                            val accountKey = requestedAccountKey ?: smsAnalysisRepository.getActiveAccountKey()
                             PostCallConfigStore.saveAuthToken(appCtx, token)
-                            WatcherStore.saveAuthToken(appCtx, token)
+                            WatcherStore.saveAuthToken(appCtx, token, accountKey = accountKey)
                             if (!apiBaseUrl.isNullOrBlank()) {
                                 PostCallConfigStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
                                 WatcherStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
@@ -764,6 +780,12 @@ class MainActivity : FlutterActivity() {
                         val appCtx = applicationContext
                         runSmsAnalysisIo(result) {
                             val accountKey = smsAnalysisRepository.getActiveAccountKey()
+                            if (accountKey != null) {
+                                smsAnalysisRepository.recoverInterruptedAnalyses(
+                                    accountKey = accountKey,
+                                    activeIds = ScamCheckBackgroundClient.activeRecordIdsSnapshot(),
+                                )
+                            }
                             val settings = smsAnalysisRepository.loadSettings(accountKey)
                             val rawSummaries = smsAnalysisRepository.getWatchedSenderSummaries(accountKey)
                             val watchedSenders = if (contactsGranted) {
@@ -789,9 +811,6 @@ class MainActivity : FlutterActivity() {
                             } else {
                                 rawSummaries
                             }
-                            val zaloLogs = WatcherStore.readLogs(appCtx).filter { entry ->
-                                (entry["source"] as? String)?.equals("ZALO", ignoreCase = true) == true
-                            }
                             mapOf(
                                 "accountKey" to accountKey,
                                 "smsEnabled" to settings.smsEnabled,
@@ -803,7 +822,6 @@ class MainActivity : FlutterActivity() {
                                 "notificationListenerEnabled" to listenerEnabled,
                                 "contactsPermissionGranted" to contactsGranted,
                                 "watchedSenders" to watchedSenders,
-                                "zaloLogs" to zaloLogs,
                             )
                         }
                     }
@@ -899,7 +917,6 @@ class MainActivity : FlutterActivity() {
 
                     "saveSettings" -> {
                         val args = call.arguments as? Map<*, *>
-                        val appCtx = applicationContext
                         runSmsAnalysisIo(result, fallbackOnError = { false }) {
                             val current = smsAnalysisRepository.loadSettings()
                             val smsEnabled = args?.get("smsEnabled") as? Boolean ?: current.smsEnabled
@@ -908,10 +925,6 @@ class MainActivity : FlutterActivity() {
                                 ?.mapNotNull { it?.toString()?.trim() }
                                 ?.filter { it.isNotEmpty() }
                                 ?: current.zaloWhitelist
-                            val apiBaseUrl = (args?.get("apiBaseUrl") as? String)?.trim().orEmpty()
-                            if (apiBaseUrl.isNotEmpty()) {
-                                WatcherStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
-                            }
                             smsAnalysisRepository.saveSettings(
                                 smsEnabled = smsEnabled,
                                 zaloEnabled = zaloEnabled,
@@ -944,13 +957,27 @@ class MainActivity : FlutterActivity() {
                     "setActiveAccount" -> {
                         val args = call.arguments as? Map<*, *>
                         val accountKey = args?.get("accountKey") as? String
+                        val appCtx = applicationContext
                         runSmsAnalysisIo(result, fallbackOnError = { false }) {
                             val previous = smsAnalysisRepository.getActiveAccountKey()
                             val next = SmsAnalysisRepository.normalizeAccountKey(accountKey)
                             if (previous != next) {
                                 mainHandler.post { pendingOpenSmsRecordId = null }
                             }
-                            smsAnalysisRepository.setActiveAccount(accountKey)
+                            WatcherStore.clearAuthTokenIfAccountMismatch(appCtx, next)
+                            val updated = smsAnalysisRepository.setActiveAccount(accountKey)
+                            if (updated && next != null) {
+                                val activeIds = if (previous == next) {
+                                    ScamCheckBackgroundClient.activeRecordIdsSnapshot()
+                                } else {
+                                    emptySet()
+                                }
+                                smsAnalysisRepository.recoverInterruptedAnalyses(
+                                    accountKey = next,
+                                    activeIds = activeIds,
+                                )
+                            }
+                            updated
                         }
                     }
 
@@ -958,9 +985,11 @@ class MainActivity : FlutterActivity() {
                         val args = call.arguments as? Map<*, *>
                         val token = args?.get("token") as? String
                         val apiBaseUrl = args?.get("apiBaseUrl") as? String
+                        val requestedAccountKey = args?.get("accountKey") as? String
                         val appCtx = applicationContext
                         runSmsAnalysisIo(result, fallbackOnError = { false }) {
-                            WatcherStore.saveAuthToken(appCtx, token)
+                            val accountKey = requestedAccountKey ?: smsAnalysisRepository.getActiveAccountKey()
+                            WatcherStore.saveAuthToken(appCtx, token, accountKey = accountKey)
                             if (!apiBaseUrl.isNullOrBlank()) {
                                 WatcherStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
                             }

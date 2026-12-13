@@ -1,6 +1,7 @@
 package com.scamshield.scamshield_mobile.watcher
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +36,7 @@ object WatcherStore {
     private const val KEY_SMS_PREFIXES = "sms_prefixes"
     private const val KEY_ZALO_WHITELIST = "zalo_whitelist"
     private const val KEY_AUTH_TOKEN = "auth_token"
+    private const val KEY_AUTH_ACCOUNT_KEY = "auth_account_key"
     private const val KEY_LOGS = "logs"
     private const val MAX_LOGS = 50
     private const val DEFAULT_API_BASE_URL = "http://10.0.2.2:8080/api"
@@ -72,9 +74,11 @@ object WatcherStore {
 
     fun resolveApiBaseUrl(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val explicit = prefs.getString(KEY_API_BASE_URL, null)?.trim().orEmpty()
-        if (explicit.isNotEmpty()) {
-            return ensureApiSuffix(explicit)
+        if (isDebuggable(context)) {
+            val explicit = prefs.getString(KEY_API_BASE_URL, null)?.trim().orEmpty()
+            if (explicit.isNotEmpty()) {
+                return ensureApiSuffix(explicit)
+            }
         }
         val syncedDefault = prefs.getString(KEY_DEFAULT_API_BASE_URL, null)?.trim().orEmpty()
         if (syncedDefault.isNotEmpty()) {
@@ -94,15 +98,56 @@ object WatcherStore {
             ?.takeIf { it.isNotEmpty() }
     }
 
-    fun saveAuthToken(context: Context, token: String?) {
+    fun readAuthTokenForAccount(context: Context, accountKey: String?): String? {
+        val expectedAccount = SmsAnalysisRepository.normalizeAccountKey(accountKey) ?: return null
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val storedAccount = SmsAnalysisRepository.normalizeAccountKey(
+            prefs.getString(KEY_AUTH_ACCOUNT_KEY, null),
+        )
+        if (storedAccount != expectedAccount) return null
+        return prefs.getString(KEY_AUTH_TOKEN, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    fun saveAuthToken(context: Context, token: String?, accountKey: String? = null) {
         val cleaned = token?.trim().orEmpty()
+        val cleanedAccount = SmsAnalysisRepository.normalizeAccountKey(accountKey)
         val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
         if (cleaned.isEmpty()) {
             editor.remove(KEY_AUTH_TOKEN)
+            editor.remove(KEY_AUTH_ACCOUNT_KEY)
         } else {
             editor.putString(KEY_AUTH_TOKEN, cleaned)
+            if (cleanedAccount != null) {
+                editor.putString(KEY_AUTH_ACCOUNT_KEY, cleanedAccount)
+            } else {
+                editor.remove(KEY_AUTH_ACCOUNT_KEY)
+            }
         }
         editor.apply()
+    }
+
+    fun clearAuthTokenIfAccountMismatch(context: Context, activeAccountKey: String?) {
+        val targetAccount = SmsAnalysisRepository.normalizeAccountKey(activeAccountKey)
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val storedAccount = SmsAnalysisRepository.normalizeAccountKey(
+            prefs.getString(KEY_AUTH_ACCOUNT_KEY, null),
+        )
+        if (targetAccount == null || storedAccount != targetAccount) {
+            prefs.edit()
+                .remove(KEY_AUTH_TOKEN)
+                .remove(KEY_AUTH_ACCOUNT_KEY)
+                .apply()
+        }
+    }
+
+    private fun isDebuggable(context: Context): Boolean {
+        return try {
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun ensureApiSuffix(rawUrl: String): String {
