@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/android_permissions.dart';
@@ -14,6 +16,8 @@ import 'call_blocking_view_model.dart';
 import 'deferred_swipe_delete.dart';
 
 enum _BlockedSheetTab { history, blacklist }
+
+enum _BlacklistMultiSelectMode { none, longPress, headerButton }
 
 @immutable
 class _PendingHistoryDeleteBoundary {
@@ -153,6 +157,9 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
   late CallAnalysisSnapshot _snapshot;
   StreamSubscription<String>? _eventSub;
   _BlockedSheetTab _activeTab = _BlockedSheetTab.history;
+  _BlacklistMultiSelectMode _blacklistMultiSelectMode =
+      _BlacklistMultiSelectMode.none;
+  final Set<String> _selectedBlacklistCanonicals = <String>{};
   bool _isExpanded = false;
   bool _mutating = false;
   String _searchQuery = '';
@@ -160,6 +167,10 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
   String? _pendingInitialExpandNumber;
 
   bool get _isBusy => _mutating || _blockingViewModel.isMutating;
+
+  bool get _isBlacklistMultiSelectActive =>
+      _activeTab == _BlockedSheetTab.blacklist &&
+      _blacklistMultiSelectMode != _BlacklistMultiSelectMode.none;
 
   @override
   void initState() {
@@ -257,6 +268,195 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     setState(() => _isExpanded = true);
   }
 
+  void _clearBlacklistMultiSelectState() {
+    _blacklistMultiSelectMode = _BlacklistMultiSelectMode.none;
+    _selectedBlacklistCanonicals.clear();
+  }
+
+  void _enterBlacklistMultiSelectViaHeader() {
+    if (_isBusy || _activeTab != _BlockedSheetTab.blacklist) return;
+    final hasBlacklist = _snapshot.blacklistedNumbers.any(
+      (raw) => normalizeCanonicalCallNumber(raw).isNotEmpty,
+    );
+    if (!hasBlacklist) return;
+    setState(() {
+      _blacklistMultiSelectMode = _BlacklistMultiSelectMode.headerButton;
+      _selectedBlacklistCanonicals.clear();
+    });
+  }
+
+  void _enterBlacklistMultiSelectViaLongPress(_BlacklistEntry entry) {
+    if (_isBusy ||
+        _activeTab != _BlockedSheetTab.blacklist ||
+        _isBlacklistMultiSelectActive) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _blacklistMultiSelectMode = _BlacklistMultiSelectMode.longPress;
+      _selectedBlacklistCanonicals.add(entry.canonicalNumber);
+    });
+  }
+
+  void _toggleBlacklistSelection(_BlacklistEntry entry) {
+    if (_isBusy || !_isBlacklistMultiSelectActive) return;
+    setState(() {
+      if (!_selectedBlacklistCanonicals.add(entry.canonicalNumber)) {
+        _selectedBlacklistCanonicals.remove(entry.canonicalNumber);
+        if (_selectedBlacklistCanonicals.isEmpty &&
+            _blacklistMultiSelectMode == _BlacklistMultiSelectMode.longPress) {
+          _blacklistMultiSelectMode = _BlacklistMultiSelectMode.none;
+        }
+      }
+    });
+  }
+
+  void _toggleSelectAllBlacklistVisible(
+    Set<String> visibleCanonicals, {
+    required bool allSelected,
+  }) {
+    if (_isBusy ||
+        !_isBlacklistMultiSelectActive ||
+        visibleCanonicals.isEmpty) {
+      return;
+    }
+    setState(() {
+      if (allSelected) {
+        _selectedBlacklistCanonicals.removeAll(visibleCanonicals);
+        if (_selectedBlacklistCanonicals.isEmpty &&
+            _blacklistMultiSelectMode == _BlacklistMultiSelectMode.longPress) {
+          _blacklistMultiSelectMode = _BlacklistMultiSelectMode.none;
+        }
+      } else {
+        _selectedBlacklistCanonicals.addAll(visibleCanonicals);
+      }
+    });
+  }
+
+  CallAnalysisSnapshot _snapshotWithoutBlacklisted(
+    Iterable<String> removeCanonicals,
+  ) {
+    final removeSet = removeCanonicals
+        .map(normalizeCanonicalCallNumber)
+        .where((c) => c.isNotEmpty)
+        .toSet();
+    final nextBlacklist = <String>[
+      for (final existing in _snapshot.blacklistedNumbers)
+        if (!removeSet.contains(normalizeCanonicalCallNumber(existing)))
+          existing,
+    ];
+    return CallAnalysisSnapshot(
+      autoSyncEnabled: _snapshot.autoSyncEnabled,
+      apiBaseUrl: _snapshot.apiBaseUrl,
+      recordingTreeUri: _snapshot.recordingTreeUri,
+      lastScanStatus: _snapshot.lastScanStatus,
+      phoneStateGranted: _snapshot.phoneStateGranted,
+      callLogGranted: _snapshot.callLogGranted,
+      audioGranted: _snapshot.audioGranted,
+      notificationGranted: _snapshot.notificationGranted,
+      callScreeningRoleAvailable: _snapshot.callScreeningRoleAvailable,
+      callScreeningRoleHeld: _snapshot.callScreeningRoleHeld,
+      callRedirectionRoleAvailable: _snapshot.callRedirectionRoleAvailable,
+      callRedirectionRoleHeld: _snapshot.callRedirectionRoleHeld,
+      callScreeningEnabled: _snapshot.callScreeningEnabled,
+      contactsPermissionGranted: _snapshot.contactsPermissionGranted,
+      historyTtlDays: _snapshot.historyTtlDays,
+      analyzedCalls: _snapshot.analyzedCalls,
+      playbackState: _snapshot.playbackState,
+      blacklistedNumbers: nextBlacklist,
+      blockedCallLogs: _snapshot.blockedCallLogs,
+      contactNamesByCanonical: _snapshot.contactNamesByCanonical,
+    );
+  }
+
+  Future<void> _confirmAndBatchUnblockSelected(
+    List<_BlacklistEntry> blacklistEntries,
+  ) async {
+    if (_isBusy ||
+        !_isBlacklistMultiSelectActive ||
+        _selectedBlacklistCanonicals.isEmpty) {
+      return;
+    }
+    _searchFocusNode.unfocus();
+
+    final targets = blacklistEntries
+        .where(
+          (entry) =>
+              _selectedBlacklistCanonicals.contains(entry.canonicalNumber),
+        )
+        .map(
+          (entry) => BlockNumberTarget(
+            rawNumber: entry.canonicalNumber,
+            formattedPhoneNumber: entry.formattedPhoneNumber,
+            contactName: entry.hasContactName ? entry.contactName : null,
+          ),
+        )
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      setState(_clearBlacklistMultiSelectState);
+      return;
+    }
+
+    final confirmed = await showUnblockNumbersConfirmationDialog(
+      context,
+      targets: targets,
+      confirmButtonKey: const Key('blocked_blacklist_confirm_batch_unblock'),
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() => _mutating = true);
+    try {
+      final canonicals = targets
+          .map((target) => normalizeCanonicalCallNumber(target.rawNumber))
+          .where((canonical) => canonical.isNotEmpty)
+          .toList(growable: false);
+      final unblockedCanonicals = await widget.gateway.setNumbersBlocked(
+        canonicals,
+        blocked: false,
+      );
+      if (!mounted) return;
+      if (unblockedCanonicals.isEmpty) {
+        _showSnackBar(
+          targets.length == 1
+              ? 'Không thể bỏ chặn số này. Vui lòng thử lại.'
+              : 'Không thể bỏ chặn các số đã chọn. Vui lòng thử lại.',
+        );
+        return;
+      }
+
+      CallAnalysisSnapshot fresh;
+      try {
+        fresh = await widget.gateway.getStatus();
+      } catch (_) {
+        fresh = _snapshotWithoutBlacklisted(unblockedCanonicals);
+      }
+      if (!mounted) return;
+      _clearBlacklistMultiSelectState();
+      _applySnapshot(fresh);
+
+      try {
+        await widget.onChanged();
+      } catch (_) {}
+      if (!mounted) return;
+
+      final message = targets.length == 1
+          ? 'Đã bỏ chặn ${targets.single.formattedPhoneNumber}.'
+          : 'Đã bỏ chặn ${unblockedCanonicals.length} số.';
+      _showSnackBar(message);
+    } catch (_) {
+      if (!mounted) return;
+      _showSnackBar(
+        targets.length == 1
+            ? 'Không thể bỏ chặn số này. Vui lòng thử lại.'
+            : 'Không thể bỏ chặn các số đã chọn. Vui lòng thử lại.',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _mutating = false);
+      }
+    }
+  }
+
   void _applySnapshot(CallAnalysisSnapshot fresh) {
     final groups = fresh.blockedCallGroups;
     var nextExpanded = _expandedCanonicalNumber;
@@ -269,9 +469,21 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
       nextExpanded = pending;
       _pendingInitialExpandNumber = null;
     }
+    final freshBlacklistCanonicals = fresh.blacklistedNumbers
+        .map(normalizeCanonicalCallNumber)
+        .where((canonical) => canonical.isNotEmpty)
+        .toSet();
     setState(() {
       _snapshot = fresh;
       _expandedCanonicalNumber = nextExpanded;
+      _selectedBlacklistCanonicals.removeWhere(
+        (canonical) => !freshBlacklistCanonicals.contains(canonical),
+      );
+      if (freshBlacklistCanonicals.isEmpty ||
+          (_blacklistMultiSelectMode == _BlacklistMultiSelectMode.longPress &&
+              _selectedBlacklistCanonicals.isEmpty)) {
+        _clearBlacklistMultiSelectState();
+      }
     });
   }
 
@@ -553,7 +765,9 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     final isDark = theme.brightness == Brightness.dark;
     final surfaceColor = isDark ? const Color(0xFF171F30) : Colors.white;
     final dividerColor = isDark ? const Color(0xFF233047) : AppTheme.border;
-    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final media = MediaQuery.of(context);
+    final bottomInset = media.padding.bottom;
+    final safeBottom = media.viewInsets.bottom > 0 ? 0.0 : bottomInset;
 
     final allGroups = _snapshot.blockedCallGroups;
     final hiddenBoundaries = _swipeDelete.hiddenItems.toList(growable: false);
@@ -579,6 +793,13 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
         : blacklistEntries
               .where((entry) => entry.matchesSearch(activeQuery))
               .toList(growable: false);
+    final blacklistMultiSelectActive = _isBlacklistMultiSelectActive;
+    final visibleBlacklistCanonicals = filteredBlacklist
+        .map((entry) => entry.canonicalNumber)
+        .toSet();
+    final allVisibleBlacklistSelected =
+        visibleBlacklistCanonicals.isNotEmpty &&
+        visibleBlacklistCanonicals.every(_selectedBlacklistCanonicals.contains);
 
     return ChangeNotifierProvider<CallBlockingViewModel>.value(
       value: _blockingViewModel,
@@ -620,7 +841,8 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                       backgroundColor: Colors.transparent,
                       resizeToAvoidBottomInset: true,
                       floatingActionButton:
-                          _activeTab == _BlockedSheetTab.blacklist
+                          _activeTab == _BlockedSheetTab.blacklist &&
+                              !blacklistMultiSelectActive
                           ? FloatingActionButton(
                               key: const Key('blacklist_add_number_fab'),
                               onPressed: isBusy
@@ -640,6 +862,16 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                               child: const Icon(Icons.add_ic_call_rounded),
                             )
                           : null,
+                      bottomNavigationBar: blacklistMultiSelectActive
+                          ? _buildBlacklistBottomCtaBar(
+                              blacklistEntries: blacklistEntries,
+                              isBusy: isBusy,
+                              isDark: isDark,
+                              surfaceColor: surfaceColor,
+                              dividerColor: dividerColor,
+                              safeBottom: safeBottom,
+                            )
+                          : null,
                       body: CustomScrollView(
                         controller: scrollController,
                         physics: const AlwaysScrollableScrollPhysics(),
@@ -648,6 +880,11 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                             child: _buildHeader(
                               context,
                               groupsCount: visibleGroups.length,
+                              blacklistCount: blacklistEntries.length,
+                              visibleBlacklistCanonicals:
+                                  visibleBlacklistCanonicals,
+                              allVisibleBlacklistSelected:
+                                  allVisibleBlacklistSelected,
                               isDark: isDark,
                               colors: colors,
                               dividerColor: dividerColor,
@@ -721,13 +958,17 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                             else
                               SliverPadding(
                                 padding: EdgeInsets.only(
-                                  bottom: bottomInset + 96,
+                                  bottom: blacklistMultiSelectActive
+                                      ? 16
+                                      : bottomInset + 96,
                                 ),
                                 sliver: SliverList.separated(
                                   itemCount: filteredBlacklist.length,
                                   separatorBuilder: (_, _) => Divider(
                                     height: 1,
-                                    indent: 72,
+                                    indent: blacklistMultiSelectActive
+                                        ? 104
+                                        : 72,
                                     endIndent: 16,
                                     color: dividerColor,
                                   ),
@@ -736,6 +977,16 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                                     return _BlacklistNumberRow(
                                       entry: entry,
                                       mutating: isBusy,
+                                      multiSelectActive:
+                                          blacklistMultiSelectActive,
+                                      selected: _selectedBlacklistCanonicals
+                                          .contains(entry.canonicalNumber),
+                                      onTap: () =>
+                                          _toggleBlacklistSelection(entry),
+                                      onLongPress: () =>
+                                          _enterBlacklistMultiSelectViaLongPress(
+                                            entry,
+                                          ),
                                       onUnblock: () => _confirmAndUnblockNumber(
                                         canonicalNumber: entry.canonicalNumber,
                                         formattedPhoneNumber:
@@ -759,15 +1010,79 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     );
   }
 
+  Widget _buildBlacklistBottomCtaBar({
+    required List<_BlacklistEntry> blacklistEntries,
+    required bool isBusy,
+    required bool isDark,
+    required Color surfaceColor,
+    required Color dividerColor,
+    required double safeBottom,
+  }) {
+    final selectedCount = _selectedBlacklistCanonicals.length;
+    final hasSelection = selectedCount > 0;
+    final label = hasSelection
+        ? 'Bỏ chặn ($selectedCount) số'
+        : 'Bỏ chặn số đã chọn';
+
+    return Container(
+      padding: EdgeInsets.fromLTRB(16, 10, 16, safeBottom + 12),
+      decoration: BoxDecoration(
+        color: surfaceColor,
+        border: Border(top: BorderSide(color: dividerColor)),
+      ),
+      child: FilledButton(
+        key: const Key('blacklist_submit_unblock_selected_button'),
+        onPressed: (!hasSelection || isBusy)
+            ? null
+            : () => _confirmAndBatchUnblockSelected(blacklistEntries),
+        style: FilledButton.styleFrom(
+          backgroundColor: isDark ? const Color(0xFF223859) : AppTheme.navy,
+          foregroundColor: isDark ? const Color(0xFFEAF1FF) : Colors.white,
+          disabledBackgroundColor: isDark
+              ? const Color(0xFF232D40)
+              : AppTheme.muted,
+          disabledForegroundColor: isDark
+              ? const Color(0xFF64748B)
+              : AppTheme.mutedInk,
+          minimumSize: const Size.fromHeight(48),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        child: _mutating && hasSelection
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2.2),
+              )
+            : Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+      ),
+    );
+  }
+
   Widget _buildHeader(
     BuildContext context, {
     required int groupsCount,
+    required int blacklistCount,
+    required Set<String> visibleBlacklistCanonicals,
+    required bool allVisibleBlacklistSelected,
     required bool isDark,
     required ColorScheme colors,
     required Color dividerColor,
   }) {
     final dangerColor = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
+    final accentColor = isDark ? const Color(0xFF9ACCFF) : AppTheme.navy;
     final isHistoryTab = _activeTab == _BlockedSheetTab.history;
+    final blacklistMultiSelectActive = _isBlacklistMultiSelectActive;
 
     return ColoredBox(
       key: const Key('blocked_history_header'),
@@ -827,6 +1142,27 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                         'Xóa tất cả',
                         style: TextStyle(fontWeight: FontWeight.w700),
                       ),
+                    )
+                  else if (!isHistoryTab &&
+                      blacklistCount > 0 &&
+                      !blacklistMultiSelectActive)
+                    TextButton(
+                      key: const Key('blacklist_enter_multi_select_button'),
+                      onPressed: _isBusy
+                          ? null
+                          : _enterBlacklistMultiSelectViaHeader,
+                      style: TextButton.styleFrom(
+                        foregroundColor: accentColor,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text(
+                        'Chọn nhiều',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
                     ),
                 ],
               ),
@@ -838,7 +1174,12 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
               selected: _activeTab,
               onSelected: (next) {
                 if (next == _activeTab) return;
-                setState(() => _activeTab = next);
+                setState(() {
+                  _activeTab = next;
+                  if (next != _BlockedSheetTab.blacklist) {
+                    _clearBlacklistMultiSelectState();
+                  }
+                });
               },
             ),
           ),
@@ -883,6 +1224,81 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                     borderSide: BorderSide.none,
                   ),
                 ),
+              ),
+            ),
+          if (blacklistMultiSelectActive)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 12, 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _selectedBlacklistCanonicals.isEmpty
+                          ? 'Chọn số cần bỏ chặn'
+                          : 'Đã chọn ${_selectedBlacklistCanonicals.length} số',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: accentColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  if (visibleBlacklistCanonicals.isNotEmpty)
+                    TextButton(
+                      key: const Key('blacklist_select_all_button'),
+                      onPressed: _isBusy
+                          ? null
+                          : () => _toggleSelectAllBlacklistVisible(
+                              visibleBlacklistCanonicals,
+                              allSelected: allVisibleBlacklistSelected,
+                            ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: accentColor,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: Text(
+                        allVisibleBlacklistSelected
+                            ? 'Bỏ chọn hết'
+                            : 'Chọn hết',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  TextButton(
+                    key: const Key('blacklist_cancel_multi_select_button'),
+                    onPressed: _isBusy
+                        ? null
+                        : () => setState(_clearBlacklistMultiSelectState),
+                    style: TextButton.styleFrom(
+                      foregroundColor: colors.onSurfaceVariant,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text(
+                      'Hủy',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           Divider(height: 1, color: dividerColor),
@@ -1087,11 +1503,21 @@ class _BlacklistNumberRow extends StatelessWidget {
   const _BlacklistNumberRow({
     required this.entry,
     required this.mutating,
+    required this.multiSelectActive,
+    required this.selected,
+    required this.onTap,
+    required this.onLongPress,
     required this.onUnblock,
   });
 
+  static const _kLongPressDuration = Duration(milliseconds: 200);
+
   final _BlacklistEntry entry;
   final bool mutating;
+  final bool multiSelectActive;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
   final VoidCallback onUnblock;
 
   @override
@@ -1106,11 +1532,48 @@ class _BlacklistNumberRow extends StatelessWidget {
         ? 'Đã chặn ${entry.blockedCount} lần'
         : 'Đang chặn tự động';
 
-    return Padding(
-      key: Key('blocked_blacklist_row_${entry.canonicalNumber}'),
+    final canLongPress = !multiSelectActive && !mutating;
+    final canTap = multiSelectActive && !mutating;
+
+    final rowContent = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: Row(
         children: [
+          if (multiSelectActive) ...[
+            if (selected)
+              Container(
+                key: Key('blacklist_selected_tick_${entry.canonicalNumber}'),
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF9ACCFF) : AppTheme.navy,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: isDark ? const Color(0xFF0B2545) : Colors.white,
+                ),
+              )
+            else
+              Container(
+                key: Key('blacklist_unselected_box_${entry.canonicalNumber}'),
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: isDark
+                        ? const Color(0xFF5A6D8C)
+                        : const Color(0xFF94A3B8),
+                    width: 1.8,
+                  ),
+                ),
+              ),
+            const SizedBox(width: 10),
+          ],
           CircleAvatar(
             radius: 21,
             backgroundColor: avatarBg,
@@ -1161,22 +1624,59 @@ class _BlacklistNumberRow extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          OutlinedButton(
-            key: Key('blocked_blacklist_unblock_${entry.canonicalNumber}'),
-            onPressed: mutating ? null : onUnblock,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: colors.onSurface,
-              side: BorderSide(color: borderColor),
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          if (!multiSelectActive) ...[
+            const SizedBox(width: 8),
+            OutlinedButton(
+              key: Key('blocked_blacklist_unblock_${entry.canonicalNumber}'),
+              onPressed: mutating ? null : onUnblock,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: colors.onSurface,
+                side: BorderSide(color: borderColor),
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+              ),
+              child: const Text(
+                'Bỏ chặn',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+              ),
             ),
-            child: const Text(
-              'Bỏ chặn',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            ),
-          ),
+          ],
         ],
+      ),
+    );
+
+    final rowBody = Material(
+      color: multiSelectActive && selected
+          ? (isDark
+                ? const Color(0xFF1D3352).withValues(alpha: 0.55)
+                : const Color(0xFFEAF3FF).withValues(alpha: 0.7))
+          : Colors.transparent,
+      child: InkWell(onTap: canTap ? onTap : null, child: rowContent),
+    );
+
+    return KeyedSubtree(
+      key: Key('blocked_blacklist_row_${entry.canonicalNumber}'),
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: canLongPress
+            ? <Type, GestureRecognizerFactory>{
+                LongPressGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                      LongPressGestureRecognizer
+                    >(
+                      () => LongPressGestureRecognizer(
+                        duration: _kLongPressDuration,
+                      ),
+                      (instance) {
+                        instance.onLongPress = onLongPress;
+                      },
+                    ),
+              }
+            : const <Type, GestureRecognizerFactory>{},
+        child: rowBody,
       ),
     );
   }

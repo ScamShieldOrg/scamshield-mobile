@@ -1947,4 +1947,626 @@ void main() {
       },
     );
   });
+
+  group('BlockedCallsHistorySheet Danh sách chặn multi-select batch unblock', () {
+    testWidgets(
+      'default mode shows per-row Bỏ chặn, FAB, and Chọn nhiều only when blacklist is non-empty',
+      (tester) async {
+        final emptyGateway = _FakeAddBlockedGateway(blacklist: const []);
+        addTearDown(emptyGateway.dispose);
+        final emptySnapshot = await emptyGateway.getStatus();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: BlockedCallsHistorySheet(
+                key: const ValueKey('empty_blacklist_sheet'),
+                initialSnapshot: emptySnapshot,
+                gateway: emptyGateway,
+                onChanged: () async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('blacklist_add_number_fab')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+        expect(find.byType(Checkbox), findsNothing);
+
+        final gateway = _FakeAddBlockedGateway(
+          blacklist: const ['0912345001', '0912345002'],
+          contactsByCanonical: const {'0912345001': 'Anh Nam'},
+        );
+        addTearDown(gateway.dispose);
+        final snapshot = await gateway.getStatus();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: BlockedCallsHistorySheet(
+                key: const ValueKey('populated_blacklist_sheet'),
+                initialSnapshot: snapshot,
+                gateway: gateway,
+                onChanged: () async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+        await tester.pumpAndSettle();
+
+        final enterButton = find.byKey(
+          const Key('blacklist_enter_multi_select_button'),
+        );
+        expect(enterButton, findsOneWidget);
+        expect(
+          find.descendant(of: enterButton, matching: find.text('Chọn nhiều')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_add_number_fab')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blocked_blacklist_unblock_0912345001')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blocked_blacklist_unblock_0912345002')),
+          findsOneWidget,
+        );
+        expect(find.byType(Checkbox), findsNothing);
+        expect(
+          find.byKey(const Key('blacklist_selected_tick_0912345001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_unselected_box_0912345001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'Chọn nhiều enters multi-select, supports tapping rows and Chọn hết / Bỏ chọn hết, and batch unblocks > 3 items via scrollable confirmation dialog',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gateway = _FakeAddBlockedGateway(
+          blacklist: const [
+            '0912345001',
+            '0912345002',
+            '0912345003',
+            '0912345004',
+            '0912345005',
+          ],
+          contactsByCanonical: const {
+            '0912345001': 'Anh Nam',
+            '0912345002': 'Chị Hoa',
+          },
+        );
+        addTearDown(gateway.dispose);
+        final snapshot = await gateway.getStatus();
+        var parentRefreshed = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: BlockedCallsHistorySheet(
+                initialSnapshot: snapshot,
+                gateway: gateway,
+                onChanged: () async {
+                  parentRefreshed += 1;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('blacklist_add_number_fab')), findsNothing);
+        expect(
+          find.byKey(const Key('blocked_blacklist_unblock_0912345001')),
+          findsNothing,
+        );
+        expect(find.text('Chọn số cần bỏ chặn'), findsOneWidget);
+        expect(
+          find.byKey(const Key('blacklist_select_all_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_cancel_multi_select_button')),
+          findsOneWidget,
+        );
+
+        final row1 = find.byKey(const Key('blocked_blacklist_row_0912345001'));
+        final box1 = find.byKey(
+          const Key('blacklist_unselected_box_0912345001'),
+        );
+        final avatar1 = find.descendant(
+          of: row1,
+          matching: find.byType(CircleAvatar),
+        );
+        expect(box1, findsOneWidget);
+        expect(
+          tester.getTopLeft(box1).dx,
+          lessThan(tester.getTopLeft(avatar1).dx),
+        );
+
+        final submitFinder = find.byKey(
+          const Key('blacklist_submit_unblock_selected_button'),
+        );
+        expect(submitFinder, findsOneWidget);
+        expect(find.text('Bỏ chặn số đã chọn'), findsOneWidget);
+        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNull);
+
+        await tester.tap(row1);
+        await tester.pumpAndSettle();
+        expect(find.text('Đã chọn 1 số'), findsOneWidget);
+        expect(find.text('Bỏ chặn (1) số'), findsOneWidget);
+        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNotNull);
+        final tick1 = find.byKey(
+          const Key('blacklist_selected_tick_0912345001'),
+        );
+        expect(tick1, findsOneWidget);
+        expect(
+          tester.getTopLeft(tick1).dx,
+          lessThan(tester.getTopLeft(avatar1).dx),
+        );
+        expect(
+          find.byKey(const Key('blacklist_unselected_box_0912345001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_unselected_box_0912345002')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('blocked_blacklist_row_0912345002')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Đã chọn 2 số'), findsOneWidget);
+        expect(find.text('Bỏ chặn (2) số'), findsOneWidget);
+        expect(
+          find.byKey(const Key('blacklist_selected_tick_0912345002')),
+          findsOneWidget,
+        );
+
+        final selectAllButton = find.byKey(
+          const Key('blacklist_select_all_button'),
+        );
+        await tester.tap(selectAllButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Đã chọn 5 số'), findsOneWidget);
+        expect(find.text('Bỏ chặn (5) số'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: selectAllButton,
+            matching: find.text('Bỏ chọn hết'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(selectAllButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Chọn số cần bỏ chặn'), findsOneWidget);
+        expect(find.text('Bỏ chặn số đã chọn'), findsOneWidget);
+        expect(tester.widget<FilledButton>(submitFinder).onPressed, isNull);
+        expect(
+          find.descendant(of: selectAllButton, matching: find.text('Chọn hết')),
+          findsOneWidget,
+        );
+
+        await tester.tap(selectAllButton);
+        await tester.pumpAndSettle();
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('Bỏ chặn 5 số này?'), findsOneWidget);
+        expect(find.text('Bỏ chặn 5 số'), findsOneWidget);
+        final scrollFinder = find.byKey(kUnblockDialogTargetsScrollListKey);
+        expect(scrollFinder, findsOneWidget);
+        expect(tester.getSize(scrollFinder).height, lessThanOrEqualTo(88.5));
+        expect(
+          find.descendant(
+            of: scrollFinder,
+            matching: find.text('0912 345 001 · Anh Nam'),
+          ),
+          findsOneWidget,
+        );
+        final scrollController = tester
+            .widget<SingleChildScrollView>(scrollFinder)
+            .controller!;
+        expect(scrollController.position.maxScrollExtent, greaterThan(0));
+        scrollController.jumpTo(scrollController.position.maxScrollExtent);
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: scrollFinder,
+            matching: find.text('0912 345 005'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Hủy'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(gateway.batchBlockCalls, isEmpty);
+        expect(find.text('Đã chọn 5 số'), findsOneWidget);
+
+        await tester.tap(submitFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('blocked_blacklist_confirm_batch_unblock')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(gateway.batchBlockCalls.length, 1);
+        expect(gateway.batchBlockCalls.single.$2, isFalse);
+        expect(gateway.batchBlockCalls.single.$1, [
+          '0912345001',
+          '0912345002',
+          '0912345003',
+          '0912345004',
+          '0912345005',
+        ]);
+        expect(gateway.currentBlacklist, isEmpty);
+        expect(parentRefreshed, 1);
+        expect(submitFinder, findsNothing);
+        expect(
+          find.byKey(const Key('blacklist_add_number_fab')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+          findsNothing,
+        );
+        expect(find.text('Danh sách chặn đang trống'), findsOneWidget);
+        expect(find.text('Đã bỏ chặn 5 số.'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'holding a blacklist row for 200ms enters multi-select with haptic feedback and deselecting the last item exits automatically',
+      (tester) async {
+        final hapticEvents = <String>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'HapticFeedback.vibrate') {
+            hapticEvents.add(call.arguments?.toString() ?? '');
+          }
+          return null;
+        });
+        addTearDown(
+          () =>
+              messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+
+        final gateway = _FakeAddBlockedGateway(
+          blacklist: const ['0912345001', '0912345002', '0912345003'],
+        );
+        addTearDown(gateway.dispose);
+        final snapshot = await gateway.getStatus();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: BlockedCallsHistorySheet(
+                initialSnapshot: snapshot,
+                gateway: gateway,
+                onChanged: () async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+        await tester.pumpAndSettle();
+
+        final row1 = find.byKey(const Key('blocked_blacklist_row_0912345001'));
+        final hold = await tester.startGesture(tester.getCenter(row1));
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+        await tester.pump(const Duration(milliseconds: 55));
+        await hold.up();
+        await tester.pumpAndSettle();
+
+        expect(hapticEvents, contains('HapticFeedbackType.selectionClick'));
+        expect(find.text('Đã chọn 1 số'), findsOneWidget);
+        expect(find.text('Bỏ chặn (1) số'), findsOneWidget);
+        expect(
+          find.byKey(const Key('blacklist_selected_tick_0912345001')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_unselected_box_0912345002')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('blacklist_add_number_fab')), findsNothing);
+        expect(
+          find.byKey(const Key('blocked_blacklist_unblock_0912345001')),
+          findsNothing,
+        );
+
+        await tester.tap(row1);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_add_number_fab')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blocked_blacklist_unblock_0912345001')),
+          findsOneWidget,
+        );
+
+        await _holdFor200Ms(tester, row1);
+        expect(find.text('Bỏ chặn (1) số'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Bỏ chặn số này?'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const Key('blocked_blacklist_confirm_batch_unblock')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(gateway.batchBlockCalls.length, 1);
+        expect(gateway.batchBlockCalls.single.$1, ['0912345001']);
+        expect(gateway.batchBlockCalls.single.$2, isFalse);
+        expect(gateway.currentBlacklist, ['0912345002', '0912345003']);
+        expect(find.text('Đã bỏ chặn 0912 345 001.'), findsOneWidget);
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'switching tabs clears multi-select, search scopes Chọn hết to visible rows, and narrow light/dark layouts render without overflow',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gateway = _FakeAddBlockedGateway(
+          blacklist: const [
+            '0912345001',
+            '0912345002',
+            '0912345003',
+            '0912345004',
+          ],
+          contactsByCanonical: const {
+            '0912345001': 'Anh Nam',
+            '0912345002': 'Chị Hoa',
+            '0912345003': 'Anh Nam Công Ty',
+          },
+        );
+        addTearDown(gateway.dispose);
+        final snapshot = await gateway.getStatus();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: BlockedCallsHistorySheet(
+                initialSnapshot: snapshot,
+                gateway: gateway,
+                onChanged: () async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+        await tester.pumpAndSettle();
+
+        await tester.drag(
+          find.byKey(const Key('blocked_history_header')),
+          const Offset(0, -320),
+        );
+        await tester.pumpAndSettle();
+        final searchField = find.byKey(
+          const Key('blocked_history_search_field'),
+        );
+        expect(searchField, findsOneWidget);
+
+        await tester.enterText(searchField, 'Anh Nam');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('blocked_blacklist_row_0912345001')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blocked_blacklist_row_0912345003')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blocked_blacklist_row_0912345002')),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final selectAllButton = find.byKey(
+          const Key('blacklist_select_all_button'),
+        );
+        await tester.tap(selectAllButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Đã chọn 2 số'), findsOneWidget);
+        expect(find.text('Bỏ chặn (2) số'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: selectAllButton,
+            matching: find.text('Bỏ chọn hết'),
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byTooltip('Xóa tìm kiếm'));
+        await tester.pumpAndSettle();
+        expect(find.text('Đã chọn 2 số'), findsOneWidget);
+        expect(
+          find.byKey(const Key('blacklist_selected_tick_0912345001')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_selected_tick_0912345003')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_unselected_box_0912345002')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: selectAllButton, matching: find.text('Chọn hết')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_history')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_add_number_fab')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('blocked_blacklist_unblock_0912345001')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('blacklist_cancel_multi_select_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('blacklist_submit_unblock_selected_button')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const Key('blacklist_add_number_fab')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+
+        await tester.binding.setSurfaceSize(const Size(320, 640));
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark,
+            home: Scaffold(
+              body: BlockedCallsHistorySheet(
+                key: const ValueKey('dark_narrow_blacklist_sheet'),
+                initialSnapshot: snapshot,
+                gateway: gateway,
+                onChanged: () async {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('blacklist_enter_multi_select_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Chọn số cần bỏ chặn'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
 }
