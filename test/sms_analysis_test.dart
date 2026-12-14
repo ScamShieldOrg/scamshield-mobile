@@ -25,6 +25,8 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/dispute/submit_dispute_screen.dart';
 import 'package:scamshield_mobile/ui/shared/guest_menu.dart';
+import 'package:scamshield_mobile/ui/shared/tab_content_reveal.dart';
+import 'package:scamshield_mobile/ui/shared/tab_skeleton.dart';
 import 'package:scamshield_mobile/ui/shared/scamshield_navigation.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_detail_screen.dart';
@@ -163,8 +165,11 @@ class _FakeSmsAnalysisGateway implements SmsAnalysisGateway {
   @override
   Stream<String> get events => _events.stream;
 
+  Completer<void>? pendingStatus;
+
   @override
   Future<SmsAnalysisSnapshot> getStatus() async {
+    if (pendingStatus != null) await pendingStatus!.future;
     return SmsAnalysisSnapshot(
       smsEnabled: smsEnabled,
       zaloEnabled: zaloEnabled,
@@ -484,6 +489,13 @@ class _FakeAuthRepository extends AuthRepository {
         storageService: InMemorySessionStorageService(),
       );
 
+  final checks = <Completer<void>>[];
+
+  @override
+  Future<void> verifySession(String accessToken) => checks.isEmpty
+      ? super.verifySession(accessToken)
+      : checks.removeAt(0).future;
+
   final AuthSession? restoredSession;
   final Future<AuthSession?> Function()? onRestoreSession;
 
@@ -529,6 +541,32 @@ DisputeRepository _stubDisputeRepository() {
 }
 
 void main() {
+  testWidgets('restored UNKNOWN result explains why retry is unavailable', (
+    tester,
+  ) async {
+    const item = AnalyzedSmsItem(
+      id: 'cloud:MESSAGE:9',
+      canonicalSender: 'BANK',
+      rawSender: 'BANK',
+      body: '',
+      receivedAtMs: 123,
+      status: SmsAnalysisStatus.completed,
+      verdict: 'UNKNOWN',
+    );
+    final gateway = _FakeSmsAnalysisGateway(messages: [item]);
+    addTearDown(gateway.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SmsAnalysisDetailScreen(initialRecord: item, gateway: gateway),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sms_detail_retry_button')), findsNothing);
+    expect(
+      find.textContaining('không có nội dung tin nhắn gốc'),
+      findsOneWidget,
+    );
+  });
   const registeredUser = AuthUser(
     id: 7,
     username: 'member@test.vn',
@@ -1531,6 +1569,72 @@ void main() {
       },
     );
 
+    testWidgets('Tabs switch before verification and ignore late results', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final report = Completer<void>();
+      final sms = Completer<void>();
+      final repo = _FakeAuthRepository()..checks.addAll([report, sms]);
+      final auth = AuthState(authRepository: repo)
+        ..setAuthenticatedSession(
+          const AuthSession(accessToken: 'jwt-member', user: registeredUser),
+        );
+      final status = Completer<void>();
+      final gateway = _FakeSmsAnalysisGateway()..pendingStatus = status;
+      addTearDown(gateway.dispose);
+      addTearDown(auth.dispose);
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: auth,
+          child: Provider<SmsAnalysisGateway>.value(
+            value: gateway,
+            child: const MaterialApp(
+              home: Scaffold(
+                bottomNavigationBar: ScamShieldNavigation(
+                  selected: ScamShieldTab.check,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (final tab in [ScamShieldTab.report, ScamShieldTab.smsAnalysis]) {
+        await tester.tap(find.byType(NavigationDestination).at(tab.index));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<NavigationBar>(find.byType(NavigationBar))
+              .selectedIndex,
+          tab.index,
+        );
+        expect(find.byType(TabSkeleton), findsOneWidget);
+      }
+      expect(find.byType(SmsAnalysisScreen), findsNothing);
+      sms.complete();
+      await tester.pumpAndSettle();
+      expect(find.byType(SmsAnalysisScreen), findsOneWidget);
+      expect(find.byType(TabSkeleton), findsOneWidget);
+      report.complete();
+      status.complete();
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      final fade = find
+          .descendant(
+            of: find.byType(TabContentReveal),
+            matching: find.byType(Opacity),
+          )
+          .first;
+      expect(tester.widget<Opacity>(fade).opacity, inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Opacity>(fade).opacity, 1);
+      expect(find.byType(TabSkeleton), findsNothing);
+      expect(find.byType(SmsAnalysisScreen), findsOneWidget);
+    });
+
     testWidgets(
       '6. Navigation shows Tin nhắn tab instead of Khiếu nại, GuestMenu opens SubmitDisputeScreen, and ScamShieldApp handles auth sync + SMS deep-link',
       (tester) async {
@@ -2300,7 +2404,7 @@ void main() {
     );
 
     testWidgets(
-      'SMS unwatch confirmation dialogs disclose history deletion across sheet, screen, and thread',
+      'SMS unwatch confirmation dialogs disclose history retention across sheet, screen, and thread',
       (tester) async {
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         final watched = WatchedSmsSenderSummary(
@@ -2360,10 +2464,7 @@ void main() {
           find.byKey(const Key('recent_sms_unwatch_button_0987654321')),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
         await tester.tap(find.text('Hủy'));
         await tester.pumpAndSettle();
 
@@ -2376,10 +2477,7 @@ void main() {
           find.byKey(const Key('add_watched_sms_submit_button')),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
         await tester.tap(find.text('Hủy'));
         await tester.pumpAndSettle();
 
@@ -2393,10 +2491,7 @@ void main() {
           const Offset(-500, 0),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
         await tester.tap(find.text('Hủy'));
         await tester.pumpAndSettle();
 
@@ -2407,10 +2502,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('sms_thread_unwatch_button')));
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
       },
     );
   });

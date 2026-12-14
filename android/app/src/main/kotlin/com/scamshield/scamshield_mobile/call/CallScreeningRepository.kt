@@ -1,6 +1,7 @@
 package com.scamshield.scamshield_mobile.call
 
 import android.content.Context
+import com.scamshield.scamshield_mobile.sync.Outbox
 import android.util.Log
 import com.scamshield.scamshield_mobile.call.db.AnalyzedCallEntity
 import com.scamshield.scamshield_mobile.call.db.AnalyzedCallProcessedKeyEntity
@@ -104,7 +105,7 @@ class CallScreeningRepository internal constructor(
         listeners.remove(listener)
     }
 
-    private fun notifyListeners() {
+    internal fun notifyListeners() {
         for (listener in listeners) {
             listener.invoke()
         }
@@ -140,9 +141,24 @@ class CallScreeningRepository internal constructor(
 
                     if (targetKey != null) {
                         if (!nextScreeningClaimed) {
-                            dao.copyBlockedNumbers(unassigned, targetKey)
+                            val numbers = dao.getBlockedRows(unassigned).map { it.copy(accountKey = targetKey) }
+                            dao.insertBlockedNumbersIgnore(numbers).forEachIndexed { index, rowId ->
+                                if (rowId != -1L) {
+                                    val number = numbers[index]
+                                    Outbox.seedClaim(database, targetKey, "BLOCK", number.canonicalNumber, number.updatedAtMs)
+                                }
+                            }
                             dao.deleteAllBlockedNumbers(unassigned)
-                            dao.copySettings(unassigned, targetKey)
+                            val settings = dao.getSettings(unassigned)?.copy(accountKey = targetKey)
+                            if (settings != null && dao.insertSettingsIgnore(settings) != -1L) {
+                                if (!settings.enabled) {
+                                    Outbox.seedClaim(database, targetKey, "SETTINGS", "calls", settings.updatedAtMs, "0")
+                                }
+                                if (settings.analyzedHistoryTtlDays != CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS) {
+                                    Outbox.seedClaim(database, targetKey, "TTL", "days", settings.updatedAtMs,
+                                        settings.analyzedHistoryTtlDays.toString())
+                                }
+                            }
                             dao.deleteSettings(unassigned)
                             dao.reassignLogs(unassigned, targetKey)
                             dao.trimBlockedLogs(targetKey, MAX_BLOCKED_LOGS)
@@ -260,6 +276,8 @@ class CallScreeningRepository internal constructor(
                 val activeIds = AnalyzedCallStore.activeRecordIdsForAccountLocked(key)
                 database.runInTransaction {
                     val existingSettings = dao.getSettings(key)
+                    if ((existingSettings?.analyzedHistoryTtlDays ?: 10) != clamped)
+                        Outbox.write(database,key,"TTL","days",clamped.toString())
                     dao.upsertSettings(
                         CallScreeningSettingsEntity(
                             accountKey = key,
@@ -288,6 +306,12 @@ class CallScreeningRepository internal constructor(
             val entities = buildBlockedEntities(accountKey, blacklist, now)
             database.runInTransaction {
                 val ttlDays = resolveTtlDaysLocked(accountKey)
+                val before = dao.getAllBlockedNumbers(accountKey).toSet()
+                val after = entities.map { it.canonicalNumber }.toSet()
+                (before - after).forEach { Outbox.write(database,accountKey,"BLOCK",it,deleted=true) }
+                (after - before).forEach { Outbox.write(database,accountKey,"BLOCK",it) }
+                if ((dao.getSettings(accountKey)?.enabled ?: true) != enabled)
+                    Outbox.write(database,accountKey,"SETTINGS","calls",if(enabled) "1" else "0")
                 dao.deleteAllBlockedNumbers(accountKey)
                 if (entities.isNotEmpty()) {
                     dao.insertBlockedNumbersIgnore(entities)
@@ -324,10 +348,12 @@ class CallScreeningRepository internal constructor(
             database.runInTransaction {
                 val existingSettings = dao.getSettings(accountKey)
                 val currentEnabled = existingSettings?.enabled ?: true
+                if (enableScreening && !currentEnabled) Outbox.write(database,accountKey,"SETTINGS","calls","1")
                 val ttlDays = CallScreeningSettingsEntity.clampHistoryTtlDays(
                     existingSettings?.analyzedHistoryTtlDays
                         ?: CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
                 )
+                Outbox.write(database,accountKey,"BLOCK",canonical,deleted=!blocked)
                 if (blocked) {
                     dao.upsertBlockedNumber(
                         BlockedNumberEntity(
@@ -379,10 +405,12 @@ class CallScreeningRepository internal constructor(
             database.runInTransaction {
                 val existingSettings = dao.getSettings(accountKey)
                 val currentEnabled = existingSettings?.enabled ?: true
+                if (enableScreening && !currentEnabled) Outbox.write(database,accountKey,"SETTINGS","calls","1")
                 val ttlDays = CallScreeningSettingsEntity.clampHistoryTtlDays(
                     existingSettings?.analyzedHistoryTtlDays
                         ?: CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
                 )
+                normalizedEntries.keys.forEach { Outbox.write(database,accountKey,"BLOCK",it,deleted=!blocked) }
                 if (blocked) {
                     for ((canonical, trimmed) in normalizedEntries) {
                         dao.upsertBlockedNumber(
@@ -647,7 +675,7 @@ class CallScreeningRepository internal constructor(
             val ttlDays = resolveTtlDaysLocked(key)
             prunedTtlDays = ttlDays
             prunedCount = pruneExpiredAnalyzedCallsLocked(key, ttlDays, activeRecordIds + record.id, now)
-            dao.upsertAnalyzedCall(toAnalyzedCallEntity(key, record))
+            saveAnalysis(key, record)
             dao.trimAnalyzedCalls(key, MAX_ANALYZED_CALLS)
             retained = dao.getAnalyzedCallById(key, record.id) != null
             if (retained && processedKey.isNotBlank()) {
@@ -671,7 +699,7 @@ class CallScreeningRepository internal constructor(
         ensureInitialized()
         val key = normalizeAccountKey(accountKey) ?: return
         database.runInTransaction {
-            dao.upsertAnalyzedCall(toAnalyzedCallEntity(key, record))
+            saveAnalysis(key, record)
             dao.trimAnalyzedCalls(key, MAX_ANALYZED_CALLS)
         }
     }
@@ -685,7 +713,7 @@ class CallScreeningRepository internal constructor(
         var updated = false
         database.runInTransaction {
             if (dao.getAnalyzedCallById(key, record.id) != null) {
-                dao.upsertAnalyzedCall(toAnalyzedCallEntity(key, record))
+                saveAnalysis(key, record)
                 dao.trimAnalyzedCalls(key, MAX_ANALYZED_CALLS)
                 updated = true
             }
@@ -693,16 +721,41 @@ class CallScreeningRepository internal constructor(
         return updated
     }
 
+    private fun saveAnalysis(key: String, record: AnalyzedCallRecord) {
+        dao.upsertAnalyzedCall(toAnalyzedCallEntity(key, record))
+        if (record.status == "COMPLETED" && record.clientRecordingId.startsWith("mobile-"))
+            Outbox.write(database,key,"CALL",record.serverRecordingId,record.callNumber,
+                occurred=AnalyzedCallStore.retentionTimestampMs(record),localId=record.id)
+    }
+
+    private fun queueRemoval(key: String, entity: AnalyzedCallEntity) {
+        val record = parseAnalyzedCallEntity(entity) ?: return
+        if (record.clientRecordingId.startsWith("mobile-"))
+            Outbox.write(database,key,"CALL",record.serverRecordingId,deleted=true,localId=record.id)
+    }
+
     internal fun deleteAnalyzedCallById(accountKey: String, id: String): Boolean {
         ensureInitialized()
         val key = normalizeAccountKey(accountKey) ?: return false
-        return dao.deleteAnalyzedCallById(key, id) > 0
+        var deleted = false
+        database.runInTransaction {
+            dao.getAnalyzedCallById(key,id)?.let { queueRemoval(key,it) }
+            deleted = dao.deleteAnalyzedCallById(key,id) > 0
+        }
+        return deleted
     }
 
     internal fun clearAnalyzedCalls(accountKey: String): Boolean {
         ensureInitialized()
         val key = normalizeAccountKey(accountKey) ?: return false
         database.runInTransaction {
+            dao.getAnalyzedCalls(key, MAX_ANALYZED_CALLS).forEach { queueRemoval(key,it) }
+            // Local retention may have trimmed calls that still exist on the server.
+            if (Outbox.enabled(database.openHelper.readableDatabase, key, "CALL")) {
+                dao.survivingCallEntries(key).forEach { entry ->
+                    Outbox.write(database, key, "CALL", entry.itemKey, deleted = true, localId = entry.localId)
+                }
+            }
             dao.clearAnalyzedCalls(key)
             dao.clearProcessedKeys(key)
         }

@@ -106,7 +106,7 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
   }
 
   Future<void> _retryAnalysis() async {
-    if (_retrying) return;
+    if (_retrying || !_record.canRetry) return;
     setState(() => _retrying = true);
     try {
       final started = await widget.gateway.retrySmsAnalysis(_record.id);
@@ -163,7 +163,7 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
         return AlertDialog(
           title: const Text('Xóa tin nhắn này?'),
           content: const Text(
-            'Tin nhắn và kết quả phân tích sẽ bị xóa khỏi lịch sử theo dõi trên thiết bị này.',
+            'Xóa kết quả khỏi thiết bị này. Nếu đang đồng bộ tin nhắn, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. Dữ liệu gốc trên máy chủ vẫn được giữ.',
           ),
           actions: [
             TextButton(
@@ -487,6 +487,15 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
   }) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    if (_record.body.isEmpty && _record.id.startsWith('cloud:MESSAGE:')) {
+      return const ListTile(
+        leading: Icon(Icons.cloud_done_outlined),
+        title: Text('Kết quả đã đồng bộ'),
+        subtitle: Text(
+          'Nội dung tin nhắn gốc không được đồng bộ sang thiết bị này.',
+        ),
+      );
+    }
     final bodySurface = isDark
         ? const Color(0xFF1F2A40)
         : const Color(0xFFF3F6FB);
@@ -702,7 +711,9 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
               ? 'Lỗi kết nối đường truyền'
               : 'Tin nhắn chưa được phân tích')
         : 'Tin nhắn chưa có kết quả phân tích';
-    final detail = _record.isFailed
+    final detail = !_record.canRetry
+        ? 'Không thể phân tích lại vì thiết bị này không có nội dung tin nhắn gốc.'
+        : _record.isFailed
         ? _record.displayErrorMessage
         : 'Hệ thống chưa đủ dữ liệu kết luận cho tin nhắn này. Bạn có thể bấm Phân tích lại để kiểm tra.';
 
@@ -722,17 +733,23 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
           ),
           const SizedBox(height: 4),
           Text(detail, style: TextStyle(fontSize: 13, color: secondaryInk)),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            key: const Key('sms_detail_retry_button'),
-            onPressed: _retrying ? null : _retryAnalysis,
-            style: FilledButton.styleFrom(
-              backgroundColor: isDark ? const Color(0xFF9ACCFF) : AppTheme.navy,
-              foregroundColor: isDark ? const Color(0xFF0B2545) : Colors.white,
+          if (_record.canRetry) ...[
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              key: const Key('sms_detail_retry_button'),
+              onPressed: _retrying ? null : _retryAnalysis,
+              style: FilledButton.styleFrom(
+                backgroundColor: isDark
+                    ? const Color(0xFF9ACCFF)
+                    : AppTheme.navy,
+                foregroundColor: isDark
+                    ? const Color(0xFF0B2545)
+                    : Colors.white,
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(_retrying ? 'Đang gửi lại...' : 'Phân tích lại'),
             ),
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-            label: Text(_retrying ? 'Đang gửi lại...' : 'Phân tích lại'),
-          ),
+          ],
         ],
       ),
     );
@@ -976,16 +993,18 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
             onTap: _openReportScreen,
           ),
           Divider(height: 1, indent: 54, color: borderColor),
-          ListTile(
-            key: const Key('sms_detail_action_copy'),
-            leading: const Icon(Icons.copy_rounded),
-            title: const Text(
-              'Sao chép nội dung tin nhắn',
-              style: TextStyle(fontWeight: FontWeight.w600),
+          if (_record.body.isNotEmpty) ...[
+            ListTile(
+              key: const Key('sms_detail_action_copy'),
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text(
+                'Sao chép nội dung tin nhắn',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+              onTap: _copyBody,
             ),
-            onTap: _copyBody,
-          ),
-          Divider(height: 1, indent: 54, color: borderColor),
+            Divider(height: 1, indent: 54, color: borderColor),
+          ],
           ListTile(
             key: const Key('sms_detail_action_delete'),
             leading: Icon(Icons.delete_outline_rounded, color: dangerColor),

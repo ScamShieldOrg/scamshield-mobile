@@ -5,28 +5,28 @@ import '../../app/auth_state.dart';
 import '../../data/models/api_exception.dart';
 import 'session_expired_dialog.dart';
 
-final _checkingNavigators = <NavigatorState>{};
+final _checkingRoutes = <ModalRoute<dynamic>>{};
 
 Future<String?> verifyProtectedSession(BuildContext context) async {
-  final navigator = Navigator.of(context);
   final route = ModalRoute.of(context);
   final auth = context.read<AuthState?>();
   final token = auth?.session?.accessToken;
   if (auth == null ||
       token == null ||
       token.isEmpty ||
-      !_checkingNavigators.add(navigator)) {
+      route == null ||
+      !_checkingRoutes.add(route)) {
     return null;
   }
   try {
     final verified = await auth.verifySession(token);
     return context.mounted &&
-            route?.isCurrent != false &&
+            route.isCurrent &&
             auth.session?.accessToken == verified
         ? verified
         : null;
   } on ApiException catch (error) {
-    if (!context.mounted || route?.isCurrent == false) return null;
+    if (!context.mounted || !route.isCurrent) return null;
     if (error.statusCode == 401) {
       final loggedIn = await showSessionExpiredDialog(
         context,
@@ -34,19 +34,19 @@ Future<String?> verifyProtectedSession(BuildContext context) async {
             ? auth.session!.accessToken
             : token,
       );
-      return context.mounted && route?.isCurrent != false && loggedIn
+      return context.mounted && route.isCurrent && loggedIn
           ? auth.session?.accessToken
           : null;
     }
     _showVerificationError(context);
     return null;
   } on Exception {
-    if (context.mounted && route?.isCurrent != false) {
+    if (context.mounted && route.isCurrent) {
       _showVerificationError(context);
     }
     return null;
   } finally {
-    _checkingNavigators.remove(navigator);
+    _checkingRoutes.remove(route);
   }
 }
 

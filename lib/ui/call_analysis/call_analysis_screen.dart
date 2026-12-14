@@ -5,16 +5,44 @@ import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/android_permissions.dart';
+import '../../app/protection_sync_model.dart';
 import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/tab_content_reveal.dart';
+import '../shared/tab_skeleton.dart';
 import 'blocked_calls_history_sheet.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_detail_screen.dart';
 import 'call_analysis_models.dart';
-import 'call_history_ttl_picker.dart';
 import 'call_recording_picker_sheet.dart';
+
+Future<bool> _confirmCallRemoval(BuildContext context) async {
+  final sync = context.read<ProtectionSyncModel?>();
+  if (sync == null || sync.options?.contains('CALL') == false) return true;
+  final owner = sync.owner;
+  final accepted = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: const Text('Xóa kết quả phân tích cuộc gọi?'),
+      content: const Text(
+        'Kết quả sẽ bị xóa trên thiết bị này. Nếu đang đồng bộ cuộc gọi, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. File ghi âm và bản chép lời trên máy chủ vẫn được giữ.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog, false),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialog, true),
+          child: const Text('Xóa'),
+        ),
+      ],
+    ),
+  );
+  return accepted == true && context.mounted && sync.owner == owner;
+}
 
 class CallAnalysisScreen extends StatefulWidget {
   const CallAnalysisScreen({
@@ -520,49 +548,54 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
               ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: _handleListScrollNotification,
-                      child: RefreshIndicator(
-                        onRefresh: () => _refresh(showLoader: false),
-                        child: calls.isEmpty
-                            ? _buildEmptyState(context)
-                            : ListView.separated(
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.only(bottom: 96),
-                                itemCount: calls.length,
-                                separatorBuilder: (_, _) => Divider(
-                                  height: 1,
-                                  indent: 74,
-                                  endIndent: 16,
-                                  color: isDark
-                                      ? const Color(0xFF233047)
-                                      : AppTheme.border,
+                  ? const TabSkeleton()
+                  : TabContentReveal(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _handleListScrollNotification,
+                        child: RefreshIndicator(
+                          onRefresh: () => _refresh(showLoader: false),
+                          child: calls.isEmpty
+                              ? _buildEmptyState(context)
+                              : ListView.separated(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  padding: const EdgeInsets.only(bottom: 96),
+                                  itemCount: calls.length,
+                                  separatorBuilder: (_, _) => Divider(
+                                    height: 1,
+                                    indent: 74,
+                                    endIndent: 16,
+                                    color: isDark
+                                        ? const Color(0xFF233047)
+                                        : AppTheme.border,
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final item = calls[index];
+                                    return Dismissible(
+                                      key: ValueKey('call_row_${item.id}'),
+                                      direction: DismissDirection.endToStart,
+                                      background: Container(
+                                        color: AppTheme.error,
+                                        alignment: Alignment.centerRight,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 22,
+                                        ),
+                                        child: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      confirmDismiss: (_) =>
+                                          _confirmCallRemoval(context),
+                                      onDismissed: (_) => _deleteCall(item),
+                                      child: _CallRecentsRow(
+                                        item: item,
+                                        onTap: () => _openDetail(item),
+                                      ),
+                                    );
+                                  },
                                 ),
-                                itemBuilder: (context, index) {
-                                  final item = calls[index];
-                                  return Dismissible(
-                                    key: ValueKey('call_row_${item.id}'),
-                                    direction: DismissDirection.endToStart,
-                                    background: Container(
-                                      color: AppTheme.error,
-                                      alignment: Alignment.centerRight,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 22,
-                                      ),
-                                      child: const Icon(
-                                        Icons.delete_outline_rounded,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    onDismissed: (_) => _deleteCall(item),
-                                    child: _CallRecentsRow(
-                                      item: item,
-                                      onTap: () => _openDetail(item),
-                                    ),
-                                  );
-                                },
-                              ),
+                        ),
                       ),
                     ),
             ),
@@ -968,8 +1001,6 @@ class _CallAnalysisSettingsSheet extends StatefulWidget {
 class _CallAnalysisSettingsSheetState
     extends State<_CallAnalysisSettingsSheet> {
   late bool _autoSync;
-  late int _committedHistoryTtlDays;
-  late int _historyTtlDays;
   late CallAnalysisSnapshot _snapshot;
   int _saveGeneration = 0;
 
@@ -978,33 +1009,25 @@ class _CallAnalysisSettingsSheetState
     super.initState();
     _snapshot = widget.initialSnapshot;
     _autoSync = _snapshot.autoSyncEnabled;
-    final ttlDays = clampAnalyzedCallTtlDays(_snapshot.historyTtlDays);
-    _committedHistoryTtlDays = ttlDays;
-    _historyTtlDays = ttlDays;
   }
 
   Future<void> _reloadLocal(int generation) async {
     final fresh = await widget.gateway.getStatus();
     await widget.onChanged();
     if (!mounted || generation != _saveGeneration) return;
-    final ttlDays = clampAnalyzedCallTtlDays(fresh.historyTtlDays);
     setState(() {
       _snapshot = fresh;
       _autoSync = fresh.autoSyncEnabled;
-      _committedHistoryTtlDays = ttlDays;
-      _historyTtlDays = ttlDays;
     });
   }
 
   Future<void> _save() async {
     final generation = ++_saveGeneration;
     final targetAutoSync = _autoSync;
-    final targetTtlDays = _committedHistoryTtlDays;
     try {
       await widget.gateway.saveConfig(
         autoSyncEnabled: targetAutoSync,
         apiBaseUrl: _snapshot.apiBaseUrl,
-        historyTtlDays: targetTtlDays,
       );
       await _reloadLocal(generation);
       if (!mounted || generation != _saveGeneration) return;
@@ -1117,15 +1140,7 @@ class _CallAnalysisSettingsSheetState
                           ),
                           const TextSpan(
                             text:
-                                'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.\n\n',
-                          ),
-                          const TextSpan(
-                            text: 'Lưu lịch sử phân tích\n',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          TextSpan(
-                            text:
-                                'Tự động xóa lịch sử phân tích cũ hơn $_historyTtlDays ngày (tối đa 60 bản ghi).',
+                                'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.',
                           ),
                         ],
                       ),
@@ -1160,31 +1175,6 @@ class _CallAnalysisSettingsSheetState
                     _save();
                   },
                 ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text(
-                    'Lưu lịch sử phân tích',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  trailing: CallHistoryTtlPicker(
-                    value: _historyTtlDays,
-                    minValue: kMinAnalyzedCallTtlDays,
-                    maxValue: kMaxAnalyzedCallTtlDays,
-                    onPreviewChanged: (days) {
-                      final clamped = clampAnalyzedCallTtlDays(days);
-                      if (clamped == _historyTtlDays) return;
-                      setState(() => _historyTtlDays = clamped);
-                    },
-                    onChanged: (days) {
-                      final clamped = clampAnalyzedCallTtlDays(days);
-                      setState(() {
-                        _committedHistoryTtlDays = clamped;
-                        _historyTtlDays = clamped;
-                      });
-                      _save();
-                    },
-                  ),
-                ),
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 6,
@@ -1204,6 +1194,7 @@ class _CallAnalysisSettingsSheetState
                 const SizedBox(height: 12),
                 TextButton(
                   onPressed: () async {
+                    if (!await _confirmCallRemoval(context) || !mounted) return;
                     await widget.gateway.clearAnalyzedCalls();
                     await widget.onChanged();
                     if (!context.mounted) return;

@@ -131,8 +131,8 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
           ),
           content: Text(
             isZalo
-                ? 'Xóa toàn bộ tin nhắn Zalo đã phân tích từ ${widget.sender.displaySender}.'
-                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu của ${widget.sender.displaySender}.',
+                ? 'Nếu đang đồng bộ tin nhắn, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. Xóa lịch sử Zalo từ ${widget.sender.displaySender}.'
+                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và giữ lịch sử phân tích của ${widget.sender.displaySender}.',
           ),
           actions: [
             TextButton(
@@ -277,16 +277,17 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
           ],
         ),
         actions: [
-          IconButton(
-            key: const Key('sms_thread_unwatch_button'),
-            tooltip: isZalo ? 'Xóa lịch sử Zalo' : 'Bỏ theo dõi đầu số này',
-            onPressed: _unwatching ? null : _confirmUnwatch,
-            icon: Icon(
-              isZalo
-                  ? Icons.delete_outline_rounded
-                  : Icons.notifications_off_outlined,
+          if (widget.sender.isWatched || isZalo)
+            IconButton(
+              key: const Key('sms_thread_unwatch_button'),
+              tooltip: isZalo ? 'Xóa lịch sử Zalo' : 'Bỏ theo dõi đầu số này',
+              onPressed: _unwatching ? null : _confirmUnwatch,
+              icon: Icon(
+                isZalo
+                    ? Icons.delete_outline_rounded
+                    : Icons.notifications_off_outlined,
+              ),
             ),
-          ),
         ],
       ),
       body: SafeArea(
@@ -424,7 +425,9 @@ class _SmsTimelineBubble extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item.body,
+                    item.body.isEmpty
+                        ? 'Chỉ khôi phục kết quả phân tích'
+                        : item.body,
                     style: TextStyle(
                       fontSize: 14.5,
                       height: 1.45,

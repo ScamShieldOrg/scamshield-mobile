@@ -1,5 +1,6 @@
 package com.scamshield.scamshield_mobile.call.db
 
+import com.scamshield.scamshield_mobile.sync.SyncEntry
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -27,7 +28,7 @@ interface CallScreeningDao {
     fun upsertBlockedNumber(entity: BlockedNumberEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    fun insertBlockedNumbersIgnore(entities: List<BlockedNumberEntity>)
+    fun insertBlockedNumbersIgnore(entities: List<BlockedNumberEntity>): List<Long>
 
     @Query(
         "DELETE FROM blocked_numbers WHERE accountKey = :accountKey AND canonicalNumber = :canonicalNumber",
@@ -37,12 +38,8 @@ interface CallScreeningDao {
     @Query("DELETE FROM blocked_numbers WHERE accountKey = :accountKey")
     fun deleteAllBlockedNumbers(accountKey: String)
 
-    @Query(
-        "INSERT OR IGNORE INTO blocked_numbers (accountKey, canonicalNumber, rawNumber, createdAtMs, updatedAtMs) " +
-            "SELECT :targetAccountKey, canonicalNumber, rawNumber, createdAtMs, updatedAtMs " +
-            "FROM blocked_numbers WHERE accountKey = :sourceAccountKey",
-    )
-    fun copyBlockedNumbers(sourceAccountKey: String, targetAccountKey: String)
+    @Query("SELECT * FROM blocked_numbers WHERE accountKey = :accountKey")
+    fun getBlockedRows(accountKey: String): List<BlockedNumberEntity>
 
     @Query("SELECT * FROM call_screening_settings WHERE accountKey = :accountKey LIMIT 1")
     fun getSettings(accountKey: String): CallScreeningSettingsEntity?
@@ -53,12 +50,11 @@ interface CallScreeningDao {
     @Query("DELETE FROM call_screening_settings WHERE accountKey = :accountKey")
     fun deleteSettings(accountKey: String)
 
-    @Query(
-        "INSERT OR IGNORE INTO call_screening_settings (accountKey, enabled, analyzedHistoryTtlDays, updatedAtMs) " +
-            "SELECT :targetAccountKey, enabled, analyzedHistoryTtlDays, updatedAtMs " +
-            "FROM call_screening_settings WHERE accountKey = :sourceAccountKey",
-    )
-    fun copySettings(sourceAccountKey: String, targetAccountKey: String)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    fun insertSettingsIgnore(settings: CallScreeningSettingsEntity): Long
+
+    @Query("SELECT * FROM sync_entries WHERE accountKey = :accountKey AND kind = 'CALL' AND deleted = 0")
+    fun survivingCallEntries(accountKey: String): List<SyncEntry>
 
     @Insert
     fun insertLog(log: CallScreeningLogEntity)

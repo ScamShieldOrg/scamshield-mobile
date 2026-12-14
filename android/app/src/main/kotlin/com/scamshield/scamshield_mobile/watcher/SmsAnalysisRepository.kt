@@ -1,6 +1,7 @@
 package com.scamshield.scamshield_mobile.watcher
 
 import android.content.Context
+import com.scamshield.scamshield_mobile.sync.Outbox
 import android.util.Log
 import com.scamshield.scamshield_mobile.watcher.db.AnalyzedSmsEntity
 import com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDao
@@ -37,7 +38,7 @@ class SmsAnalysisRepository internal constructor(
         listeners.remove(listener)
     }
 
-    private fun notifyListeners() {
+    internal fun notifyListeners() {
         for (listener in listeners) {
             listener.invoke()
         }
@@ -130,6 +131,11 @@ class SmsAnalysisRepository internal constructor(
                 .distinct()
                 .joinToString(",")
             database.runInTransaction {
+                val old = dao.getSettings(key)
+                if ((old?.smsEnabled ?: true) != smsEnabled)
+                    Outbox.write(database,key,"SETTINGS","sms",if(smsEnabled) "1" else "0")
+                if ((old?.zaloEnabled ?: false) != zaloEnabled)
+                    Outbox.write(database,key,"SETTINGS","zalo",if(zaloEnabled) "1" else "0")
                 dao.upsertSettings(
                     SmsWatcherSettingsEntity(
                         accountKey = key,
@@ -193,6 +199,7 @@ class SmsAnalysisRepository internal constructor(
                                 updatedAtMs = now,
                             ),
                         )
+                        Outbox.write(database,key,"WATCH",canonical)
                         addedCanonicals.add(canonical)
                         changed = true
                     } else if (existing.contactName.isBlank() && contactName.isNotBlank()) {
@@ -228,6 +235,7 @@ class SmsAnalysisRepository internal constructor(
             var deleted = false
             database.runInTransaction {
                 if (canonical.startsWith("ZALO:", ignoreCase = true)) {
+                    dao.getMessagesForSender(key,canonical).forEach { queueDeletion(key,it) }
                     val deletedPrefixed = dao.deleteMessagesForSender(key, canonical)
                     val deletedWatched = dao.deleteWatchedSender(key, canonical)
                     val legacyCanonical = canonical.substring(5).trim()
@@ -236,19 +244,14 @@ class SmsAnalysisRepository internal constructor(
                         val legacyZalo = dao.getMessagesForSender(key, legacyCanonical)
                             .filter { it.source == AnalyzedSmsEntity.SOURCE_ZALO }
                         for (msg in legacyZalo) {
+                            queueDeletion(key,msg)
                             deletedLegacy += dao.deleteMessageById(key, msg.id)
                         }
                     }
                     deleted = deletedPrefixed > 0 || deletedLegacy > 0 || deletedWatched > 0
                 } else {
-                    var deletedMsgs = 0
-                    val smsMessages = dao.getMessagesForSender(key, canonical)
-                        .filter { it.source != AnalyzedSmsEntity.SOURCE_ZALO }
-                    for (msg in smsMessages) {
-                        deletedMsgs += dao.deleteMessageById(key, msg.id)
-                    }
-                    val deletedSender = dao.deleteWatchedSender(key, canonical)
-                    deleted = deletedSender > 0 || deletedMsgs > 0
+                    deleted = dao.deleteWatchedSender(key, canonical) > 0
+                    if (deleted) Outbox.write(database,key,"WATCH",canonical,deleted=true)
                 }
             }
             if (deleted) {
@@ -275,7 +278,7 @@ class SmsAnalysisRepository internal constructor(
         accountKey: String? = getActiveAccountKey(),
     ): List<Map<String, Any?>> {
         val key = normalizeAccountKey(accountKey) ?: return emptyList()
-        val watched = dao.getWatchedSenders(key)
+        val active = dao.getWatchedSenders(key)
         val allMessages = dao.getAllMessagesForAccount(key)
         val smsMessagesBySender = allMessages
             .filter { it.source != AnalyzedSmsEntity.SOURCE_ZALO }
@@ -285,6 +288,11 @@ class SmsAnalysisRepository internal constructor(
             .groupBy { canonicalizeZaloSender(it.canonicalSender.ifBlank { it.rawSender }) }
             .filterKeys { it.isNotEmpty() }
 
+        val activeKeys = active.map { it.canonicalSender }.toSet()
+        val watched = active + (smsMessagesBySender.keys - activeKeys).map { sender ->
+            val msg = smsMessagesBySender.getValue(sender).first()
+            WatchedSmsSenderEntity(key,sender,msg.rawSender,"",msg.receivedAtMs,msg.updatedAtMs)
+        }
         if (watched.isEmpty() && zaloMessagesBySender.isEmpty()) return emptyList()
 
         data class SummaryRow(
@@ -316,6 +324,7 @@ class SmsAnalysisRepository internal constructor(
                 canonicalSender = sender.canonicalSender,
                 map = mapOf(
                     "source" to AnalyzedSmsEntity.SOURCE_SMS,
+                    "isWatched" to (sender.canonicalSender in activeKeys),
                     "canonicalSender" to sender.canonicalSender,
                     "displaySender" to sender.displaySender,
                     "rawSender" to sender.displaySender,
@@ -400,7 +409,7 @@ class SmsAnalysisRepository internal constructor(
             val key = normalizeAccountKey(entity.accountKey) ?: return false
             val normalizedEntity = if (entity.accountKey == key) entity else entity.copy(accountKey = key)
             database.runInTransaction {
-                dao.upsertMessage(normalizedEntity)
+                saveAnalysis(normalizedEntity)
                 if (maxEntriesPerAccount > 0) {
                     dao.trimMessagesForAccount(key, maxEntriesPerAccount)
                 }
@@ -420,7 +429,7 @@ class SmsAnalysisRepository internal constructor(
             var updated = false
             database.runInTransaction {
                 if (dao.getMessageById(key, normalizedEntity.id) != null) {
-                    dao.upsertMessage(normalizedEntity)
+                    saveAnalysis(normalizedEntity)
                     updated = true
                 }
             }
@@ -515,6 +524,20 @@ class SmsAnalysisRepository internal constructor(
         return dao.getMessageById(key, trimmedId)
     }
 
+    private fun saveAnalysis(msg: AnalyzedSmsEntity) {
+        dao.upsertMessage(msg)
+        if (msg.status == AnalyzedSmsEntity.STATUS_COMPLETED && msg.checkId.isNotBlank())
+            Outbox.write(database,msg.accountKey,"MESSAGE",msg.checkId,msg.source + ":" + msg.canonicalSender,
+                occurred=msg.receivedAtMs,localId=msg.id)
+    }
+
+    private fun queueDeletion(key: String, msg: AnalyzedSmsEntity) {
+        val sql = database.openHelper.writableDatabase
+        if (sql.query("SELECT 1 FROM sync_entries WHERE accountKey=? AND kind='MESSAGE' AND itemKey=?",
+                arrayOf(key,msg.checkId)).use { it.moveToFirst() })
+            Outbox.write(database,key,"MESSAGE",msg.checkId,deleted=true,localId=msg.id)
+    }
+
     fun deleteAnalyzedSms(
         id: String,
         accountKey: String? = getActiveAccountKey(),
@@ -525,6 +548,9 @@ class SmsAnalysisRepository internal constructor(
             val key = normalizeAccountKey(accountKey) ?: return false
             var deleted = 0
             database.runInTransaction {
+                dao.getMessageById(key,trimmedId)?.let { msg ->
+                    queueDeletion(key,msg)
+                }
                 deleted = dao.deleteMessageById(key, trimmedId)
             }
             if (deleted > 0) {

@@ -1,5 +1,6 @@
 package com.scamshield.scamshield_mobile
 
+import com.scamshield.scamshield_mobile.sync.ProtectionBridge
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
@@ -69,12 +70,20 @@ class MainActivity : FlutterActivity() {
     private var pendingOpenSmsRecordId: String? = null
     private var pendingOpenBlockedHistory: PendingBlockedHistoryRequest? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var protectionChannel: MethodChannel? = null
     private val storeChangeListener: () -> Unit = {
-        mainHandler.post { callAnalysisEventSink?.success("records_changed") }
+        mainHandler.post {
+            callAnalysisEventSink?.success("records_changed")
+            protectionChannel?.invokeMethod("changed", null)
+        }
     }
     private val smsStoreChangeListener: () -> Unit = {
-        mainHandler.post { smsAnalysisEventSink?.success("records_changed") }
+        mainHandler.post {
+            smsAnalysisEventSink?.success("records_changed")
+            protectionChannel?.invokeMethod("changed", null)
+        }
     }
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private val pickerRequest = 4101
     private val callScreeningRoleRequest = 4103
     private val callRedirectionRoleRequest = 4104
@@ -83,6 +92,25 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val protection by lazy { ProtectionBridge(applicationContext) }
+        val syncChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/protection")
+        protectionChannel = syncChannel
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) {
+                    mainHandler.post {
+                        if (networkCallback === this) syncChannel.invokeMethod("online", null)
+                    }
+                }
+            }
+            runCatching {
+                getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(callback)
+                networkCallback = callback
+            }
+        }
+        syncChannel.setMethodCallHandler { call, result ->
+                runSmsAnalysisIo(result) { protection.handle(call.method, call.arguments as Map<*,*>) }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/evidence_ocr")
             .setMethodCallHandler { call, result ->
                 if (call.method != "scan") {
@@ -492,7 +520,9 @@ class MainActivity : FlutterActivity() {
                         runCallScreeningIo(result, fallbackOnError = { false }) {
                             PostCallConfigStore.save(appCtx, enabled, apiBaseUrl)
                             if (historyTtlDays != null) {
-                                callScreeningRepository.setAnalyzedHistoryTtlDays(historyTtlDays)
+                                callScreeningRepository.setAnalyzedHistoryTtlDays(historyTtlDays).also { saved ->
+                                    if (saved) callScreeningRepository.getActiveAccountKey()?.let { protection.prune(it) }
+                                }
                             } else {
                                 true
                             }
@@ -787,6 +817,7 @@ class MainActivity : FlutterActivity() {
                                 )
                             }
                             val settings = smsAnalysisRepository.loadSettings(accountKey)
+                            if (accountKey != null) protection.prune(accountKey)
                             val rawSummaries = smsAnalysisRepository.getWatchedSenderSummaries(accountKey)
                             val watchedSenders = if (contactsGranted) {
                                 rawSummaries.map { summary ->
@@ -1029,6 +1060,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        protectionChannel = null
+        networkCallback?.let { callback ->
+            networkCallback = null
+            runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
+        }
         AnalyzedCallStore.removeListener(storeChangeListener)
         if (callScreeningListenerRegistered) {
             callScreeningRepository.removeListener(storeChangeListener)

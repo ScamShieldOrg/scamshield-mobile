@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/app.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
+import 'package:scamshield_mobile/app/protection_sync_model.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
 import 'package:scamshield_mobile/data/models/auth_session.dart';
 import 'package:scamshield_mobile/data/models/auth_user.dart';
@@ -543,7 +544,49 @@ AnalyzedCallItem _sampleItem({
   );
 }
 
+class _SyncOptions extends Fake
+    with ChangeNotifier
+    implements ProtectionSyncModel {
+  @override
+  Set<String>? options;
+  @override
+  String? owner = 'user:7';
+}
+
 void main() {
+  testWidgets('unknown sync requires confirmation, disabled CALL skips it', (
+    tester,
+  ) async {
+    final sync = _SyncOptions();
+    final gateway = _FakeCallAnalysisGateway(
+      initialCalls: [
+        _sampleItem(
+          id: '2',
+          number: '0912345678',
+          status: CallAnalysisStatus.completed,
+          verdict: CallVerdict.lowRisk,
+        ),
+      ],
+    );
+    addTearDown(gateway.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<ProtectionSyncModel>.value(
+        value: sync,
+        child: MaterialApp(home: CallAnalysisScreen(gateway: gateway)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('call_row_2'));
+    await tester.drag(row, const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hủy'));
+    await tester.pumpAndSettle();
+    expect(gateway.lastDeletedId, isNull);
+    sync.options = {'ASKED'};
+    await tester.drag(row, const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    expect(gateway.lastDeletedId, '2');
+  });
   test('parses A/B dialogue turns and formats Vietnamese phone & durations', () {
     final turns = parseDialogueTurns(
       'A: Alo, tôi là cán bộ công an.\nB: Có chuyện gì vậy anh?\nA: Đọc mã OTP để xác minh.',
@@ -1864,124 +1907,33 @@ void main() {
     },
   );
 
-  testWidgets(
-    'CallAnalysisScreen settings sheet renders flat TTL picker without slider or inline subtitles and updates tooltip text',
-    (tester) async {
-      final gateway = _FakeCallAnalysisGateway(
-        initialCalls: const [],
-        lastScanStatus: 'Quét gần nhất thành công',
-      );
-      addTearDown(gateway.dispose);
+  testWidgets('Call settings leave shared history retention unchanged', (
+    tester,
+  ) async {
+    final gateway = _FakeCallAnalysisGateway(
+      initialCalls: const [],
+      lastScanStatus: 'Quét gần nhất thành công',
+    );
+    addTearDown(gateway.dispose);
 
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light,
-          home: CallAnalysisScreen(gateway: gateway),
-        ),
-      );
-      await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: CallAnalysisScreen(gateway: gateway),
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
-      await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+    await tester.pumpAndSettle();
 
-      expect(find.text('Cài đặt phân tích cuộc gọi'), findsOneWidget);
-      expect(find.text('Tự động phân tích sau khi cúp máy'), findsOneWidget);
-      expect(find.text('Lưu lịch sử phân tích'), findsOneWidget);
-      expect(find.byType(Slider), findsNothing);
-      expect(find.byKey(const Key('call_history_ttl_slider')), findsNothing);
-      expect(find.textContaining('Trạng thái gần nhất'), findsNothing);
-      expect(
-        find.text(
-          'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.',
-        ),
-        findsNothing,
-      );
-      expect(
-        find.textContaining('Tự động xóa lịch sử phân tích cũ hơn'),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const Key('call_history_ttl_picker_trigger')),
-        findsOneWidget,
-      );
-      expect(
-        tester
-            .widget<Text>(find.byKey(const Key('call_history_ttl_value')))
-            .data,
-        '10 ngày',
-      );
-
-      await tester.tap(
-        find.byKey(const Key('call_analysis_settings_tooltip_button')),
-      );
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(
-        find.textContaining(
-          'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.',
-          findRichText: true,
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining(
-          'Tự động xóa lịch sử phân tích cũ hơn 10 ngày (tối đa 60 bản ghi).',
-          findRichText: true,
-        ),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(seconds: 7));
-      await tester.pumpAndSettle();
-
-      await tester.tap(
-        find.byKey(const Key('call_history_ttl_picker_trigger')),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const Key('call_history_ttl_picker_popover')),
-        findsOneWidget,
-      );
-
-      await tester.drag(
-        find.byKey(const Key('call_history_ttl_wheel')),
-        const Offset(0, -108),
-      );
-      await tester.pumpAndSettle();
-      final previewText = tester
-          .widget<Text>(find.byKey(const Key('call_history_ttl_value')))
-          .data!;
-      final previewDays = int.parse(previewText.split(' ').first);
-      expect(previewDays, greaterThan(10));
-      expect(gateway.saveConfigCalls, isEmpty);
-
-      await tester.tapAt(const Offset(12, 12));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const Key('call_history_ttl_picker_popover')),
-        findsNothing,
-      );
-      expect(gateway.saveConfigCalls, hasLength(1));
-      expect(gateway.saveConfigCalls.single.historyTtlDays, previewDays);
-      expect(
-        tester
-            .widget<Text>(find.byKey(const Key('call_history_ttl_value')))
-            .data,
-        '$previewDays ngày',
-      );
-
-      await tester.tap(
-        find.byKey(const Key('call_analysis_settings_tooltip_button')),
-      );
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(
-        find.textContaining(
-          'Tự động xóa lịch sử phân tích cũ hơn $previewDays ngày (tối đa 60 bản ghi).',
-          findRichText: true,
-        ),
-        findsOneWidget,
-      );
-    },
-  );
+    expect(find.text('Cài đặt phân tích cuộc gọi'), findsOneWidget);
+    expect(find.text('Tự động phân tích sau khi cúp máy'), findsOneWidget);
+    expect(find.byType(CallHistoryTtlPicker), findsNothing);
+    await tester.tap(find.text('Tự động phân tích sau khi cúp máy'));
+    await tester.pumpAndSettle();
+    expect(gateway.saveConfigCalls.single.historyTtlDays, isNull);
+  });
 
   testWidgets(
     'CallHistoryTtlPicker supports centered tap commit, unchanged skip, hold-and-scrub clamping, and hold-without-drag staying open',

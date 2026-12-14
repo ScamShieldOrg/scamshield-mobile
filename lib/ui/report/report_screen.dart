@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/tab_content_reveal.dart';
 import 'report_form.dart';
 import 'report_privacy_dialog.dart';
 import 'report_target_validation.dart';
@@ -74,29 +75,32 @@ class _ReportScreenState extends State<ReportScreen> {
         onLightModeChanged: widget.onLightModeChanged,
         confirmTabChange: _confirmTabChange,
       ),
-      body: SafeArea(
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              children: [
-                const _ReportHero(),
-                const SizedBox(height: 18),
-                ReportForm(
-                  key: _formKey,
-                  initialTarget: widget.initialTarget,
-                  initialValue: widget.initialValue,
-                  initialDescription: widget.initialDescription,
-                  accessToken:
-                      context.watch<AuthState?>()?.session?.accessToken ??
-                      widget.accessToken,
-                  initialPhoneNumber: widget.initialPhoneNumber,
-                  onShowPrivacyNotice: () => showReportPrivacyNotice(context),
-                ),
-              ],
+      body: TabContentReveal(
+        child: SafeArea(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                children: [
+                  const _ReportHero(),
+                  const SizedBox(height: 18),
+                  ReportForm(
+                    key: _formKey,
+                    initialTarget: widget.initialTarget,
+                    initialValue: widget.initialValue,
+                    initialDescription: widget.initialDescription,
+                    accessToken:
+                        context.watch<AuthState?>()?.session?.accessToken ??
+                        widget.accessToken,
+                    initialPhoneNumber: widget.initialPhoneNumber,
+                    onShowPrivacyNotice: () => showReportPrivacyNotice(context),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

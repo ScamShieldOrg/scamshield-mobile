@@ -171,7 +171,7 @@ class SmsAnalysisRepositoryTest {
     }
 
     @Test
-    fun removeWatchedSenderDeletesSenderAndMessagesWithoutAffectingOtherSenders() {
+    fun removeWatchedSenderKeepsMessagesWithoutAffectingOtherSenders() {
         repository.addWatchedSenders(
             listOf(
                 WatchedSenderInput("0987654321"),
@@ -207,8 +207,8 @@ class SmsAnalysisRepositoryTest {
 
         assertTrue(repository.removeWatchedSender("+84 987 654 321"))
         assertNull(repository.isWatchedSmsSender("0987654321"))
-        assertTrue(repository.getMessagesForSender("0987654321").isEmpty())
-        assertNull(repository.getMessageById("a1"))
+        assertTrue(repository.getMessagesForSender("0987654321").isNotEmpty())
+        assertNotNull(repository.getMessageById("a1"))
         assertNotNull(repository.isWatchedSmsSender("0911222333"))
         assertEquals(1, repository.getMessagesForSender("0911222333").size)
         assertFalse(repository.removeWatchedSender("0987654321"))
@@ -1021,7 +1021,7 @@ class SmsAnalysisRepositoryTest {
 
         assertTrue(repository.removeWatchedSender("HIẾU SAN"))
         assertNull(repository.isWatchedSmsSender("Hiếu San"))
-        assertNull(repository.getMessageById("sms-same-name"))
+        assertNotNull(repository.getMessageById("sms-same-name"))
         assertNotNull(repository.getMessageById("zalo-legacy-same-name"))
         assertEquals(1, repository.getMessagesForSender("ZALO:HIẾU SAN").size)
     }

@@ -1,6 +1,8 @@
 package com.scamshield.scamshield_mobile.call.db
 
 import android.content.Context
+import com.scamshield.scamshield_mobile.sync.SyncEntry
+import com.scamshield.scamshield_mobile.sync.SyncMigration
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -176,11 +178,12 @@ object CallScreeningMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2)
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, SyncMigration(2, true))
 }
 
 @Database(
     entities = [
+        SyncEntry::class,
         DeviceCallScreeningStateEntity::class,
         BlockedNumberEntity::class,
         CallScreeningSettingsEntity::class,
@@ -188,7 +191,7 @@ object CallScreeningMigrations {
         AnalyzedCallEntity::class,
         AnalyzedCallProcessedKeyEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class CallScreeningDatabase : RoomDatabase() {

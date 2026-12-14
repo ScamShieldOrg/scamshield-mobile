@@ -9,6 +9,8 @@ import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/tab_content_reveal.dart';
+import '../shared/tab_skeleton.dart';
 import 'add_watched_sms_sender_sheet.dart';
 import 'sms_analysis_channel.dart';
 import 'sms_analysis_models.dart';
@@ -310,8 +312,8 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
           ),
           content: Text(
             isZalo
-                ? 'Xóa toàn bộ tin nhắn Zalo đã phân tích từ ${sender.displaySender}.'
-                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và xóa toàn bộ tin nhắn, lịch sử phân tích đã lưu của ${sender.displaySender}.',
+                ? 'Nếu đang đồng bộ tin nhắn, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. Xóa lịch sử Zalo từ ${sender.displaySender}.'
+                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và giữ lịch sử phân tích của ${sender.displaySender}.',
           ),
           actions: [
             TextButton(
@@ -350,7 +352,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
           ),
         );
     }
-    return removed;
+    return removed && isZalo;
   }
 
   List<WatchedSmsSenderSummary> get _channelSenders {
@@ -561,52 +563,58 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
               ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : NotificationListener<ScrollNotification>(
-                      onNotification: _handleListScrollNotification,
-                      child: RefreshIndicator(
-                        onRefresh: () => _refresh(showLoader: false),
-                        child: senders.isEmpty
-                            ? _buildEmptyState(context)
-                            : ListView.separated(
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.only(bottom: 96),
-                                itemCount: senders.length,
-                                separatorBuilder: (_, _) => Divider(
-                                  height: 1,
-                                  indent: 74,
-                                  endIndent: 16,
-                                  color: isDark
-                                      ? const Color(0xFF233047)
-                                      : AppTheme.border,
+                  ? const TabSkeleton()
+                  : TabContentReveal(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _handleListScrollNotification,
+                        child: RefreshIndicator(
+                          onRefresh: () => _refresh(showLoader: false),
+                          child: senders.isEmpty
+                              ? _buildEmptyState(context)
+                              : ListView.separated(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  padding: const EdgeInsets.only(bottom: 96),
+                                  itemCount: senders.length,
+                                  separatorBuilder: (_, _) => Divider(
+                                    height: 1,
+                                    indent: 74,
+                                    endIndent: 16,
+                                    color: isDark
+                                        ? const Color(0xFF233047)
+                                        : AppTheme.border,
+                                  ),
+                                  itemBuilder: (context, index) {
+                                    final sender = senders[index];
+                                    return Dismissible(
+                                      key: ValueKey(
+                                        'watched_sender_dismiss_${sender.canonicalSender}',
+                                      ),
+                                      direction:
+                                          sender.isWatched || sender.isZalo
+                                          ? DismissDirection.endToStart
+                                          : DismissDirection.none,
+                                      confirmDismiss: (_) =>
+                                          _confirmAndRemoveSender(sender),
+                                      background: Container(
+                                        color: AppTheme.error,
+                                        alignment: Alignment.centerRight,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 22,
+                                        ),
+                                        child: const Icon(
+                                          Icons.notifications_off_outlined,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      child: _WatchedSmsSenderRow(
+                                        sender: sender,
+                                        onTap: () => _openSenderThread(sender),
+                                      ),
+                                    );
+                                  },
                                 ),
-                                itemBuilder: (context, index) {
-                                  final sender = senders[index];
-                                  return Dismissible(
-                                    key: ValueKey(
-                                      'watched_sender_dismiss_${sender.canonicalSender}',
-                                    ),
-                                    direction: DismissDirection.endToStart,
-                                    confirmDismiss: (_) =>
-                                        _confirmAndRemoveSender(sender),
-                                    background: Container(
-                                      color: AppTheme.error,
-                                      alignment: Alignment.centerRight,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 22,
-                                      ),
-                                      child: const Icon(
-                                        Icons.notifications_off_outlined,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    child: _WatchedSmsSenderRow(
-                                      sender: sender,
-                                      onTap: () => _openSenderThread(sender),
-                                    ),
-                                  );
-                                },
-                              ),
+                        ),
                       ),
                     ),
             ),
@@ -847,6 +855,8 @@ class _WatchedSmsSenderRow extends StatelessWidget {
     final timeLabel = latestAt != null ? formatSmsListTime(latestAt) : '';
     final previewText = sender.latestBodyPreview.isNotEmpty
         ? sender.latestBodyPreview
+        : sender.latestMessageId.startsWith('cloud:MESSAGE:')
+        ? 'Kết quả đã đồng bộ'
         : 'Chưa có tin nhắn mới từ khi theo dõi';
 
     return InkWell(
@@ -894,6 +904,11 @@ class _WatchedSmsSenderRow extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            if (!sender.isWatched && !sender.isZalo)
+                              const Icon(
+                                Icons.notifications_off_outlined,
+                                size: 16,
+                              ),
                             if (sender.isZalo) ...[
                               const SizedBox(width: 6),
                               Container(

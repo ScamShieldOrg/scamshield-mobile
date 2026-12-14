@@ -273,7 +273,7 @@ object PostCallAnalysisClient {
 
             val analyzingRecord = AnalyzedCallRecord(
                 id = recordId,
-                clientRecordingId = UUID.randomUUID().toString(),
+                clientRecordingId = "mobile-" + UUID.randomUUID(),
                 callNumber = callNumber,
                 direction = direction,
                 answeredAtMs = answeredAtMs,
@@ -386,7 +386,7 @@ object PostCallAnalysisClient {
 
         val analyzingRecord = AnalyzedCallRecord(
             id = recordId,
-            clientRecordingId = UUID.randomUUID().toString(),
+            clientRecordingId = "mobile-" + UUID.randomUUID(),
             callNumber = sanitizedNumber,
             direction = direction,
             answeredAtMs = answeredAtMs,
