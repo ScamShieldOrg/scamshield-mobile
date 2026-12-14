@@ -886,6 +886,8 @@ class CallAnalysisSnapshot {
     this.contactsPermissionGranted = false,
     this.historyTtlDays = kDefaultAnalyzedCallTtlDays,
     this.autoBlockOnScam = false,
+    this.callerIdEnabled = true,
+    this.overlayPermissionGranted = false,
     required this.analyzedCalls,
     required this.playbackState,
     required this.blacklistedNumbers,
@@ -909,11 +911,72 @@ class CallAnalysisSnapshot {
   final bool contactsPermissionGranted;
   final int historyTtlDays;
   final bool autoBlockOnScam;
+  final bool callerIdEnabled;
+  final bool overlayPermissionGranted;
   final List<AnalyzedCallItem> analyzedCalls;
   final AudioPlaybackState playbackState;
   final List<String> blacklistedNumbers;
   final List<BlockedCallLogEntry> blockedCallLogs;
   final Map<String, String> contactNamesByCanonical;
+
+  CallAnalysisSnapshot copyWith({
+    bool? autoSyncEnabled,
+    String? apiBaseUrl,
+    String? recordingTreeUri,
+    String? lastScanStatus,
+    bool? phoneStateGranted,
+    bool? callLogGranted,
+    bool? audioGranted,
+    bool? notificationGranted,
+    bool? callScreeningRoleAvailable,
+    bool? callScreeningRoleHeld,
+    bool? callRedirectionRoleAvailable,
+    bool? callRedirectionRoleHeld,
+    bool? callScreeningEnabled,
+    bool? contactsPermissionGranted,
+    int? historyTtlDays,
+    bool? autoBlockOnScam,
+    bool? callerIdEnabled,
+    bool? overlayPermissionGranted,
+    List<AnalyzedCallItem>? analyzedCalls,
+    AudioPlaybackState? playbackState,
+    List<String>? blacklistedNumbers,
+    List<BlockedCallLogEntry>? blockedCallLogs,
+    Map<String, String>? contactNamesByCanonical,
+  }) {
+    return CallAnalysisSnapshot(
+      autoSyncEnabled: autoSyncEnabled ?? this.autoSyncEnabled,
+      apiBaseUrl: apiBaseUrl ?? this.apiBaseUrl,
+      recordingTreeUri: recordingTreeUri ?? this.recordingTreeUri,
+      lastScanStatus: lastScanStatus ?? this.lastScanStatus,
+      phoneStateGranted: phoneStateGranted ?? this.phoneStateGranted,
+      callLogGranted: callLogGranted ?? this.callLogGranted,
+      audioGranted: audioGranted ?? this.audioGranted,
+      notificationGranted: notificationGranted ?? this.notificationGranted,
+      callScreeningRoleAvailable:
+          callScreeningRoleAvailable ?? this.callScreeningRoleAvailable,
+      callScreeningRoleHeld:
+          callScreeningRoleHeld ?? this.callScreeningRoleHeld,
+      callRedirectionRoleAvailable:
+          callRedirectionRoleAvailable ?? this.callRedirectionRoleAvailable,
+      callRedirectionRoleHeld:
+          callRedirectionRoleHeld ?? this.callRedirectionRoleHeld,
+      callScreeningEnabled: callScreeningEnabled ?? this.callScreeningEnabled,
+      contactsPermissionGranted:
+          contactsPermissionGranted ?? this.contactsPermissionGranted,
+      historyTtlDays: historyTtlDays ?? this.historyTtlDays,
+      autoBlockOnScam: autoBlockOnScam ?? this.autoBlockOnScam,
+      callerIdEnabled: callerIdEnabled ?? this.callerIdEnabled,
+      overlayPermissionGranted:
+          overlayPermissionGranted ?? this.overlayPermissionGranted,
+      analyzedCalls: analyzedCalls ?? this.analyzedCalls,
+      playbackState: playbackState ?? this.playbackState,
+      blacklistedNumbers: blacklistedNumbers ?? this.blacklistedNumbers,
+      blockedCallLogs: blockedCallLogs ?? this.blockedCallLogs,
+      contactNamesByCanonical:
+          contactNamesByCanonical ?? this.contactNamesByCanonical,
+    );
+  }
 
   bool get hasAllPermissions =>
       phoneStateGranted &&
@@ -1024,6 +1087,8 @@ class CallAnalysisSnapshot {
       contactsPermissionGranted: map['contactsPermissionGranted'] == true,
       historyTtlDays: historyTtlDays,
       autoBlockOnScam: map['autoBlockOnScam'] == true,
+      callerIdEnabled: map['callerIdEnabled'] != false,
+      overlayPermissionGranted: map['overlayPermissionGranted'] == true,
       analyzedCalls: calls,
       playbackState: playback,
       blacklistedNumbers: blacklist,

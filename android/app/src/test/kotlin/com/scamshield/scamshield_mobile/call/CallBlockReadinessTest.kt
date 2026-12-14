@@ -87,4 +87,24 @@ class CallBlockReadinessTest {
         shadowApp.grantPermissions(Manifest.permission.READ_CONTACTS)
         assertEquals(CallBlockReadiness.UNAVAILABLE, CallBlockReadiness.check(context))
     }
+
+    @Test
+    fun formatBlockedToastReturnsDistinctVietnameseCopyForEveryReadinessState() {
+        assertEquals(
+            "Đã chặn số 0901 234 567 trong ScamShield.",
+            CallBlockReadiness.READY.formatBlockedToast("0901 234 567"),
+        )
+        assertEquals(
+            "Đã thêm 0901 234 567 vào danh sách chặn. Hãy bật quyền Chặn cuộc gọi trong ScamShield.",
+            CallBlockReadiness.MISSING_SCREENING_ROLE.formatBlockedToast("0901 234 567"),
+        )
+        assertEquals(
+            "Đã chặn số 0901 234 567. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu.",
+            CallBlockReadiness.MISSING_CONTACTS_PERMISSION.formatBlockedToast("0901 234 567"),
+        )
+        assertEquals(
+            "Đã lưu 0901 234 567 vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi.",
+            CallBlockReadiness.UNAVAILABLE.formatBlockedToast("0901 234 567"),
+        )
+    }
 }

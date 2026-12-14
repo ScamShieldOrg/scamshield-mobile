@@ -9,6 +9,7 @@ import android.util.Log
 import android.widget.Toast
 import com.scamshield.scamshield_mobile.call.CallBlockReadiness
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
+import com.scamshield.scamshield_mobile.callerid.CallerIdCoordinator
 import com.scamshield.scamshield_mobile.watcher.SmsAnalysisRepository
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -74,6 +75,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
         private fun handleBlockCallNumber(appContext: Context, intent: Intent) {
             val phone = intent.getStringExtra(EXTRA_PHONE_NUMBER)?.trim().orEmpty()
             if (phone.isEmpty()) return
+            if (intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0) == ScamShieldNotificationPublisher.ID_CALLER_ID) {
+                CallerIdCoordinator.onCallNoLongerRinging(appContext)
+            }
             val expectedAccountKey = intent.getStringExtra(EXTRA_ACCOUNT_KEY)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -103,17 +107,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             if (blocked) {
                 cancelAndRefreshNotification(appContext, intent)
                 val formatted = WatcherAlertNotificationFormatter.formatSender(phone).ifEmpty { phone }
-                val message = when (blockReadinessProvider(appContext)) {
-                    CallBlockReadiness.READY ->
-                        "Đã chặn số $formatted trong ScamShield."
-                    CallBlockReadiness.MISSING_SCREENING_ROLE ->
-                        "Đã thêm $formatted vào danh sách chặn. Hãy bật quyền Chặn cuộc gọi trong ScamShield."
-                    CallBlockReadiness.MISSING_CONTACTS_PERMISSION ->
-                        "Đã chặn số $formatted. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu."
-                    CallBlockReadiness.UNAVAILABLE ->
-                        "Đã lưu $formatted vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi."
-                }
-                showToast(appContext, message)
+                showToast(appContext, blockReadinessProvider(appContext).formatBlockedToast(formatted))
             } else {
                 showToast(appContext, "Không thể chặn số này lúc này. Vui lòng thử lại trong ScamShield.")
             }

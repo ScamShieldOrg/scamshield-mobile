@@ -39,6 +39,8 @@ class _FakePermissionGateway implements AndroidPermissionGateway {
   final List<AndroidPermissionScope> requestedScopes = [];
   int roleRequests = 0;
   int openListenerSettingsCalls = 0;
+  int openOverlaySettingsCalls = 0;
+  bool openOverlaySettingsResult = true;
   int openAppSettingsCalls = 0;
   int setTermsAcceptedCalls = 0;
 
@@ -93,6 +95,12 @@ class _FakePermissionGateway implements AndroidPermissionGateway {
   Future<bool> openNotificationListenerSettings() async {
     openListenerSettingsCalls += 1;
     return true;
+  }
+
+  @override
+  Future<bool> openOverlaySettings() async {
+    openOverlaySettingsCalls += 1;
+    return openOverlaySettingsResult;
   }
 
   @override
@@ -172,6 +180,7 @@ class _FakeCallGateway implements CallAnalysisGateway {
     required String apiBaseUrl,
     int? historyTtlDays,
     bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   }) async {}
 
   @override
@@ -278,6 +287,12 @@ class _FakeCallGateway implements CallAnalysisGateway {
     openSettingsCount += 1;
     return true;
   }
+
+  @override
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  }) async => true;
 
   @override
   Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async {
@@ -423,6 +438,7 @@ AndroidPermissionSnapshot _androidSnapshot({
   AndroidPermissionState callLog = AndroidPermissionState.denied,
   AndroidPermissionState audio = AndroidPermissionState.denied,
   AndroidPermissionState callScreeningRole = AndroidPermissionState.denied,
+  AndroidPermissionState overlay = AndroidPermissionState.unavailable,
 }) {
   return AndroidPermissionSnapshot(
     supported: true,
@@ -434,6 +450,7 @@ AndroidPermissionSnapshot _androidSnapshot({
     callLog: callLog,
     audio: audio,
     callScreeningRole: callScreeningRole,
+    overlay: overlay,
   );
 }
 
@@ -1133,6 +1150,77 @@ void main() {
       final fallback = await gateway.getStatus();
       expect(fallback.supported, isFalse);
       expect(fallback.requiresTermsGate, isFalse);
+    },
+  );
+
+  test(
+    '9. AndroidPermissionSnapshot parses overlay state and delegates openOverlaySettings across channel and controller',
+    () async {
+      final omitted = AndroidPermissionSnapshot.fromMap(const {
+        'supported': true,
+      });
+      expect(omitted.overlay, AndroidPermissionState.unavailable);
+
+      final granted = AndroidPermissionSnapshot.fromMap(const {
+        'supported': true,
+        'overlay': 'granted',
+      });
+      expect(granted.overlay, AndroidPermissionState.granted);
+
+      final denied = AndroidPermissionSnapshot.fromMap(const {
+        'supported': true,
+        'overlay': 'denied',
+      });
+      expect(denied.overlay, AndroidPermissionState.denied);
+
+      final unavailable = AndroidPermissionSnapshot.fromMap(const {
+        'supported': true,
+        'overlay': 'unavailable',
+      });
+      expect(unavailable.overlay, AndroidPermissionState.unavailable);
+
+      expect(
+        denied.copyWith(overlay: AndroidPermissionState.granted).overlay,
+        AndroidPermissionState.granted,
+      );
+
+      final fakeGateway = _FakePermissionGateway(_androidSnapshot());
+      final controller = AndroidPermissionController(gateway: fakeGateway);
+      addTearDown(controller.dispose);
+      expect(await controller.openOverlaySettings(), isTrue);
+      expect(fakeGateway.openOverlaySettingsCalls, 1);
+
+      fakeGateway.openOverlaySettingsResult = false;
+      expect(await controller.openOverlaySettings(), isFalse);
+      expect(fakeGateway.openOverlaySettingsCalls, 2);
+
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('scamshield/android_permissions');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final recorded = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        recorded.add(call);
+        if (call.method == 'openOverlaySettings') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      const methodGateway = MethodChannelAndroidPermissionGateway(
+        forceChannel: true,
+      );
+      expect(await methodGateway.openOverlaySettings(), isTrue);
+      expect(recorded.map((c) => c.method), ['openOverlaySettings']);
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'overlay_unavailable');
+      });
+      expect(await methodGateway.openOverlaySettings(), isFalse);
+
+      messenger.setMockMethodCallHandler(channel, null);
+      expect(await methodGateway.openOverlaySettings(), isFalse);
     },
   );
 }

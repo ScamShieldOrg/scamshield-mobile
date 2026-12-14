@@ -12,6 +12,11 @@ import androidx.test.core.app.ApplicationProvider
 import com.scamshield.scamshield_mobile.call.CallBlockReadiness
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.call.db.CallScreeningDatabase
+import com.scamshield.scamshield_mobile.callerid.CallerIdCoordinator
+import com.scamshield.scamshield_mobile.callerid.CallerIdDirectorySnapshot
+import com.scamshield.scamshield_mobile.callerid.CallerIdDirectoryStore
+import com.scamshield.scamshield_mobile.callerid.CallerIdDisplayFormatter
+import com.scamshield.scamshield_mobile.callerid.CallerIdMatch
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationContent
@@ -1404,6 +1409,193 @@ class ScamShieldNotificationPublisherTest {
             assertFalse(callRepo.isNumberBlocked("0988777666", "user:1"))
             assertNull(manager.activeNotifications.firstOrNull { it.tag == "post_call:call-other-acc" })
         } finally {
+            callDb.close()
+        }
+    }
+
+    @Test
+    fun postCallerIdPostsHighPriorityBlacklistWithQuickBlockActionForLoggedInUserAndNoActionForGuest() {
+        val coordinator = newCoordinator()
+        val blacklistMatch = CallerIdMatch.Blacklist(
+            canonicalNumber = "0901234567",
+            displayNumber = "+84901234567",
+            categoryName = "Giả mạo công an",
+            warningCount = 15L,
+        )
+
+        // Logged-in user: includes "Chặn số này" quick action
+        val loggedInContent = CallerIdDisplayFormatter.format(blacklistMatch, canBlock = true)
+        coordinator.postCallerId(
+            context = context,
+            canonicalNumber = blacklistMatch.canonicalNumber,
+            displayNumber = blacklistMatch.displayNumber,
+            content = loggedInContent,
+            accountKey = "user:42",
+        )
+
+        val channel = manager.getNotificationChannel(ScamShieldNotificationChannel.CALLER_ID_ALERTS.id)
+        assertNotNull(channel)
+        assertEquals("ScamShield Nhận diện cuộc gọi", channel!!.name.toString())
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+
+        val loggedInSbn = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_CALLER_ID && it.tag == "caller_id:0901234567"
+        }
+        val loggedInNotif = loggedInSbn.notification
+        assertEquals(ScamShieldNotificationChannel.CALLER_ID_ALERTS.id, loggedInNotif.channelId)
+        assertEquals(Notification.CATEGORY_CALL, loggedInNotif.category)
+        assertEquals(Notification.VISIBILITY_PUBLIC, loggedInNotif.visibility)
+        assertEquals(CallerIdDisplayFormatter.BLACKLIST_ACCENT_COLOR, loggedInNotif.color)
+        assertEquals(
+            "Số điện thoại có nguy cơ lừa đảo",
+            loggedInNotif.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+        assertEquals(
+            "0901 234 567 · Giả mạo công an · 15 báo cáo · Nhận diện bởi ScamShield",
+            loggedInNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertEquals(1, loggedInNotif.actions.size)
+        assertEquals("Chặn số này", loggedInNotif.actions[0].title.toString())
+        val actionIntent = shadowOf(loggedInNotif.actions[0].actionIntent).savedIntent
+        assertEquals(NotificationActionReceiver.ACTION_BLOCK_CALL_NUMBER, actionIntent.action)
+        assertEquals("+84901234567", actionIntent.getStringExtra(NotificationActionReceiver.EXTRA_PHONE_NUMBER))
+        assertEquals("user:42", actionIntent.getStringExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY))
+        assertEquals("caller_id:0901234567", actionIntent.getStringExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG))
+        assertEquals(
+            ScamShieldNotificationPublisher.ID_CALLER_ID,
+            actionIntent.getIntExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, 0),
+        )
+
+        // Guest user: no block action attached
+        val guestContent = CallerIdDisplayFormatter.format(
+            blacklistMatch.copy(canonicalNumber = "0909998888", displayNumber = "0909998888"),
+            canBlock = false,
+        )
+        coordinator.postCallerId(
+            context = context,
+            canonicalNumber = "0909998888",
+            displayNumber = "0909998888",
+            content = guestContent,
+            accountKey = null,
+        )
+        val guestNotif = manager.activeNotifications.single {
+            it.tag == "caller_id:0909998888"
+        }.notification
+        assertTrue(guestNotif.actions.isNullOrEmpty())
+    }
+
+    @Test
+    fun postCallerIdPostsNavyBlueVerifiedWhitelistNotificationWithoutBlockAction() {
+        val coordinator = newCoordinator()
+        val whitelistMatch = CallerIdMatch.Whitelist(
+            canonicalNumber = "1900545413",
+            displayNumber = "1900545413",
+            organizationName = "Vietcombank",
+            brandName = "VCB",
+        )
+        val content = CallerIdDisplayFormatter.format(whitelistMatch, canBlock = true)
+
+        coordinator.postCallerId(
+            context = context,
+            canonicalNumber = whitelistMatch.canonicalNumber,
+            displayNumber = whitelistMatch.displayNumber,
+            content = content,
+            accountKey = "user:42",
+        )
+
+        val sbn = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_CALLER_ID && it.tag == "caller_id:1900545413"
+        }
+        val notif = sbn.notification
+        assertEquals(ScamShieldNotificationChannel.CALLER_ID_ALERTS.id, notif.channelId)
+        assertEquals(Notification.CATEGORY_CALL, notif.category)
+        assertEquals(Notification.VISIBILITY_PUBLIC, notif.visibility)
+        assertEquals(CallerIdDisplayFormatter.WHITELIST_ACCENT_COLOR, notif.color)
+        assertEquals("Đã xác minh: Vietcombank", notif.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(
+            "1900545413 · Đã xác minh · Nhận diện bởi ScamShield",
+            notif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertTrue(notif.actions.isNullOrEmpty())
+
+        val summary = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_GROUP_SUMMARY
+        }.notification
+        assertEquals(ScamShieldNotificationChannel.CALLER_ID_ALERTS.id, summary.channelId)
+    }
+
+    @Test
+    fun postCallerIdNormalizesTagRequiresAuthAndNotificationBlockDismissesRingingOverlay() {
+        val coordinator = newCoordinator()
+        val match = CallerIdMatch.Blacklist(
+            canonicalNumber = "0901234567",
+            displayNumber = "+84 901 234 567",
+            categoryName = "Giả mạo công an",
+            warningCount = 6L,
+        )
+        val content = CallerIdDisplayFormatter.format(match, canBlock = true)
+
+        // Pass non-canonical raw string as canonicalNumber -> normalized defensively
+        coordinator.postCallerId(
+            context = context,
+            canonicalNumber = "+84 901 234 567",
+            displayNumber = "+84 901 234 567",
+            content = content,
+            accountKey = "user:1",
+        )
+        val sbn = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_CALLER_ID && it.tag == "caller_id:0901234567"
+        }
+        assertEquals(1, sbn.notification.actions.size)
+        assertTrue(sbn.notification.actions[0].isAuthenticationRequired)
+
+        // Blocking from Caller ID notification dismisses active ringing overlay
+        val callDb = Room.inMemoryDatabaseBuilder(context, CallScreeningDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val callRepo = CallScreeningRepository(
+            context = context,
+            database = callDb,
+            legacyPrefsName = "test_callerid_notif_block_legacy",
+            legacyAnalyzedPrefsName = "test_callerid_notif_block_v3",
+            legacyAnalyzedV2PrefsName = "test_callerid_notif_block_v2",
+        )
+        CallScreeningRepository.setInstanceForTesting(callRepo)
+        NotificationActionReceiver.actionExecutor = Executor { runnable -> runnable.run() }
+        NotificationActionReceiver.blockReadinessProvider = { CallBlockReadiness.READY }
+        CallerIdCoordinator.resetForTesting()
+        CallerIdDirectoryStore.resetForTesting(context)
+        var overlayDismissed = 0
+        CallerIdCoordinator.executor = Executor { runnable -> runnable.run() }
+        CallerIdCoordinator.overlayPresenter = { _, _, _, _, _ -> true }
+        CallerIdCoordinator.overlayDismisser = { overlayDismissed += 1 }
+        CallerIdCoordinator.notificationPoster = { _, _, _, _, _ -> }
+
+        try {
+            assertTrue(callRepo.setActiveAccount("user:1"))
+            CallerIdDirectoryStore.saveDirectory(
+                context,
+                CallerIdDirectorySnapshot(
+                    blacklistByCanonical = mapOf("0901234567" to match),
+                    whitelistByCanonical = emptyMap(),
+                    syncedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            CallerIdCoordinator.onIncomingCall(context, "+84901234567")
+            assertTrue(CallerIdCoordinator.currentStateForTesting() is CallerIdCoordinator.RingingState.Ringing)
+
+            val blockIntent = shadowOf(sbn.notification.actions[0].actionIntent).savedIntent
+            NotificationActionReceiver().onReceive(context, blockIntent)
+            ShadowLooper.idleMainLooper()
+
+            assertTrue(callRepo.isNumberBlocked("0901234567", "user:1"))
+            assertEquals(CallerIdCoordinator.RingingState.Idle, CallerIdCoordinator.currentStateForTesting())
+            assertEquals(1, overlayDismissed)
+        } finally {
+            CallerIdCoordinator.resetForTesting()
+            CallerIdDirectoryStore.resetForTesting(context)
+            NotificationActionReceiver.resetExecutorForTesting()
+            CallScreeningRepository.setInstanceForTesting(null)
             callDb.close()
         }
     }

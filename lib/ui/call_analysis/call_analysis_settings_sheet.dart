@@ -34,11 +34,14 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
 
   late bool _autoSync;
   late bool _autoBlockOnScam;
+  late bool _callerIdEnabled;
   late CallAnalysisSnapshot _snapshot;
   StreamSubscription<String>? _eventSub;
   int _saveGeneration = 0;
   bool _togglingAutoBlock = false;
+  bool _togglingCallerId = false;
   bool _requestingContacts = false;
+  bool _openingOverlaySettings = false;
 
   @override
   void initState() {
@@ -47,6 +50,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
     _snapshot = widget.initialSnapshot;
     _autoSync = _snapshot.autoSyncEnabled;
     _autoBlockOnScam = _snapshot.autoBlockOnScam;
+    _callerIdEnabled = _snapshot.callerIdEnabled;
     _eventSub = widget.gateway.events.listen((event) {
       if (event == 'records_changed') {
         _refreshFromExternalChange();
@@ -87,6 +91,13 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
       ..showSnackBar(SnackBar(content: Text(message), action: action));
   }
 
+  bool _resolveOverlayGranted(AndroidPermissionSnapshot? permSnapshot) {
+    final usePermSnapshot = permSnapshot != null && permSnapshot.supported;
+    return usePermSnapshot && !permSnapshot.overlay.isUnavailable
+        ? permSnapshot.overlay.isGranted
+        : _snapshot.overlayPermissionGranted;
+  }
+
   Future<void> _reloadLocal(int generation) async {
     final fresh = await widget.gateway.getStatus();
     await widget.onChanged();
@@ -95,6 +106,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
       _snapshot = fresh;
       _autoSync = fresh.autoSyncEnabled;
       _autoBlockOnScam = fresh.autoBlockOnScam;
+      _callerIdEnabled = fresh.callerIdEnabled;
     });
   }
 
@@ -109,38 +121,102 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
     _showSnackBar('Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.');
   }
 
-  Future<void> _save({bool checkContactsAfterAutoBlock = false}) async {
+  Future<void> _openOverlaySettingsWithFeedback() async {
+    if (_togglingAutoBlock || _togglingCallerId || _openingOverlaySettings) {
+      return;
+    }
+    setState(() => _openingOverlaySettings = true);
+    var opened = false;
+    try {
+      opened = await widget.permissionController.openOverlaySettings();
+    } catch (_) {
+      opened = false;
+    } finally {
+      if (mounted) {
+        setState(() => _openingOverlaySettings = false);
+      }
+    }
+    if (!mounted || opened) return;
+    _showSnackBar(
+      'Không thể mở cài đặt Hiển thị trên ứng dụng khác trên thiết bị này.',
+    );
+  }
+
+  Future<void> _save({
+    bool checkContactsAfterAutoBlock = false,
+    bool callerIdToggled = false,
+  }) async {
     final generation = ++_saveGeneration;
     final targetAutoSync = _autoSync;
     final targetAutoBlock = _autoBlockOnScam;
+    final targetCallerId = _callerIdEnabled;
     try {
       await widget.gateway.saveConfig(
         autoSyncEnabled: targetAutoSync,
         apiBaseUrl: _snapshot.apiBaseUrl,
         autoBlockOnScam: targetAutoBlock,
+        callerIdEnabled: callerIdToggled ? targetCallerId : null,
       );
       await _reloadLocal(generation);
       if (!mounted || generation != _saveGeneration) return;
-      final message =
-          checkContactsAfterAutoBlock &&
-              targetAutoBlock &&
-              !_snapshot.contactsPermissionGranted
-          ? 'Đã bật tự động chặn. Hãy cấp thêm quyền Danh bạ để chặn cả số đã lưu.'
-          : 'Đã lưu cài đặt phân tích cuộc gọi.';
+      final String message;
+      if (callerIdToggled) {
+        if (!targetCallerId) {
+          message = 'Đã tắt nhận diện cuộc gọi đến (Caller ID).';
+        } else if (!_resolveOverlayGranted(
+          widget.permissionController.snapshot,
+        )) {
+          message =
+              'Đã bật nhận diện cuộc gọi đến. Hãy cấp quyền Hiển thị trên ứng dụng khác để hiện thẻ cảnh báo khi đổ chuông.';
+        } else {
+          message = 'Đã bật nhận diện cuộc gọi đến (Caller ID).';
+        }
+      } else if (checkContactsAfterAutoBlock &&
+          targetAutoBlock &&
+          !_snapshot.contactsPermissionGranted) {
+        message =
+            'Đã bật tự động chặn. Hãy cấp thêm quyền Danh bạ để chặn cả số đã lưu.';
+      } else {
+        message = 'Đã lưu cài đặt phân tích cuộc gọi.';
+      }
       _showSnackBar(message);
     } catch (_) {
+      var reloaded = false;
       try {
         await _reloadLocal(generation);
+        reloaded = true;
       } catch (_) {}
       if (!mounted || generation != _saveGeneration) return;
+      if (!reloaded) {
+        setState(() {
+          _autoSync = _snapshot.autoSyncEnabled;
+          _autoBlockOnScam = _snapshot.autoBlockOnScam;
+          _callerIdEnabled = _snapshot.callerIdEnabled;
+        });
+      }
       _showSnackBar(
         'Không thể lưu cài đặt phân tích cuộc gọi. Vui lòng thử lại.',
       );
     }
   }
 
+  Future<void> _onCallerIdChanged(bool value) async {
+    if (_togglingAutoBlock || _togglingCallerId) return;
+    setState(() {
+      _togglingCallerId = true;
+      _callerIdEnabled = value;
+    });
+    try {
+      await _save(callerIdToggled: true);
+    } finally {
+      if (mounted) {
+        setState(() => _togglingCallerId = false);
+      }
+    }
+  }
+
   Future<void> _onAutoBlockChanged(bool value) async {
-    if (_togglingAutoBlock) return;
+    if (_togglingAutoBlock || _togglingCallerId) return;
     if (!value) {
       setState(() => _autoBlockOnScam = false);
       await _save();
@@ -220,7 +296,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
   }
 
   Future<void> _requestContactsPermission() async {
-    if (_togglingAutoBlock || _requestingContacts) return;
+    if (_togglingAutoBlock || _togglingCallerId || _requestingContacts) return;
     setState(() => _requestingContacts = true);
     try {
       try {
@@ -265,6 +341,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
             : _snapshot.notificationGranted;
         final showCallScreeningChip =
             usePermSnapshot && !permSnapshot.callScreeningRole.isUnavailable;
+        final overlayOk = _resolveOverlayGranted(permSnapshot);
 
         final sheetSurfaceColor = isDark
             ? const Color(0xFF171F30)
@@ -415,7 +492,18 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                                 ),
                                                 TextSpan(
                                                   text:
-                                                      'Tự động đưa số điện thoại vào danh sách chặn ScamShield ngay sau cảnh báo lừa đảo đầu tiên.',
+                                                      'Tự động đưa số điện thoại vào danh sách chặn ScamShield ngay sau cảnh báo lừa đảo đầu tiên.\n\n',
+                                                ),
+                                                TextSpan(
+                                                  text:
+                                                      'Nhận diện cuộc gọi đến (Caller ID)\n',
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                                TextSpan(
+                                                  text:
+                                                      'Hiện thẻ cảnh báo lừa đảo hoặc nhãn Đã xác minh của ScamShield ngay khi điện thoại đổ chuông.',
                                                 ),
                                               ],
                                             ),
@@ -450,7 +538,9 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                           ),
                                         ),
                                         value: _autoSync,
-                                        onChanged: _togglingAutoBlock
+                                        onChanged:
+                                            (_togglingAutoBlock ||
+                                                _togglingCallerId)
                                             ? null
                                             : (value) {
                                                 setState(
@@ -478,9 +568,36 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                           ),
                                         ),
                                         value: _autoBlockOnScam,
-                                        onChanged: _togglingAutoBlock
+                                        onChanged:
+                                            (_togglingAutoBlock ||
+                                                _togglingCallerId)
                                             ? null
                                             : _onAutoBlockChanged,
+                                      ),
+                                      SwitchListTile(
+                                        key: const Key(
+                                          'call_settings_caller_id_switch',
+                                        ),
+                                        contentPadding: EdgeInsets.zero,
+                                        title: const Text(
+                                          'Nhận diện cuộc gọi đến (Caller ID)',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        subtitle: Text(
+                                          'Hiển thị cảnh báo lừa đảo hoặc nhãn Đã xác minh từ ScamShield trên màn hình đổ chuông và thông báo gọi đến.',
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                        ),
+                                        value: _callerIdEnabled,
+                                        onChanged:
+                                            (_togglingAutoBlock ||
+                                                _togglingCallerId)
+                                            ? null
+                                            : _onCallerIdChanged,
                                       ),
                                       const SizedBox(height: 12),
                                       Wrap(
@@ -515,108 +632,54 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                             ok: _snapshot
                                                 .contactsPermissionGranted,
                                           ),
+                                          _CallSettingsPermChip(
+                                            label: 'Hiển thị nổi',
+                                            ok: overlayOk,
+                                          ),
                                         ],
                                       ),
                                       if (_autoBlockOnScam &&
                                           !_snapshot
                                               .contactsPermissionGranted) ...[
                                         const SizedBox(height: 10),
-                                        Container(
-                                          key: const Key(
+                                        _CallSettingsPermissionWarningCard(
+                                          cardKey: const Key(
                                             'call_settings_missing_contacts_warning',
                                           ),
-                                          padding: const EdgeInsets.all(12),
-                                          decoration: BoxDecoration(
-                                            color: isDark
-                                                ? const Color(0xFF3E181E)
-                                                : AppTheme.errorSurface,
-                                            borderRadius: BorderRadius.circular(
-                                              14,
-                                            ),
-                                            border: Border.all(
-                                              color: isDark
-                                                  ? const Color(0xFF6B2A30)
-                                                  : AppTheme.errorBorder,
-                                            ),
+                                          buttonKey: const Key(
+                                            'call_settings_grant_contacts_button',
                                           ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Row(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                          top: 1,
-                                                        ),
-                                                    child: Icon(
-                                                      Icons.contacts_outlined,
-                                                      size: 18,
-                                                      color: isDark
-                                                          ? const Color(
-                                                              0xFFFCA5A5,
-                                                            )
-                                                          : AppTheme.error,
-                                                    ),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  Expanded(
-                                                    child: Text(
-                                                      'Cần quyền Danh bạ để chặn cả cuộc gọi từ số đã lưu.',
-                                                      style: TextStyle(
-                                                        fontSize: 12.5,
-                                                        height: 1.4,
-                                                        color: isDark
-                                                            ? const Color(
-                                                                0xFFFCA5A5,
-                                                              )
-                                                            : AppTheme.error,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                              const SizedBox(height: 8),
-                                              OutlinedButton.icon(
-                                                key: const Key(
-                                                  'call_settings_grant_contacts_button',
-                                                ),
-                                                onPressed:
-                                                    (_togglingAutoBlock ||
-                                                        _requestingContacts)
-                                                    ? null
-                                                    : _requestContactsPermission,
-                                                style: OutlinedButton.styleFrom(
-                                                  foregroundColor: isDark
-                                                      ? const Color(0xFFFCA5A5)
-                                                      : AppTheme.error,
-                                                  side: BorderSide(
-                                                    color: isDark
-                                                        ? const Color(
-                                                            0xFF6B2A30,
-                                                          )
-                                                        : AppTheme.errorBorder,
-                                                  ),
-                                                  visualDensity:
-                                                      VisualDensity.compact,
-                                                ),
-                                                icon: const Icon(
-                                                  Icons.contacts_outlined,
-                                                  size: 16,
-                                                ),
-                                                label: const Text(
-                                                  'Cấp quyền Danh bạ',
-                                                  style: TextStyle(
-                                                    fontSize: 12.5,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
+                                          icon: Icons.contacts_outlined,
+                                          message:
+                                              'Cần quyền Danh bạ để chặn cả cuộc gọi từ số đã lưu.',
+                                          buttonLabel: 'Cấp quyền Danh bạ',
+                                          onPressed:
+                                              (_togglingAutoBlock ||
+                                                  _togglingCallerId ||
+                                                  _requestingContacts)
+                                              ? null
+                                              : _requestContactsPermission,
+                                        ),
+                                      ],
+                                      if (_callerIdEnabled && !overlayOk) ...[
+                                        const SizedBox(height: 10),
+                                        _CallSettingsPermissionWarningCard(
+                                          cardKey: const Key(
+                                            'call_settings_missing_overlay_warning',
                                           ),
+                                          buttonKey: const Key(
+                                            'call_settings_grant_overlay_button',
+                                          ),
+                                          icon: Icons.layers_outlined,
+                                          message:
+                                              'Cần quyền Hiển thị trên ứng dụng khác để hiện thẻ cảnh báo trên màn hình đổ chuông.',
+                                          buttonLabel: 'Cấp quyền hiển thị nổi',
+                                          onPressed:
+                                              (_togglingAutoBlock ||
+                                                  _togglingCallerId ||
+                                                  _openingOverlaySettings)
+                                              ? null
+                                              : _openOverlaySettingsWithFeedback,
                                         ),
                                       ],
                                       const SizedBox(height: 12),
@@ -658,6 +721,84 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
           ),
         );
       },
+    );
+  }
+}
+
+class _CallSettingsPermissionWarningCard extends StatelessWidget {
+  const _CallSettingsPermissionWarningCard({
+    required this.cardKey,
+    required this.buttonKey,
+    required this.icon,
+    required this.message,
+    required this.buttonLabel,
+    required this.onPressed,
+  });
+
+  final Key cardKey;
+  final Key buttonKey;
+  final IconData icon;
+  final String message;
+  final String buttonLabel;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final foreground = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
+    final borderColor = isDark ? const Color(0xFF6B2A30) : AppTheme.errorBorder;
+
+    return Container(
+      key: cardKey,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(icon, size: 18, color: foreground),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.4,
+                    color: foreground,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            key: buttonKey,
+            onPressed: onPressed,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: foreground,
+              side: BorderSide(color: borderColor),
+              visualDensity: VisualDensity.compact,
+            ),
+            icon: Icon(icon, size: 16),
+            label: Text(
+              buttonLabel,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

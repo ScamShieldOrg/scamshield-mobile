@@ -18,6 +18,7 @@ abstract class CallAnalysisGateway {
     required String apiBaseUrl,
     int? historyTtlDays,
     bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   });
 
   Future<void> setActiveAccount(String? accountKey);
@@ -71,6 +72,11 @@ abstract class CallAnalysisGateway {
   Future<bool> clearBlockedCallHistory();
 
   Future<bool> openCallScreeningSettings();
+
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  });
 
   Future<bool> requestContactsPermissionIfNeeded({bool force = false});
 
@@ -198,6 +204,7 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
     required String apiBaseUrl,
     int? historyTtlDays,
     bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   }) async {
     final saved = await _channel.invokeMethod<bool>('saveConfig', {
       'autoSyncEnabled': autoSyncEnabled,
@@ -205,6 +212,7 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
       if (historyTtlDays != null)
         'historyTtlDays': clampAnalyzedCallTtlDays(historyTtlDays),
       'autoBlockOnScam': ?autoBlockOnScam,
+      'callerIdEnabled': ?callerIdEnabled,
     });
     if (saved == false) {
       throw PlatformException(
@@ -444,6 +452,26 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
       return (await _channel.invokeMethod<bool>('openCallScreeningSettings')) ==
           true;
     } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  }) async {
+    final trimmedBase = apiBaseUrl.trim();
+    if (trimmedBase.isEmpty) return false;
+    try {
+      return (await _channel.invokeMethod<bool>('configureCallerId', {
+            'apiBaseUrl': trimmedBase,
+            'triggerSync': triggerSync,
+          })) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
       return false;
     }
   }

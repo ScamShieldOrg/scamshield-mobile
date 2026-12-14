@@ -433,29 +433,10 @@ class _AddBlockedNumberSheetState extends State<AddBlockedNumberSheet>
         nextBlacklist.add(canonical);
       }
     }
-    return CallAnalysisSnapshot(
-      autoSyncEnabled: _snapshot.autoSyncEnabled,
-      apiBaseUrl: _snapshot.apiBaseUrl,
-      recordingTreeUri: _snapshot.recordingTreeUri,
-      lastScanStatus: _snapshot.lastScanStatus,
-      phoneStateGranted: _snapshot.phoneStateGranted,
-      callLogGranted: _snapshot.callLogGranted,
-      audioGranted: _snapshot.audioGranted,
-      notificationGranted: _snapshot.notificationGranted,
-      callScreeningRoleAvailable: _snapshot.callScreeningRoleAvailable,
-      callScreeningRoleHeld:
-          callScreeningRoleHeld ?? _snapshot.callScreeningRoleHeld,
-      callRedirectionRoleAvailable: _snapshot.callRedirectionRoleAvailable,
-      callRedirectionRoleHeld:
-          callRedirectionRoleHeld ?? _snapshot.callRedirectionRoleHeld,
-      callScreeningEnabled: _snapshot.callScreeningEnabled,
-      contactsPermissionGranted: _snapshot.contactsPermissionGranted,
-      historyTtlDays: _snapshot.historyTtlDays,
-      analyzedCalls: _snapshot.analyzedCalls,
-      playbackState: _snapshot.playbackState,
+    return _snapshot.copyWith(
+      callScreeningRoleHeld: callScreeningRoleHeld,
+      callRedirectionRoleHeld: callRedirectionRoleHeld,
       blacklistedNumbers: nextBlacklist,
-      blockedCallLogs: _snapshot.blockedCallLogs,
-      contactNamesByCanonical: _snapshot.contactNamesByCanonical,
     );
   }
 
