@@ -71,4 +71,12 @@ interface SmsAnalysisDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun upsertSettings(entity: SmsWatcherSettingsEntity)
+
+    @Query(
+        "SELECT * FROM analyzed_sms_messages WHERE accountKey = :accountKey AND status = 'COMPLETED' AND updatedAtMs > :sinceMs ORDER BY updatedAtMs DESC, id DESC",
+    )
+    fun getCompletedMessagesSince(accountKey: String, sinceMs: Long): List<AnalyzedSmsEntity>
+
+    @Query("UPDATE sms_watcher_settings SET lastDigestAtMs = :lastDigestAtMs WHERE accountKey = :accountKey")
+    fun updateLastDigestAtMs(accountKey: String, lastDigestAtMs: Long): Int
 }

@@ -154,6 +154,9 @@ class CallScreeningRepository internal constructor(
                                 if (!settings.enabled) {
                                     Outbox.seedClaim(database, targetKey, "SETTINGS", "calls", settings.updatedAtMs, "0")
                                 }
+                                if (settings.autoBlockOnScam) {
+                                    Outbox.seedClaim(database, targetKey, "SETTINGS", "callAutoBlock", settings.updatedAtMs, "1")
+                                }
                                 if (settings.analyzedHistoryTtlDays != CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS) {
                                     Outbox.seedClaim(database, targetKey, "TTL", "days", settings.updatedAtMs,
                                         settings.analyzedHistoryTtlDays.toString())
@@ -253,6 +256,59 @@ class CallScreeningRepository internal constructor(
         return CallScreenConfig(enabled = enabled, blacklist = blacklist)
     }
 
+    fun isAutoBlockOnScamEnabled(accountKey: String? = getActiveAccountKey()): Boolean {
+        ensureInitialized()
+        val key = normalizeAccountKey(accountKey) ?: return false
+        return dao.getSettings(key)?.autoBlockOnScam ?: false
+    }
+
+    fun setAutoBlockOnScam(
+        enabled: Boolean,
+        accountKey: String? = getActiveAccountKey(),
+    ): Boolean {
+        return try {
+            ensureInitialized()
+            val key = normalizeAccountKey(accountKey) ?: return false
+            val now = clock()
+            database.runInTransaction {
+                val existingSettings = dao.getSettings(key)
+                val currentAutoBlock = existingSettings?.autoBlockOnScam ?: false
+                if (currentAutoBlock != enabled) {
+                    Outbox.write(database, key, "SETTINGS", "callAutoBlock", if (enabled) "1" else "0")
+                }
+                val ttlDays = CallScreeningSettingsEntity.clampHistoryTtlDays(
+                    existingSettings?.analyzedHistoryTtlDays
+                        ?: CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
+                )
+                dao.upsertSettings(
+                    CallScreeningSettingsEntity(
+                        accountKey = key,
+                        enabled = existingSettings?.enabled ?: true,
+                        analyzedHistoryTtlDays = ttlDays,
+                        updatedAtMs = now,
+                        autoBlockOnScam = enabled,
+                    ),
+                )
+            }
+            notifyListeners()
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "SET_AUTO_BLOCK_ON_SCAM_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun isNumberBlocked(
+        rawNumber: String,
+        accountKey: String? = getActiveAccountKey(),
+    ): Boolean {
+        ensureInitialized()
+        val key = normalizeAccountKey(accountKey) ?: return false
+        val canonical = CallNumberMatcher.normalize(rawNumber)
+        if (canonical.isEmpty()) return false
+        return dao.isNumberBlocked(key, canonical)
+    }
+
     fun getAnalyzedHistoryTtlDays(accountKey: String? = getActiveAccountKey()): Int {
         ensureInitialized()
         val key = normalizeAccountKey(accountKey)
@@ -284,6 +340,7 @@ class CallScreeningRepository internal constructor(
                             enabled = existingSettings?.enabled ?: true,
                             analyzedHistoryTtlDays = clamped,
                             updatedAtMs = now,
+                            autoBlockOnScam = existingSettings?.autoBlockOnScam ?: false,
                         ),
                     )
                     prunedCount = pruneExpiredAnalyzedCallsLocked(key, clamped, activeIds, now)
@@ -305,12 +362,13 @@ class CallScreeningRepository internal constructor(
             val now = clock()
             val entities = buildBlockedEntities(accountKey, blacklist, now)
             database.runInTransaction {
+                val existingSettings = dao.getSettings(accountKey)
                 val ttlDays = resolveTtlDaysLocked(accountKey)
                 val before = dao.getAllBlockedNumbers(accountKey).toSet()
                 val after = entities.map { it.canonicalNumber }.toSet()
                 (before - after).forEach { Outbox.write(database,accountKey,"BLOCK",it,deleted=true) }
                 (after - before).forEach { Outbox.write(database,accountKey,"BLOCK",it) }
-                if ((dao.getSettings(accountKey)?.enabled ?: true) != enabled)
+                if ((existingSettings?.enabled ?: true) != enabled)
                     Outbox.write(database,accountKey,"SETTINGS","calls",if(enabled) "1" else "0")
                 dao.deleteAllBlockedNumbers(accountKey)
                 if (entities.isNotEmpty()) {
@@ -322,6 +380,7 @@ class CallScreeningRepository internal constructor(
                         enabled = enabled,
                         analyzedHistoryTtlDays = ttlDays,
                         updatedAtMs = now,
+                        autoBlockOnScam = existingSettings?.autoBlockOnScam ?: false,
                     ),
                 )
             }
@@ -373,6 +432,7 @@ class CallScreeningRepository internal constructor(
                         enabled = if (enableScreening) true else currentEnabled,
                         analyzedHistoryTtlDays = ttlDays,
                         updatedAtMs = now,
+                        autoBlockOnScam = existingSettings?.autoBlockOnScam ?: false,
                     ),
                 )
             }
@@ -434,6 +494,7 @@ class CallScreeningRepository internal constructor(
                         enabled = if (enableScreening) true else currentEnabled,
                         analyzedHistoryTtlDays = ttlDays,
                         updatedAtMs = now,
+                        autoBlockOnScam = existingSettings?.autoBlockOnScam ?: false,
                     ),
                 )
             }
@@ -1034,8 +1095,17 @@ class CallScreeningRepository internal constructor(
         @Volatile
         private var instance: CallScreeningRepository? = null
 
+        @Volatile
+        private var testOverride: CallScreeningRepository? = null
+
+        internal fun setInstanceForTesting(repository: CallScreeningRepository?) {
+            testOverride = repository
+        }
+
         fun getInstance(context: Context): CallScreeningRepository {
+            testOverride?.let { return it }
             return instance ?: synchronized(this) {
+                testOverride?.let { return it }
                 instance ?: CallScreeningRepository(
                     context = context.applicationContext,
                     database = CallScreeningDatabase.getInstance(context.applicationContext),

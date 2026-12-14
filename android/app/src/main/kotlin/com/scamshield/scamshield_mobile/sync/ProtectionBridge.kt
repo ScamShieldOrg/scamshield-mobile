@@ -1,18 +1,29 @@
 package com.scamshield.scamshield_mobile.sync
 
 import android.content.Context
+import android.util.Log
 import androidx.room.RoomDatabase
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.call.db.*
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallStore
 import com.scamshield.scamshield_mobile.watcher.SmsAnalysisRepository
+import com.scamshield.scamshield_mobile.watcher.SmsDigestScheduler
+import com.scamshield.scamshield_mobile.watcher.SmsNotificationInterval
 import com.scamshield.scamshield_mobile.watcher.db.*
 import org.json.JSONObject
 
-class ProtectionBridge(private val context: Context) {
-    private val calls = CallScreeningDatabase.getInstance(context)
-    private val sms = SmsAnalysisDatabase.getInstance(context)
+class ProtectionBridge internal constructor(
+    private val context: Context,
+    private val calls: CallScreeningDatabase,
+    private val sms: SmsAnalysisDatabase,
+) {
+    constructor(context: Context) : this(
+        context = context,
+        calls = CallScreeningDatabase.getInstance(context),
+        sms = SmsAnalysisDatabase.getInstance(context),
+    )
+
     private val callDao = calls.callScreeningDao()
     private val smsDao = sms.smsAnalysisDao()
     private val groups = listOf("TTL","BLOCK","WATCH","SETTINGS","CALL","MESSAGE")
@@ -85,7 +96,7 @@ class ProtectionBridge(private val context: Context) {
                         val change = item.getJSONObject("change")
                         require(group == change.getString("group"))
                         val key = change.getString("key")
-                        if (group=="SETTINGS" && (key=="calls") != (db===calls)) continue
+                        if (group == "SETTINGS" && (key == "calls" || key == "callAutoBlock") != (db === calls)) continue
                         merge(db,owner,group,key,item,change,sent.getOrNull(index) as? String)
                     }
                     val serverTime = (args["serverTime"] as? Number)?.toLong()
@@ -94,7 +105,8 @@ class ProtectionBridge(private val context: Context) {
                     if (cursor != null) meta(db,owner,"CURSOR",group,cursor.toString())
                 }
                 if (items.isNotEmpty()) {
-                    if(group=="TTL") prune(owner)
+                    if (group == "TTL") prune(owner)
+                    if (group == "SETTINGS") SmsDigestScheduler.syncScheduleForActiveAccount(context)
                     CallScreeningRepository.getInstance(context).notifyListeners()
                     AnalyzedCallStore.notifyListeners()
                     SmsAnalysisRepository.getInstance(context).notifyListeners()
@@ -146,16 +158,46 @@ class ProtectionBridge(private val context: Context) {
         when(group) {
             "BLOCK" -> if(deleted) callDao.deleteBlockedNumber(owner,key)
                 else if(!callDao.isNumberBlocked(owner,key)) callDao.upsertBlockedNumber(BlockedNumberEntity(owner,key,key,time,time))
-            "WATCH" -> if(deleted) smsDao.deleteWatchedSender(owner,key)
-                else smsDao.insertWatchedSenderIgnore(WatchedSmsSenderEntity(owner,key,key,"",time,time))
-            "TTL", "SETTINGS" -> if (db===calls) {
+            "WATCH" -> {
+                Log.i("ScamShieldSync", "SYNC_WATCH_MERGE action=${if (deleted) "DELETE" else "INSERT"} key=$key rev=$revision")
+                if (deleted) smsDao.deleteWatchedSender(owner, key)
+                else smsDao.insertWatchedSenderIgnore(WatchedSmsSenderEntity(owner, key, key, "", time, time))
+            }
+            "TTL", "SETTINGS" -> if (db === calls) {
                 val old = callDao.getSettings(owner) ?: CallScreeningSettingsEntity(owner)
-                callDao.upsertSettings(if(group=="TTL") old.copy(analyzedHistoryTtlDays=value!!.toInt(),updatedAtMs=time)
-                    else old.copy(enabled=value=="1",updatedAtMs=time))
+                callDao.upsertSettings(
+                    when {
+                        group == "TTL" -> old.copy(analyzedHistoryTtlDays = value!!.toInt(), updatedAtMs = time)
+                        key == "callAutoBlock" -> old.copy(autoBlockOnScam = value == "1", updatedAtMs = time)
+                        key == "calls" -> old.copy(enabled = value == "1", updatedAtMs = time)
+                        else -> old
+                    },
+                )
             } else {
                 val old = smsDao.getSettings(owner) ?: SmsWatcherSettingsEntity(owner)
-                smsDao.upsertSettings(if(key=="sms") old.copy(smsEnabled=value=="1",updatedAtMs=time)
-                    else old.copy(zaloEnabled=value=="1",updatedAtMs=time))
+                smsDao.upsertSettings(
+                    when (key) {
+                        "sms" -> old.copy(smsEnabled = value == "1", updatedAtMs = time)
+                        "zalo" -> old.copy(zaloEnabled = value == "1", updatedAtMs = time)
+                        "smsAutoUnwatch" -> old.copy(autoUnwatchOnScam = value == "1", updatedAtMs = time)
+                        "smsNotifyInterval" -> {
+                            val nextIntervalEnum = SmsNotificationInterval.fromMinutes(value?.toIntOrNull())
+                            val nextInterval = nextIntervalEnum.minutes
+                            val oldInterval = SmsNotificationInterval.fromMinutes(old.notificationIntervalMinutes).minutes
+                            val nextLastDigestAtMs = if (nextInterval != oldInterval) {
+                                if (nextIntervalEnum.isDigest) System.currentTimeMillis() else 0L
+                            } else {
+                                old.lastDigestAtMs
+                            }
+                            old.copy(
+                                notificationIntervalMinutes = nextInterval,
+                                lastDigestAtMs = nextLastDigestAtMs,
+                                updatedAtMs = time,
+                            )
+                        }
+                        else -> old
+                    },
+                )
             }
             "CALL" -> if(deleted) callDao.deleteAnalyzedCallById(owner,localId)
                 else if(result!=null && callDao.getAnalyzedCallById(owner,localId)==null) {

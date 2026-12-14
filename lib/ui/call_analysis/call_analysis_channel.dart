@@ -17,6 +17,7 @@ abstract class CallAnalysisGateway {
     required bool autoSyncEnabled,
     required String apiBaseUrl,
     int? historyTtlDays,
+    bool? autoBlockOnScam,
   });
 
   Future<void> setActiveAccount(String? accountKey);
@@ -71,7 +72,7 @@ abstract class CallAnalysisGateway {
 
   Future<bool> openCallScreeningSettings();
 
-  Future<bool> requestContactsPermissionIfNeeded();
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false});
 
   Future<AudioPlaybackState> playAudio({
     required String recordId,
@@ -196,12 +197,14 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
     required bool autoSyncEnabled,
     required String apiBaseUrl,
     int? historyTtlDays,
+    bool? autoBlockOnScam,
   }) async {
     final saved = await _channel.invokeMethod<bool>('saveConfig', {
       'autoSyncEnabled': autoSyncEnabled,
       'apiBaseUrl': apiBaseUrl,
       if (historyTtlDays != null)
         'historyTtlDays': clampAnalyzedCallTtlDays(historyTtlDays),
+      'autoBlockOnScam': ?autoBlockOnScam,
     });
     if (saved == false) {
       throw PlatformException(
@@ -446,10 +449,11 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> requestContactsPermissionIfNeeded() async {
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async {
     try {
       return (await _channel.invokeMethod<bool>(
             'requestContactsPermissionIfNeeded',
+            force ? const {'force': true} : null,
           )) ==
           true;
     } on MissingPluginException {

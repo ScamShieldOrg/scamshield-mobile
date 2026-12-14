@@ -18,6 +18,8 @@ import com.scamshield.scamshield_mobile.call.CallNumberMatcher
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationContent
 import com.scamshield.scamshield_mobile.watcher.MessageFilter
+import com.scamshield.scamshield_mobile.watcher.NativeSmsBlockIntents
+import com.scamshield.scamshield_mobile.watcher.SmsNotificationInterval
 
 enum class ScamShieldNotificationChannel(
     val id: String,
@@ -95,6 +97,45 @@ object HistoryPrunedNotificationFormatter {
     }
 }
 
+data class SmsDigestNotificationContent(
+    val title: String,
+    val body: String,
+    val accentColorArgb: Int,
+)
+
+object SmsDigestNotificationFormatter {
+    fun format(
+        interval: SmsNotificationInterval,
+        totalCount: Int,
+        scamCount: Int,
+        safeCount: Int,
+    ): SmsDigestNotificationContent {
+        val safeTotal = totalCount.coerceAtLeast(1)
+        val safeScam = scamCount.coerceAtLeast(0)
+        val safeBenign = safeCount.coerceAtLeast(0)
+        val details = buildList {
+            if (safeScam > 0) add("$safeScam nguy cơ lừa đảo")
+            if (safeBenign > 0) add("$safeBenign an toàn")
+        }
+        val breakdown = if (details.isNotEmpty()) {
+            " (${details.joinToString(", ")})"
+        } else {
+            ""
+        }
+        val body = "Đã phân tích $safeTotal tin nhắn trong ${interval.labelVi} qua$breakdown. Chạm để xem chi tiết."
+        val accentColor = if (safeScam > 0) {
+            ScamShieldNotificationCoordinator.ALERT_ACCENT_COLOR
+        } else {
+            ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR
+        }
+        return SmsDigestNotificationContent(
+            title = "Tổng hợp phân tích tin nhắn",
+            body = body,
+            accentColorArgb = accentColor,
+        )
+    }
+}
+
 data class WatcherAlertNotificationContent(
     val title: String,
     val contentText: String,
@@ -114,6 +155,7 @@ object WatcherAlertNotificationFormatter {
         sender: String,
         body: String,
         verdict: String = "SCAM_RISK",
+        autoUnwatched: Boolean = false,
     ): WatcherAlertNotificationContent {
         val channelLabel = when (sourceName.trim().uppercase(Locale.ROOT)) {
             "ZALO" -> "Zalo"
@@ -152,15 +194,27 @@ object WatcherAlertNotificationFormatter {
         } else {
             "Cảnh báo $channelLabel lừa đảo"
         }
-        val contentText = if (preview.isNotEmpty()) {
-            "\"$preview\" · Chạm để xem chi tiết."
-        } else {
-            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+        val isSms = sourceName.trim().equals("SMS", ignoreCase = true)
+        val smsGuidance = when {
+            !isSms -> ""
+            autoUnwatched -> "Đã tự động bỏ theo dõi số này. Khuyến nghị chặn số này."
+            else -> "Khuyến nghị chặn số này."
         }
-        val bigText = if (preview.isNotEmpty()) {
-            "\"$preview\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
-        } else {
-            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+        val contentText = when {
+            preview.isNotEmpty() && smsGuidance.isNotEmpty() -> "\"$preview\" · $smsGuidance"
+            preview.isNotEmpty() -> "\"$preview\" · Chạm để xem chi tiết."
+            smsGuidance.isNotEmpty() -> "Phát hiện nguy cơ lừa đảo. $smsGuidance Chạm để xem chi tiết."
+            else -> "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+        }
+        val bigText = when {
+            preview.isNotEmpty() && smsGuidance.isNotEmpty() ->
+                "\"$preview\"\nPhát hiện nguy cơ lừa đảo. $smsGuidance Chạm để xem chi tiết."
+            preview.isNotEmpty() ->
+                "\"$preview\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+            smsGuidance.isNotEmpty() ->
+                "Phát hiện nguy cơ lừa đảo. $smsGuidance Chạm để xem chi tiết."
+            else ->
+                "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
         }
         return WatcherAlertNotificationContent(
             title = title,
@@ -363,6 +417,8 @@ internal class ScamShieldNotificationCoordinator(
         context: Context,
         recordId: String,
         content: PostCallNotificationContent,
+        callNumber: String? = null,
+        alreadyBlocked: Boolean = false,
     ) {
         synchronized(lock) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -391,7 +447,7 @@ internal class ScamShieldNotificationCoordinator(
                 putString(ScamShieldNotificationPublisher.EXTRA_SUMMARY_LINE, summaryLine)
             }
 
-            val notification = NotificationCompat.Builder(
+            val builder = NotificationCompat.Builder(
                 context,
                 ScamShieldNotificationChannel.POST_CALL_ALERTS.id,
             )
@@ -409,7 +465,30 @@ internal class ScamShieldNotificationCoordinator(
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                 .setSortKey(reverseChronologicalSortKey(nowWallMs, postSequence))
                 .addExtras(extras)
-                .build()
+
+            val trimmedPhone = callNumber?.trim().orEmpty()
+            if (content.isAlert && !alreadyBlocked && trimmedPhone.isNotEmpty()) {
+                val blockIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                    action = NotificationActionReceiver.ACTION_BLOCK_CALL_NUMBER
+                    putExtra(NotificationActionReceiver.EXTRA_PHONE_NUMBER, trimmedPhone)
+                    putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG, tag)
+                    putExtra(
+                        NotificationActionReceiver.EXTRA_NOTIFICATION_ID,
+                        ScamShieldNotificationPublisher.ID_POST_CALL,
+                    )
+                }
+                val blockPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    "block_call:$tag".hashCode(),
+                    blockIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(
+                    NotificationCompat.Action.Builder(0, "Chặn số", blockPendingIntent).build(),
+                )
+            }
+
+            val notification = builder.build()
 
             val childSnapshot = ActiveNotificationSnapshot(
                 tag = tag,
@@ -444,6 +523,8 @@ internal class ScamShieldNotificationCoordinator(
         summary: String,
         body: String,
         recordId: String? = null,
+        canonicalSender: String? = null,
+        autoUnwatched: Boolean = false,
     ) {
         synchronized(lock) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -462,6 +543,7 @@ internal class ScamShieldNotificationCoordinator(
                 sender = sender,
                 body = body,
                 verdict = verdict,
+                autoUnwatched = autoUnwatched,
             )
             val title = content.title
             val text = content.contentText
@@ -494,7 +576,7 @@ internal class ScamShieldNotificationCoordinator(
                 putString(ScamShieldNotificationPublisher.EXTRA_SUMMARY_LINE, summaryLine)
             }
 
-            val notification = NotificationCompat.Builder(
+            val builder = NotificationCompat.Builder(
                 context,
                 ScamShieldNotificationChannel.WATCHER_ALERTS.id,
             )
@@ -512,7 +594,49 @@ internal class ScamShieldNotificationCoordinator(
                 .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                 .setSortKey(reverseChronologicalSortKey(nowWallMs, postSequence))
                 .addExtras(extras)
-                .build()
+
+            val isSms = sourceName.trim().equals("SMS", ignoreCase = true)
+            if (content.isAlert && isSms) {
+                val trimmedCanonical = canonicalSender?.trim().orEmpty()
+                if (!autoUnwatched && trimmedCanonical.isNotEmpty()) {
+                    val unwatchIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                        action = NotificationActionReceiver.ACTION_UNWATCH_SMS_SENDER
+                        putExtra(NotificationActionReceiver.EXTRA_CANONICAL_SENDER, trimmedCanonical)
+                        putExtra(
+                            NotificationActionReceiver.EXTRA_DISPLAY_SENDER,
+                            WatcherAlertNotificationFormatter.formatSender(sender).ifEmpty { sender.trim() },
+                        )
+                        putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG, tag)
+                        putExtra(
+                            NotificationActionReceiver.EXTRA_NOTIFICATION_ID,
+                            ScamShieldNotificationPublisher.ID_WATCHER_ALERT,
+                        )
+                    }
+                    val unwatchPendingIntent = PendingIntent.getBroadcast(
+                        context,
+                        "unwatch_sms:$tag".hashCode(),
+                        unwatchIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    builder.addAction(
+                        NotificationCompat.Action.Builder(0, "Bỏ theo dõi", unwatchPendingIntent).build(),
+                    )
+                }
+                val blockIntent = NativeSmsBlockIntents.createSmsThreadIntent(sender)
+                if (blockIntent != null) {
+                    val blockPendingIntent = PendingIntent.getActivity(
+                        context,
+                        "block_sms:$tag".hashCode(),
+                        blockIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    builder.addAction(
+                        NotificationCompat.Action.Builder(0, "Chặn số", blockPendingIntent).build(),
+                    )
+                }
+            }
+
+            val notification = builder.build()
 
             val childSnapshot = ActiveNotificationSnapshot(
                 tag = tag,
@@ -536,6 +660,138 @@ internal class ScamShieldNotificationCoordinator(
                 childNotification = notification,
                 nowWallMs = nowWallMs,
             )
+        }
+    }
+
+    fun postSmsDigest(
+        context: Context,
+        interval: SmsNotificationInterval,
+        totalCount: Int,
+        scamCount: Int,
+        safeCount: Int,
+    ) {
+        if (totalCount <= 0) return
+        synchronized(lock) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val nowWallMs = wallClockMs()
+            val activeSnapshots = activeNotificationsProvider(manager)
+            val postSequence = nextPostSequenceLocked(activeSnapshots)
+            val tag = "sms_digest"
+            val content = SmsDigestNotificationFormatter.format(
+                interval = interval,
+                totalCount = totalCount,
+                scamCount = scamCount,
+                safeCount = safeCount,
+            )
+            val summaryLine = if (scamCount > 0) {
+                "${content.title}: $scamCount nguy cơ / $totalCount tin nhắn"
+            } else {
+                "${content.title}: $totalCount tin nhắn"
+            }
+
+            val launchIntent = Intent(context, MainActivity::class.java).apply {
+                action = ScamShieldNotificationPublisher.ACTION_OPEN_SMS_ANALYSIS
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_ANALYSIS, true)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                ScamShieldNotificationPublisher.ID_SMS_DIGEST,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val extras = Bundle().apply {
+                putLong(ScamShieldNotificationPublisher.EXTRA_POST_SEQUENCE, postSequence)
+                putString(ScamShieldNotificationPublisher.EXTRA_SUMMARY_LINE, summaryLine)
+            }
+
+            val notification = NotificationCompat.Builder(
+                context,
+                ScamShieldNotificationChannel.WATCHER_ALERTS.id,
+            )
+                .setSmallIcon(R.drawable.ic_stat_scamshield)
+                .setColor(content.accentColorArgb)
+                .setContentTitle(content.title)
+                .setContentText(content.body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(content.body))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setWhen(nowWallMs)
+                .setShowWhen(true)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .setGroup(ScamShieldNotificationPublisher.APP_GROUP_KEY)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setSortKey(reverseChronologicalSortKey(nowWallMs, postSequence))
+                .addExtras(extras)
+                .build()
+
+            val childSnapshot = ActiveNotificationSnapshot(
+                tag = tag,
+                id = ScamShieldNotificationPublisher.ID_SMS_DIGEST,
+                groupKey = ScamShieldNotificationPublisher.APP_GROUP_KEY,
+                isGroupSummary = false,
+                whenMs = nowWallMs,
+                title = content.title,
+                text = content.body,
+                summaryLine = summaryLine,
+                blockedCount = 0,
+                postSequence = postSequence,
+            )
+
+            postChildAndSummaryLocked(
+                context = context,
+                manager = manager,
+                channel = ScamShieldNotificationChannel.WATCHER_ALERTS,
+                activeSnapshots = activeSnapshots,
+                childSnapshot = childSnapshot,
+                childNotification = notification,
+                nowWallMs = nowWallMs,
+            )
+        }
+    }
+
+    fun refreshGroupSummary(context: Context) {
+        synchronized(lock) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val remainingChildren = activeNotificationsProvider(manager).filter {
+                it.groupKey == ScamShieldNotificationPublisher.APP_GROUP_KEY && !it.isGroupSummary
+            }
+            if (remainingChildren.isEmpty()) {
+                manager.cancel(null, ScamShieldNotificationPublisher.ID_GROUP_SUMMARY)
+                return
+            }
+            val nowWallMs = wallClockMs()
+            val newestChild = remainingChildren.maxWithOrNull(
+                compareBy<ActiveNotificationSnapshot> { it.whenMs }
+                    .thenBy { it.postSequence },
+            )
+            val channel = when (newestChild?.id) {
+                ScamShieldNotificationPublisher.ID_BLOCKED_CALL -> ScamShieldNotificationChannel.CALL_ALERTS
+                ScamShieldNotificationPublisher.ID_POST_CALL,
+                ScamShieldNotificationPublisher.ID_HISTORY_PRUNED,
+                -> ScamShieldNotificationChannel.POST_CALL_ALERTS
+                else -> ScamShieldNotificationChannel.WATCHER_ALERTS
+            }
+            ensureChannel(manager, channel)
+            val summaryNotification = buildGroupSummaryNotificationFromEntries(
+                context = context,
+                channel = channel,
+                entries = remainingChildren,
+                nowWallMs = nowWallMs,
+            )
+            try {
+                notifyPoster(
+                    manager,
+                    null,
+                    ScamShieldNotificationPublisher.ID_GROUP_SUMMARY,
+                    summaryNotification,
+                )
+            } catch (_: SecurityException) {
+                Log.w(TAG, "NOTIFICATION_PERMISSION_DENIED")
+            }
         }
     }
 
@@ -676,17 +932,30 @@ internal class ScamShieldNotificationCoordinator(
             }
             .forEach { merged[it.tag to it.id] = it }
         merged[justPosted.tag to justPosted.id] = justPosted
+        return buildGroupSummaryNotificationFromEntries(
+            context = context,
+            channel = channel,
+            entries = merged.values,
+            nowWallMs = nowWallMs,
+        )
+    }
 
-        val entries = merged.values.sortedWith(
+    private fun buildGroupSummaryNotificationFromEntries(
+        context: Context,
+        channel: ScamShieldNotificationChannel,
+        entries: Collection<ActiveNotificationSnapshot>,
+        nowWallMs: Long,
+    ): Notification {
+        val sorted = entries.sortedWith(
             compareByDescending<ActiveNotificationSnapshot> { it.whenMs }
                 .thenByDescending { it.postSequence },
         )
-        val latestLine = resolveSummaryLine(entries.first())
+        val latestLine = resolveSummaryLine(sorted.first())
 
         val inboxStyle = NotificationCompat.InboxStyle()
             .setBigContentTitle("ScamShield")
-            .setSummaryText("${entries.size} thông báo")
-        entries.take(MAX_SUMMARY_LINES).forEach { entry ->
+            .setSummaryText("${sorted.size} thông báo")
+        sorted.take(MAX_SUMMARY_LINES).forEach { entry ->
             inboxStyle.addLine(resolveSummaryLine(entry))
         }
 
@@ -705,7 +974,7 @@ internal class ScamShieldNotificationCoordinator(
             .setColor(BRAND_ACCENT_COLOR)
             .setContentTitle("ScamShield")
             .setContentText(
-                if (entries.size == 1) latestLine else "${entries.size} thông báo từ ScamShield",
+                if (sorted.size == 1) latestLine else "${sorted.size} thông báo từ ScamShield",
             )
             .setStyle(inboxStyle)
             .setWhen(nowWallMs)
@@ -833,11 +1102,14 @@ object ScamShieldNotificationPublisher {
     const val EXTRA_OPEN_BLOCKED_NUMBER = "open_blocked_call_number"
     const val ACTION_OPEN_SMS_DETAIL = "com.scamshield.scamshield_mobile.OPEN_SMS_DETAIL"
     const val EXTRA_OPEN_SMS_RECORD_ID = "open_sms_record_id"
+    const val ACTION_OPEN_SMS_ANALYSIS = "com.scamshield.scamshield_mobile.OPEN_SMS_ANALYSIS"
+    const val EXTRA_OPEN_SMS_ANALYSIS = "open_sms_analysis"
     const val ID_GROUP_SUMMARY = 1000
     const val ID_BLOCKED_CALL = 1001
     const val ID_POST_CALL = 1002
     const val ID_WATCHER_ALERT = 1003
     const val ID_HISTORY_PRUNED = 1004
+    const val ID_SMS_DIGEST = 1005
 
     internal const val EXTRA_BLOCKED_COUNT = "com.scamshield.scamshield_mobile.extra.BLOCKED_COUNT"
     internal const val EXTRA_POST_SEQUENCE = "com.scamshield.scamshield_mobile.extra.POST_SEQUENCE"
@@ -857,8 +1129,16 @@ object ScamShieldNotificationPublisher {
         context: Context,
         recordId: String,
         content: PostCallNotificationContent,
+        callNumber: String? = null,
+        alreadyBlocked: Boolean = false,
     ) {
-        coordinator.postPostCallResult(context, recordId, content)
+        coordinator.postPostCallResult(
+            context = context,
+            recordId = recordId,
+            content = content,
+            callNumber = callNumber,
+            alreadyBlocked = alreadyBlocked,
+        )
     }
 
     fun postWatcherAlert(
@@ -869,8 +1149,34 @@ object ScamShieldNotificationPublisher {
         summary: String,
         body: String,
         recordId: String? = null,
+        canonicalSender: String? = null,
+        autoUnwatched: Boolean = false,
     ) {
-        coordinator.postWatcherAlert(context, sourceName, sender, verdict, summary, body, recordId)
+        coordinator.postWatcherAlert(
+            context = context,
+            sourceName = sourceName,
+            sender = sender,
+            verdict = verdict,
+            summary = summary,
+            body = body,
+            recordId = recordId,
+            canonicalSender = canonicalSender,
+            autoUnwatched = autoUnwatched,
+        )
+    }
+
+    fun postSmsDigest(
+        context: Context,
+        interval: SmsNotificationInterval,
+        totalCount: Int,
+        scamCount: Int,
+        safeCount: Int,
+    ) {
+        coordinator.postSmsDigest(context, interval, totalCount, scamCount, safeCount)
+    }
+
+    fun refreshGroupSummary(context: Context) {
+        coordinator.refreshGroupSummary(context)
     }
 
     fun postHistoryPruned(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -92,6 +93,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
   bool _smsPermissionGranted = true;
   bool _requestingPermission = false;
   bool _submitting = false;
+  StreamSubscription<String>? _eventSub;
 
   bool get _isMultiSelectActive =>
       _selectionKind != null && _selectedCanonicals.isNotEmpty;
@@ -128,6 +130,11 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _snapshot = widget.initialSnapshot;
+    _eventSub = widget.gateway.events.listen((event) {
+      if (event == 'records_changed') {
+        _refreshSnapshot();
+      }
+    });
     _loadRecentSenders();
   }
 
@@ -151,9 +158,21 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _eventSub?.cancel();
     _inputController.dispose();
     _inputFocusNode.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshSnapshot() async {
+    try {
+      final fresh = await widget.gateway.getStatus();
+      if (!mounted) return;
+      setState(() {
+        _snapshot = fresh;
+        _reconcileSelectionWithItems(_recentItems);
+      });
+    } catch (_) {}
   }
 
   AndroidPermissionController? _resolvePermissionController() {

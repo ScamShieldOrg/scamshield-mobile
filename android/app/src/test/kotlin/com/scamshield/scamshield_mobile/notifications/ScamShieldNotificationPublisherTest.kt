@@ -5,11 +5,19 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.scamshield.scamshield_mobile.call.CallBlockReadiness
+import com.scamshield.scamshield_mobile.call.CallScreeningRepository
+import com.scamshield.scamshield_mobile.call.db.CallScreeningDatabase
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationContent
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationFormatter
+import com.scamshield.scamshield_mobile.watcher.SmsAnalysisRepository
+import com.scamshield.scamshield_mobile.watcher.SmsNotificationInterval
+import com.scamshield.scamshield_mobile.watcher.WatchedSenderInput
+import com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDatabase
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +30,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowToast
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
@@ -343,7 +354,7 @@ class ScamShieldNotificationPublisherTest {
             postCallChild.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
         assertEquals(
-            "\"Vui lòng bấm liên kết xác minh tài khoản ngay.\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            "\"Vui lòng bấm liên kết xác minh tài khoản ngay.\"\nPhát hiện nguy cơ lừa đảo. Khuyến nghị chặn số này. Chạm để xem chi tiết.",
             watcherChild.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
 
@@ -629,8 +640,8 @@ class ScamShieldNotificationPublisherTest {
         assertFalse(smsContent.title.contains("SCAM_RISK"))
         assertFalse(smsContent.contentText.contains("SCAM_RISK"))
         assertFalse(smsContent.contentText.contains("độ tự tin"))
-        assertTrue(smsContent.contentText.contains("...\" · Chạm để xem chi tiết."))
-        assertTrue(smsContent.bigText.endsWith("\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."))
+        assertTrue(smsContent.contentText.contains("...\" · Khuyến nghị chặn số này."))
+        assertTrue(smsContent.bigText.endsWith("\nPhát hiện nguy cơ lừa đảo. Khuyến nghị chặn số này. Chạm để xem chi tiết."))
         val preview = WatcherAlertNotificationFormatter.formatBodyPreview(longBody)
         assertTrue(preview.length <= WatcherAlertNotificationFormatter.MAX_PREVIEW_LENGTH)
         assertTrue(preview.endsWith("..."))
@@ -652,11 +663,11 @@ class ScamShieldNotificationPublisherTest {
             WatcherAlertNotificationFormatter.format("SMS", "   ", "").title,
         )
         assertEquals(
-            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            "Phát hiện nguy cơ lừa đảo. Khuyến nghị chặn số này. Chạm để xem chi tiết.",
             WatcherAlertNotificationFormatter.format("SMS", "", "   ").contentText,
         )
         assertEquals(
-            "Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            "Phát hiện nguy cơ lừa đảo. Khuyến nghị chặn số này. Chạm để xem chi tiết.",
             WatcherAlertNotificationFormatter.format("SMS", "", "   ").bigText,
         )
 
@@ -701,11 +712,11 @@ class ScamShieldNotificationPublisherTest {
 
         assertEquals("Cảnh báo SMS lừa đảo: 0782 513 469", title)
         assertEquals(
-            "\"Tài khoản của bạn bị khóa, vui lòng xác minh ngay.\" · Chạm để xem chi tiết.",
+            "\"Tài khoản của bạn bị khóa, vui lòng xác minh ngay.\" · Khuyến nghị chặn số này.",
             text,
         )
         assertEquals(
-            "\"Tài khoản của bạn bị khóa, vui lòng xác minh ngay.\"\nPhát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            "\"Tài khoản của bạn bị khóa, vui lòng xác minh ngay.\"\nPhát hiện nguy cơ lừa đảo. Khuyến nghị chặn số này. Chạm để xem chi tiết.",
             bigText,
         )
         assertFalse(title.contains("SCAM_RISK"))
@@ -777,5 +788,393 @@ class ScamShieldNotificationPublisherTest {
             "Tin nhắn SMS an toàn: 0782 513 469",
             safeSbn.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
         )
+        assertTrue(safeSbn.notification.actions.isNullOrEmpty())
+    }
+
+    @Test
+    fun postCallNotificationAddsBlockActionOnlyForUnblockedScamCallsAndFormatsAutoBlockedCopy() {
+        val coordinator = newCoordinator()
+        val scamRecord = AnalyzedCallRecord(
+            id = "call-1",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 120_000L,
+            durationSec = 20L,
+            filename = "scam.m4a",
+            audioUri = "content://media/1",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            verdict = "SCAM_RISK",
+        )
+
+        // Scam + not blocked -> has "Chặn số" broadcast action
+        coordinator.postPostCallResult(
+            context = context,
+            recordId = "call-1",
+            content = PostCallNotificationFormatter.format(scamRecord),
+            callNumber = "0947979716",
+            alreadyBlocked = false,
+        )
+        val scamNotif = manager.activeNotifications.single { it.tag == "post_call:call-1" }.notification
+        assertEquals(1, scamNotif.actions?.size)
+        val blockAction = scamNotif.actions!![0]
+        assertEquals("Chặn số", blockAction.title.toString())
+        val blockIntent = shadowOf(blockAction.actionIntent).savedIntent
+        assertEquals(NotificationActionReceiver.ACTION_BLOCK_CALL_NUMBER, blockIntent.action)
+        assertEquals("0947979716", blockIntent.getStringExtra(NotificationActionReceiver.EXTRA_PHONE_NUMBER))
+        assertEquals("post_call:call-1", blockIntent.getStringExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG))
+        assertEquals(
+            ScamShieldNotificationPublisher.ID_POST_CALL,
+            blockIntent.getIntExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_ID, 0),
+        )
+
+        // Scam + autoBlocked / alreadyBlocked -> custom body and NO action
+        val autoBlockedContent = PostCallNotificationFormatter.format(scamRecord, autoBlocked = true)
+        assertEquals(
+            "Đã tự động chặn số này trong ScamShield. Chạm để xem chi tiết.",
+            autoBlockedContent.body,
+        )
+        coordinator.postPostCallResult(
+            context = context,
+            recordId = "call-2",
+            content = autoBlockedContent,
+            callNumber = "0947979716",
+            alreadyBlocked = true,
+        )
+        val blockedNotif = manager.activeNotifications.single { it.tag == "post_call:call-2" }.notification
+        assertTrue(blockedNotif.actions.isNullOrEmpty())
+
+        // Safe -> NO action
+        val safeRecord = scamRecord.copy(id = "call-3", verdict = "LOW_RISK")
+        coordinator.postPostCallResult(
+            context = context,
+            recordId = "call-3",
+            content = PostCallNotificationFormatter.format(safeRecord),
+            callNumber = "0947979716",
+            alreadyBlocked = false,
+        )
+        val safeNotif = manager.activeNotifications.single { it.tag == "post_call:call-3" }.notification
+        assertTrue(safeNotif.actions.isNullOrEmpty())
+    }
+
+    @Test
+    fun smsScamNotificationIncludesUnwatchAndNativeBlockActionsWhileAutoUnwatchedZaloAndSafeOmitThem() {
+        val coordinator = newCoordinator()
+
+        // 1. SMS scam (not auto-unwatched) -> "Bỏ theo dõi" + "Chặn số"
+        coordinator.postWatcherAlert(
+            context = context,
+            sourceName = "SMS",
+            sender = "+84782513469",
+            verdict = "SCAM_RISK",
+            summary = "Lừa đảo",
+            body = "Bấm link xác minh ngay",
+            recordId = "sms-1",
+            canonicalSender = "0782513469",
+            autoUnwatched = false,
+        )
+        val smsNotif = manager.activeNotifications.single { it.tag == "watcher_sms:sms-1" }.notification
+        assertEquals(listOf("Bỏ theo dõi", "Chặn số"), smsNotif.actions?.map { it.title.toString() })
+        val unwatchIntent = shadowOf(smsNotif.actions!![0].actionIntent).savedIntent
+        assertEquals(NotificationActionReceiver.ACTION_UNWATCH_SMS_SENDER, unwatchIntent.action)
+        assertEquals("0782513469", unwatchIntent.getStringExtra(NotificationActionReceiver.EXTRA_CANONICAL_SENDER))
+        assertEquals("0782 513 469", unwatchIntent.getStringExtra(NotificationActionReceiver.EXTRA_DISPLAY_SENDER))
+        assertEquals("watcher_sms:sms-1", unwatchIntent.getStringExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG))
+        val blockSmsIntent = shadowOf(smsNotif.actions!![1].actionIntent).savedIntent
+        assertEquals(Intent.ACTION_VIEW, blockSmsIntent.action)
+        assertEquals("smsto", blockSmsIntent.data?.scheme)
+        assertEquals("+84782513469", blockSmsIntent.data?.schemeSpecificPart)
+
+        // 2. SMS scam (auto-unwatched) -> only "Chặn số", text includes auto-unwatch message
+        coordinator.postWatcherAlert(
+            context = context,
+            sourceName = "SMS",
+            sender = "0988777666",
+            verdict = "SCAM_RISK",
+            summary = "Lừa đảo",
+            body = "Trúng thưởng 50 triệu",
+            recordId = "sms-2",
+            canonicalSender = "0988777666",
+            autoUnwatched = true,
+        )
+        val autoSmsNotif = manager.activeNotifications.single { it.tag == "watcher_sms:sms-2" }.notification
+        assertEquals(listOf("Chặn số"), autoSmsNotif.actions?.map { it.title.toString() })
+        assertTrue(
+            autoSmsNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                .contains("Đã tự động bỏ theo dõi số này. Khuyến nghị chặn số này."),
+        )
+        assertTrue(
+            autoSmsNotif.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+                .contains("Đã tự động bỏ theo dõi số này. Khuyến nghị chặn số này."),
+        )
+
+        // 3. Zalo scam -> no actions, no "Khuyến nghị chặn số này."
+        coordinator.postWatcherAlert(
+            context = context,
+            sourceName = "ZALO",
+            sender = "Người lạ Zalo",
+            verdict = "SCAM_RISK",
+            summary = "Lừa đảo",
+            body = "Chuyển tiền gấp",
+            recordId = "zalo-1",
+            canonicalSender = "ZALO:NGƯỜI LẠ ZALO",
+            autoUnwatched = false,
+        )
+        val zaloNotif = manager.activeNotifications.single { it.tag == "watcher_sms:zalo-1" }.notification
+        assertTrue(zaloNotif.actions.isNullOrEmpty())
+        assertFalse(
+            zaloNotif.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+                .contains("Khuyến nghị chặn số này."),
+        )
+    }
+
+    @Test
+    fun postSmsDigestFormatsCountsAccentAndDeepLinksToSmsAnalysis() {
+        val coordinator = newCoordinator()
+
+        coordinator.postSmsDigest(
+            context = context,
+            interval = SmsNotificationInterval.FOUR_HOURS,
+            totalCount = 5,
+            scamCount = 2,
+            safeCount = 3,
+        )
+        val scamDigestSbn = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_SMS_DIGEST
+        }
+        val scamDigest = scamDigestSbn.notification
+        assertEquals("sms_digest", scamDigestSbn.tag)
+        assertEquals("Tổng hợp phân tích tin nhắn", scamDigest.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(
+            "Đã phân tích 5 tin nhắn trong 4 giờ qua (2 nguy cơ lừa đảo, 3 an toàn). Chạm để xem chi tiết.",
+            scamDigest.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertEquals(ScamShieldNotificationCoordinator.ALERT_ACCENT_COLOR, scamDigest.color)
+        val intent = shadowOf(scamDigest.contentIntent).savedIntent
+        assertEquals(ScamShieldNotificationPublisher.ACTION_OPEN_SMS_ANALYSIS, intent.action)
+        assertTrue(intent.getBooleanExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_ANALYSIS, false))
+
+        // Safe-only digest uses brand accent and omits scam breakdown
+        coordinator.postSmsDigest(
+            context = context,
+            interval = SmsNotificationInterval.ONE_DAY,
+            totalCount = 3,
+            scamCount = 0,
+            safeCount = 3,
+        )
+        val safeDigest = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_SMS_DIGEST
+        }.notification
+        assertEquals(
+            "Đã phân tích 3 tin nhắn trong 1 ngày qua (3 an toàn). Chạm để xem chi tiết.",
+            safeDigest.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertEquals(ScamShieldNotificationCoordinator.BRAND_ACCENT_COLOR, safeDigest.color)
+    }
+
+    @Test
+    fun notificationActionReceiverBlocksCallUnwatchesSmsCancelsNotificationsAndRefreshesSummary() {
+        val callDb = Room.inMemoryDatabaseBuilder(context, CallScreeningDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val smsDb = Room.inMemoryDatabaseBuilder(context, SmsAnalysisDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val callRepo = CallScreeningRepository(
+            context = context,
+            database = callDb,
+            legacyPrefsName = "test_notify_action_call_legacy",
+            legacyAnalyzedPrefsName = "test_notify_action_call_v3",
+            legacyAnalyzedV2PrefsName = "test_notify_action_call_v2",
+        )
+        val smsRepo = SmsAnalysisRepository(database = smsDb)
+        CallScreeningRepository.setInstanceForTesting(callRepo)
+        SmsAnalysisRepository.setInstanceForTesting(smsRepo)
+        NotificationActionReceiver.actionExecutor = Executor { runnable -> runnable.run() }
+        NotificationActionReceiver.blockReadinessProvider = { CallBlockReadiness.READY }
+
+        try {
+            assertTrue(callRepo.setActiveAccount("user:1"))
+            assertTrue(callRepo.saveConfig(enabled = false, blacklist = emptyList()))
+            assertTrue(smsRepo.setActiveAccount("user:1"))
+            smsRepo.addWatchedSenders(listOf(WatchedSenderInput("0988777666")))
+
+            // Post both a call scam notification and an SMS scam notification
+            val scamCall = AnalyzedCallRecord(
+                id = "act-call-1",
+                callNumber = "0947979716",
+                direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+                answeredAtMs = 100_000L,
+                endedAtMs = 120_000L,
+                durationSec = 20L,
+                filename = "scam.m4a",
+                audioUri = "content://media/1",
+                status = AnalyzedCallRecord.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+            )
+            ScamShieldNotificationPublisher.postPostCallResult(
+                context = context,
+                recordId = scamCall.id,
+                content = PostCallNotificationFormatter.format(scamCall),
+                callNumber = "0947979716",
+                alreadyBlocked = false,
+            )
+            ScamShieldNotificationPublisher.postWatcherAlert(
+                context = context,
+                sourceName = "SMS",
+                sender = "0988777666",
+                verdict = "SCAM_RISK",
+                summary = "Lừa đảo",
+                body = "Chuyển tiền ngay",
+                recordId = "act-sms-1",
+                canonicalSender = "0988777666",
+                autoUnwatched = false,
+            )
+            assertEquals(3, manager.activeNotifications.size) // 2 children + 1 group summary
+
+            val receiver = NotificationActionReceiver()
+
+            // Trigger "Chặn số" on call notification
+            val callActionIntent = shadowOf(
+                manager.activeNotifications.single { it.tag == "post_call:act-call-1" }
+                    .notification.actions!![0].actionIntent,
+            ).savedIntent
+            receiver.onReceive(context, callActionIntent)
+            ShadowLooper.idleMainLooper()
+
+            assertTrue(callRepo.isNumberBlocked("0947979716"))
+            assertTrue(callRepo.loadConfig().enabled)
+            assertNull(manager.activeNotifications.firstOrNull { it.tag == "post_call:act-call-1" })
+            // Group summary remains with 1 remaining child
+            assertEquals(2, manager.activeNotifications.size)
+            val remainingSummary = manager.activeNotifications.single {
+                it.id == ScamShieldNotificationPublisher.ID_GROUP_SUMMARY
+            }.notification
+            assertEquals("1 thông báo", remainingSummary.extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString())
+            assertEquals("Đã chặn số 0947 979 716 trong ScamShield.", ShadowToast.getTextOfLatestToast())
+
+            // Trigger "Bỏ theo dõi" on SMS notification
+            val smsActionIntent = shadowOf(
+                manager.activeNotifications.single { it.tag == "watcher_sms:act-sms-1" }
+                    .notification.actions!![0].actionIntent,
+            ).savedIntent
+            receiver.onReceive(context, smsActionIntent)
+            ShadowLooper.idleMainLooper()
+
+            assertNull(smsRepo.isWatchedSmsSender("0988777666"))
+            // Last child cancelled -> group summary is also cancelled!
+            assertTrue(manager.activeNotifications.isEmpty())
+            assertEquals("Đã bỏ theo dõi SMS từ 0988 777 666.", ShadowToast.getTextOfLatestToast())
+        } finally {
+            NotificationActionReceiver.resetExecutorForTesting()
+            CallScreeningRepository.setInstanceForTesting(null)
+            SmsAnalysisRepository.setInstanceForTesting(null)
+            callDb.close()
+            smsDb.close()
+        }
+    }
+
+    @Test
+    fun postCallNotificationFormatterReflectsBlockReadinessWhenAutoBlocked() {
+        val scamRecord = AnalyzedCallRecord(
+            id = "call-readiness-1",
+            callNumber = "0947979716",
+            direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+            answeredAtMs = 100_000L,
+            endedAtMs = 120_000L,
+            durationSec = 20L,
+            filename = "scam.m4a",
+            audioUri = "content://media/1",
+            status = AnalyzedCallRecord.STATUS_COMPLETED,
+            verdict = "SCAM_RISK",
+        )
+
+        assertEquals(
+            "Đã tự động chặn số này trong ScamShield. Chạm để xem chi tiết.",
+            PostCallNotificationFormatter.format(
+                entry = scamRecord,
+                autoBlocked = true,
+                blockReadiness = CallBlockReadiness.READY,
+            ).body,
+        )
+        assertEquals(
+            "Đã thêm vào danh sách chặn. Mở ScamShield để bật quyền Chặn cuộc gọi.",
+            PostCallNotificationFormatter.format(
+                entry = scamRecord,
+                autoBlocked = true,
+                blockReadiness = CallBlockReadiness.MISSING_SCREENING_ROLE,
+            ).body,
+        )
+        assertEquals(
+            "Đã thêm vào danh sách chặn. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu.",
+            PostCallNotificationFormatter.format(
+                entry = scamRecord,
+                autoBlocked = true,
+                blockReadiness = CallBlockReadiness.MISSING_CONTACTS_PERMISSION,
+            ).body,
+        )
+        assertEquals(
+            "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            PostCallNotificationFormatter.format(
+                entry = scamRecord,
+                autoBlocked = false,
+                blockReadiness = CallBlockReadiness.MISSING_SCREENING_ROLE,
+            ).body,
+        )
+    }
+
+    @Test
+    fun notificationActionReceiverShowsHonestToastForEachBlockReadinessState() {
+        val callDb = Room.inMemoryDatabaseBuilder(context, CallScreeningDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val callRepo = CallScreeningRepository(
+            context = context,
+            database = callDb,
+            legacyPrefsName = "test_notify_readiness_call_legacy",
+            legacyAnalyzedPrefsName = "test_notify_readiness_call_v3",
+            legacyAnalyzedV2PrefsName = "test_notify_readiness_call_v2",
+        )
+        CallScreeningRepository.setInstanceForTesting(callRepo)
+        NotificationActionReceiver.actionExecutor = Executor { runnable -> runnable.run() }
+
+        try {
+            assertTrue(callRepo.setActiveAccount("user:1"))
+            val receiver = NotificationActionReceiver()
+            val cases = listOf(
+                Triple(
+                    CallBlockReadiness.READY,
+                    "0947979716",
+                    "Đã chặn số 0947 979 716 trong ScamShield.",
+                ),
+                Triple(
+                    CallBlockReadiness.MISSING_SCREENING_ROLE,
+                    "0988111222",
+                    "Đã thêm 0988 111 222 vào danh sách chặn. Hãy bật quyền Chặn cuộc gọi trong ScamShield.",
+                ),
+                Triple(
+                    CallBlockReadiness.MISSING_CONTACTS_PERMISSION,
+                    "0977333444",
+                    "Đã chặn số 0977 333 444. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu.",
+                ),
+            )
+
+            for ((readiness, phone, expectedToast) in cases) {
+                NotificationActionReceiver.blockReadinessProvider = { readiness }
+                val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+                    action = NotificationActionReceiver.ACTION_BLOCK_CALL_NUMBER
+                    putExtra(NotificationActionReceiver.EXTRA_PHONE_NUMBER, phone)
+                }
+                receiver.onReceive(context, intent)
+                ShadowLooper.idleMainLooper()
+
+                assertTrue(callRepo.isNumberBlocked(phone))
+                assertEquals(expectedToast, ShadowToast.getTextOfLatestToast())
+            }
+        } finally {
+            NotificationActionReceiver.resetExecutorForTesting()
+            CallScreeningRepository.setInstanceForTesting(null)
+            callDb.close()
+        }
     }
 }

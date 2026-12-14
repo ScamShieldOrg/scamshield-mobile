@@ -178,7 +178,13 @@ object CallScreeningMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, SyncMigration(2, true))
+    val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `call_screening_settings` ADD COLUMN `autoBlockOnScam` INTEGER NOT NULL DEFAULT 0")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, SyncMigration(2, true), MIGRATION_3_4)
 }
 
 @Database(
@@ -191,7 +197,7 @@ object CallScreeningMigrations {
         AnalyzedCallEntity::class,
         AnalyzedCallProcessedKeyEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class CallScreeningDatabase : RoomDatabase() {

@@ -1,12 +1,16 @@
 package com.scamshield.scamshield_mobile.call
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.scamshield.scamshield_mobile.call.db.CallScreeningDatabase
 import com.scamshield.scamshield_mobile.call.db.CallScreeningSettingsEntity
+import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallStore
+import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -1225,5 +1229,131 @@ class CallScreeningRepositoryTest {
         val afterCutoffDelete = repository.readBlockedLogs()
         assertEquals(1, afterCutoffDelete.size)
         assertEquals(1_700_000_004_000L, afterCutoffDelete.single()["timestampMs"])
+    }
+
+    @Test
+    fun autoBlockOnScamPersistsPerAccountAndSurvivesOtherSettingsMutations() {
+        assertFalse(repository.isAutoBlockOnScamEnabled())
+        assertTrue(repository.setAutoBlockOnScam(true))
+        assertTrue(repository.isAutoBlockOnScamEnabled())
+
+        // Other mutations MUST preserve autoBlockOnScam
+        assertEquals(true, repository.setNumberBlocked("+84 947 979 716", blocked = true))
+        assertTrue(repository.isAutoBlockOnScamEnabled())
+        assertTrue(repository.isNumberBlocked("0947979716"))
+        assertTrue(repository.isNumberBlocked("0084947979716"))
+
+        assertEquals(listOf("0911222333"), repository.setNumbersBlocked(listOf("0911222333"), blocked = true))
+        assertTrue(repository.isAutoBlockOnScamEnabled())
+
+        assertTrue(repository.setAnalyzedHistoryTtlDays(14))
+        assertTrue(repository.isAutoBlockOnScamEnabled())
+        assertEquals(14, repository.getAnalyzedHistoryTtlDays())
+
+        assertTrue(repository.saveConfig(enabled = false, blacklist = listOf("0947979716")))
+        assertTrue(repository.isAutoBlockOnScamEnabled())
+        assertFalse(repository.loadConfig().enabled)
+
+        // Account isolation & logged-out default
+        assertTrue(repository.setActiveAccount("user:2"))
+        assertFalse(repository.isAutoBlockOnScamEnabled())
+        assertFalse(repository.isNumberBlocked("0947979716"))
+
+        assertTrue(repository.setActiveAccount(null))
+        assertFalse(repository.isAutoBlockOnScamEnabled())
+        assertFalse(repository.setAutoBlockOnScam(true))
+
+        assertTrue(repository.setActiveAccount("user:1"))
+        assertTrue(repository.isAutoBlockOnScamEnabled())
+    }
+
+    @Test
+    fun postCallCompletionAutoBlocksScamWhenEnabledAndAddsActionWhenDisabled() {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancelAll()
+        ScamShieldNotificationPublisher.resetForTesting()
+
+        // 1. Disabled -> does not auto-block, notification includes "Chặn số" action
+        assertFalse(repository.isAutoBlockOnScamEnabled())
+        val firstScam = sampleRecord("call-scam-1", nowMs.get(), callNumber = "+84988111222")
+        PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+            appContext = context,
+            accountKey = "user:1",
+            completed = firstScam,
+            repository = repository,
+        )
+        assertFalse(repository.isNumberBlocked("0988111222"))
+        val manualNotif = manager.activeNotifications.single { it.tag == "post_call:call-scam-1" }.notification
+        assertEquals(listOf("Chặn số"), manualNotif.actions?.map { it.title.toString() }.orEmpty())
+        assertEquals(
+            "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+            manualNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+
+        // 2. Enabled -> auto-blocks number, enables screening, updates body, omits "Chặn số" action
+        assertTrue(repository.saveConfig(enabled = false, blacklist = emptyList()))
+        assertTrue(repository.setAutoBlockOnScam(true))
+        val secondScam = sampleRecord("call-scam-2", nowMs.get() + 1_000L, callNumber = "+84988333444")
+        PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+            appContext = context,
+            accountKey = "user:1",
+            completed = secondScam,
+            repository = repository,
+            readinessProvider = { CallBlockReadiness.READY },
+        )
+        assertTrue(repository.isNumberBlocked("0988333444"))
+        assertTrue(repository.loadConfig().enabled)
+        val autoNotif = manager.activeNotifications.single { it.tag == "post_call:call-scam-2" }.notification
+        assertTrue(autoNotif.actions.isNullOrEmpty())
+        assertEquals(
+            "Đã tự động chặn số này trong ScamShield. Chạm để xem chi tiết.",
+            autoNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+
+        // 2b. Enabled with missing role or contacts permission -> honest notification copy
+        val thirdScam = sampleRecord("call-scam-3", nowMs.get() + 1_500L, callNumber = "+84988444555")
+        PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+            appContext = context,
+            accountKey = "user:1",
+            completed = thirdScam,
+            repository = repository,
+            readinessProvider = { CallBlockReadiness.MISSING_SCREENING_ROLE },
+        )
+        assertTrue(repository.isNumberBlocked("0988444555"))
+        val missingRoleNotif = manager.activeNotifications.single { it.tag == "post_call:call-scam-3" }.notification
+        assertTrue(missingRoleNotif.actions.isNullOrEmpty())
+        assertEquals(
+            "Đã thêm vào danh sách chặn. Mở ScamShield để bật quyền Chặn cuộc gọi.",
+            missingRoleNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+
+        val fourthScam = sampleRecord("call-scam-4", nowMs.get() + 1_800L, callNumber = "+84988555666")
+        PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+            appContext = context,
+            accountKey = "user:1",
+            completed = fourthScam,
+            repository = repository,
+            readinessProvider = { CallBlockReadiness.MISSING_CONTACTS_PERMISSION },
+        )
+        assertTrue(repository.isNumberBlocked("0988555666"))
+        val missingContactsNotif = manager.activeNotifications.single { it.tag == "post_call:call-scam-4" }.notification
+        assertTrue(missingContactsNotif.actions.isNullOrEmpty())
+        assertEquals(
+            "Đã thêm vào danh sách chặn. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu.",
+            missingContactsNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+
+        // 3. Enabled + SAFE verdict -> never auto-blocks, no action
+        val safeCall = sampleRecord("call-safe-1", nowMs.get() + 2_000L, callNumber = "0977555666")
+            .copy(verdict = "LOW_RISK")
+        PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+            appContext = context,
+            accountKey = "user:1",
+            completed = safeCall,
+            repository = repository,
+        )
+        assertFalse(repository.isNumberBlocked("0977555666"))
+        val safeNotif = manager.activeNotifications.single { it.tag == "post_call:call-safe-1" }.notification
+        assertTrue(safeNotif.actions.isNullOrEmpty())
     }
 }

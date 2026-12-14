@@ -232,6 +232,8 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _swipeDelete.flushPending();
+    } else if (state == AppLifecycleState.resumed) {
+      _reloadSnapshot();
     }
   }
 
@@ -547,6 +549,54 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     _showSnackBar('Không thể mở cài đặt ứng dụng mặc định trên thiết bị này.');
   }
 
+  Future<void> _requestCallScreeningFromBlacklist() async {
+    if (_isBusy) return;
+    if (!_snapshot.callScreeningRoleAvailable) {
+      _showSnackBar(
+        'Thiết bị hiện tại chưa hỗ trợ dịch vụ chặn cuộc gọi của Android.',
+      );
+      return;
+    }
+    setState(() => _mutating = true);
+    try {
+      var granted = false;
+      try {
+        granted = await widget.gateway.requestCallScreeningRole();
+      } catch (_) {
+        granted = false;
+      }
+      if (!granted && mounted) {
+        await _openCallScreeningSettings();
+      }
+      try {
+        await widget.permissionController?.refresh();
+      } catch (_) {}
+      await _reloadSnapshot(notifyParent: true);
+    } finally {
+      if (mounted) {
+        setState(() => _mutating = false);
+      }
+    }
+  }
+
+  Future<void> _requestContactsFromBlacklist() async {
+    if (_isBusy) return;
+    setState(() => _mutating = true);
+    try {
+      try {
+        await widget.gateway.requestContactsPermissionIfNeeded(force: true);
+      } catch (_) {}
+      try {
+        await widget.permissionController?.refresh();
+      } catch (_) {}
+      await _reloadSnapshot(notifyParent: true);
+    } finally {
+      if (mounted) {
+        setState(() => _mutating = false);
+      }
+    }
+  }
+
   Future<void> _confirmAndUnblockNumber({
     required String canonicalNumber,
     required String formattedPhoneNumber,
@@ -800,6 +850,12 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     final allVisibleBlacklistSelected =
         visibleBlacklistCanonicals.isNotEmpty &&
         visibleBlacklistCanonicals.every(_selectedBlacklistCanonicals.contains);
+    final callScreeningActive =
+        _snapshot.callScreeningRoleHeld && _snapshot.callScreeningEnabled;
+    final contactsGranted = _snapshot.contactsPermissionGranted;
+    final hasContactInBlacklist = filteredBlacklist.any(
+      (entry) => entry.hasContactName,
+    );
 
     return ChangeNotifierProvider<CallBlockingViewModel>.value(
       value: _blockingViewModel,
@@ -946,6 +1002,18 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                                 ),
                               ),
                           ] else ...[
+                            if (!blacklistMultiSelectActive &&
+                                blacklistEntries.isNotEmpty &&
+                                (!callScreeningActive ||
+                                    (hasContactInBlacklist &&
+                                        !contactsGranted)))
+                              SliverToBoxAdapter(
+                                child: _buildBlacklistPermissionBanner(
+                                  callScreeningActive: callScreeningActive,
+                                  isDark: isDark,
+                                  isBusy: isBusy,
+                                ),
+                              ),
                             if (filteredBlacklist.isEmpty)
                               SliverFillRemaining(
                                 hasScrollBody: false,
@@ -981,6 +1049,9 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                                           blacklistMultiSelectActive,
                                       selected: _selectedBlacklistCanonicals
                                           .contains(entry.canonicalNumber),
+                                      callScreeningActive: callScreeningActive,
+                                      contactsPermissionGranted:
+                                          contactsGranted,
                                       onTap: () =>
                                           _toggleBlacklistSelection(entry),
                                       onLongPress: () =>
@@ -1006,6 +1077,89 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildBlacklistPermissionBanner({
+    required bool callScreeningActive,
+    required bool isDark,
+    required bool isBusy,
+  }) {
+    final bg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
+    final border = isDark ? const Color(0xFF6B2A30) : AppTheme.errorBorder;
+    final fg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
+    final bannerKey = callScreeningActive
+        ? const Key('blacklist_missing_contacts_banner')
+        : const Key('blacklist_missing_screening_banner');
+    final buttonKey = callScreeningActive
+        ? const Key('blacklist_grant_contacts_button')
+        : const Key('blacklist_grant_screening_button');
+    final message = callScreeningActive
+        ? 'Số đã lưu trong Danh bạ chỉ bị chặn khi ScamShield có quyền Danh bạ.'
+        : 'ScamShield chưa có quyền Chặn cuộc gọi nên chưa thể tự động chặn.';
+    final buttonLabel = callScreeningActive
+        ? 'Cấp quyền Danh bạ'
+        : 'Bật quyền chặn';
+    final icon = callScreeningActive
+        ? Icons.contacts_outlined
+        : Icons.shield_outlined;
+    final onPressed = isBusy
+        ? null
+        : (callScreeningActive
+              ? _requestContactsFromBlacklist
+              : _requestCallScreeningFromBlacklist);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+      child: Container(
+        key: bannerKey,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: Icon(icon, size: 17, color: fg),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    message,
+                    style: TextStyle(fontSize: 11.5, height: 1.3, color: fg),
+                  ),
+                  const SizedBox(height: 2),
+                  TextButton(
+                    key: buttonKey,
+                    onPressed: onPressed,
+                    style: TextButton.styleFrom(
+                      foregroundColor: fg,
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                    ),
+                    child: Text(
+                      buttonLabel,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1505,6 +1659,8 @@ class _BlacklistNumberRow extends StatelessWidget {
     required this.mutating,
     required this.multiSelectActive,
     required this.selected,
+    required this.callScreeningActive,
+    required this.contactsPermissionGranted,
     required this.onTap,
     required this.onLongPress,
     required this.onUnblock,
@@ -1516,6 +1672,8 @@ class _BlacklistNumberRow extends StatelessWidget {
   final bool mutating;
   final bool multiSelectActive;
   final bool selected;
+  final bool callScreeningActive;
+  final bool contactsPermissionGranted;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
   final VoidCallback onUnblock;
@@ -1528,9 +1686,24 @@ class _BlacklistNumberRow extends StatelessWidget {
     final avatarBg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
     final avatarFg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
     final borderColor = isDark ? const Color(0xFF2B3850) : AppTheme.border;
-    final subtitle = entry.blockedCount > 0
-        ? 'Đã chặn ${entry.blockedCount} lần'
-        : 'Đang chặn tự động';
+    final String subtitle;
+    final bool isWarningSubtitle;
+    if (entry.blockedCount > 0) {
+      subtitle = 'Đã chặn ${entry.blockedCount} lần';
+      isWarningSubtitle = false;
+    } else if (!callScreeningActive) {
+      subtitle = 'Chưa kích hoạt quyền chặn cuộc gọi';
+      isWarningSubtitle = true;
+    } else if (entry.hasContactName && !contactsPermissionGranted) {
+      subtitle = 'Cần quyền Danh bạ để chặn số đã lưu';
+      isWarningSubtitle = true;
+    } else {
+      subtitle = 'Đang chặn tự động';
+      isWarningSubtitle = false;
+    }
+    final subtitleColor = isWarningSubtitle
+        ? (isDark ? const Color(0xFFFCA5A5) : AppTheme.error)
+        : colors.onSurfaceVariant;
 
     final canLongPress = !multiSelectActive && !mutating;
     final canTap = multiSelectActive && !mutating;
@@ -1617,7 +1790,10 @@ class _BlacklistNumberRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
-                    color: colors.onSurfaceVariant,
+                    fontWeight: isWarningSubtitle
+                        ? FontWeight.w600
+                        : FontWeight.w400,
+                    color: subtitleColor,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),

@@ -6,6 +6,7 @@ import 'package:scamshield_mobile/app/protection_sync_model.dart';
 import 'package:scamshield_mobile/ui/shared/protection_options.dart';
 import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
+import 'package:scamshield_mobile/app/share_check_channel.dart';
 import 'package:scamshield_mobile/app/user_quota_state.dart';
 import 'package:scamshield_mobile/core/config/api_config.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
@@ -23,6 +24,7 @@ import 'package:scamshield_mobile/ui/onboarding/terms_consent_screen.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_models.dart';
+import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_screen.dart';
 import '../data/services/dispute_api_service.dart';
 import '../data/services/my_reports_api_service.dart';
 import '../data/services/user_quota_api_service.dart';
@@ -38,6 +40,7 @@ class ScamShieldApp extends StatefulWidget {
     this.callAnalysisGateway = const MethodChannelCallAnalysisGateway(),
     this.smsAnalysisGateway = const MethodChannelSmsAnalysisGateway(),
     this.permissionGateway = const MethodChannelAndroidPermissionGateway(),
+    this.shareCheckGateway = const MethodChannelShareCheckGateway(),
   });
 
   final AuthRepository? authRepository;
@@ -48,6 +51,7 @@ class ScamShieldApp extends StatefulWidget {
   final CallAnalysisGateway callAnalysisGateway;
   final SmsAnalysisGateway smsAnalysisGateway;
   final AndroidPermissionGateway permissionGateway;
+  final ShareCheckGateway shareCheckGateway;
 
   @override
   State<ScamShieldApp> createState() => _ScamShieldAppState();
@@ -58,6 +62,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   static const _openCallDetailPrefix = 'open_call_detail:';
   static const _openBlockedHistoryPrefix = 'open_blocked_history:';
   static const _openSmsDetailPrefix = 'open_sms_detail:';
+  static const _openSmsAnalysisEvent = 'open_sms_analysis';
 
   final _navigatorKey = GlobalKey<NavigatorState>();
   final Set<String> _activeCallDetailIds = <String>{};
@@ -91,18 +96,25 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   late AndroidPermissionController _permissionController;
+  late final ShareCheckController _shareCheckController;
 
   StreamSubscription<String>? _callEventSub;
   StreamSubscription<String>? _smsEventSub;
+  StreamSubscription<SharedCheckEvent>? _shareEventSub;
   String? _deferredOpenCallRecordId;
   String? _deferredOpenSmsRecordId;
+  bool _deferredOpenSmsAnalysis = false;
   PendingBlockedHistoryRequest? _deferredOpenBlockedHistory;
+  SharedCheckEvent? _deferredShareEvent;
   Future<void>? _authInitFuture;
   bool _redirectingToLogin = false;
   bool _openingDeferredCallDetail = false;
   bool _openingDeferredSmsDetail = false;
+  bool _openingDeferredSmsAnalysis = false;
   bool _openingDeferredBlockedHistory = false;
+  bool _applyingDeferredShare = false;
   bool _openingBlockedHistory = false;
+  bool _openingSmsAnalysis = false;
   bool _hasSyncedCallAuth = false;
   String? _lastSyncedAccountKey;
   String? _lastSyncedAccessToken;
@@ -157,13 +169,16 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     );
     _permissionController.addListener(_onPermissionStateChanged);
     _permissionController.initialize();
+    _shareCheckController = ShareCheckController();
     if (widget.restoreSessionOnStart) {
       _authInitFuture = _authState.initialize();
     }
 
     _subscribeCallEvents();
     _subscribeSmsEvents();
+    _subscribeShareCheckEvents();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumePendingShare();
       _consumePendingOpenCall();
       _consumePendingOpenSms();
     });
@@ -204,6 +219,11 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       _permissionController.addListener(_onPermissionStateChanged);
       _permissionController.initialize();
     }
+    if (oldWidget.shareCheckGateway != widget.shareCheckGateway) {
+      _shareEventSub?.cancel();
+      _subscribeShareCheckEvents();
+      _consumePendingShare();
+    }
   }
 
   @override
@@ -213,6 +233,8 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     }
     if (state == AppLifecycleState.resumed) {
       _permissionController.refresh();
+      _consumePendingOpenSms();
+      _consumePendingShare();
     }
   }
 
@@ -229,8 +251,10 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     WidgetsBinding.instance.removeObserver(this);
     _callEventSub?.cancel();
     _smsEventSub?.cancel();
+    _shareEventSub?.cancel();
     _permissionController.removeListener(_onPermissionStateChanged);
     _permissionController.dispose();
+    _shareCheckController.dispose();
     _authState.removeListener(_onAuthStateChanged);
     _sync.dispose();
     _authState.dispose();
@@ -240,6 +264,10 @@ class _ScamShieldAppState extends State<ScamShieldApp>
 
   void _onPermissionStateChanged() {
     if (_isPermissionGateBlocking) return;
+    if (_deferredShareEvent != null) {
+      _replayDeferredShareIfReady();
+      return;
+    }
     final pendingCallId = _deferredOpenCallRecordId;
     if (pendingCallId != null && pendingCallId.isNotEmpty) {
       _deferredOpenCallRecordId = null;
@@ -270,6 +298,20 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       });
       return;
     }
+    if (_deferredOpenSmsAnalysis) {
+      _deferredOpenSmsAnalysis = false;
+      _openingDeferredSmsAnalysis = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        try {
+          if (mounted) {
+            await _openSmsAnalysisScreen();
+          }
+        } finally {
+          _openingDeferredSmsAnalysis = false;
+        }
+      });
+      return;
+    }
     final pendingBlocked = _deferredOpenBlockedHistory;
     if (pendingBlocked == null) return;
     _deferredOpenBlockedHistory = null;
@@ -287,6 +329,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
 
   Future<void> _handleTermsConfirmed() async {
     if (_redirectingToLogin) return;
+    if (_hasPendingDeferredNavigation()) {
+      return;
+    }
     setState(() => _redirectingToLogin = true);
     try {
       final authInit = _authInitFuture;
@@ -301,14 +346,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
           _authState.isLoginScreenOpen) {
         return;
       }
-      if ((_deferredOpenCallRecordId != null &&
-              _deferredOpenCallRecordId!.isNotEmpty) ||
-          _openingDeferredCallDetail ||
-          (_deferredOpenSmsRecordId != null &&
-              _deferredOpenSmsRecordId!.isNotEmpty) ||
-          _openingDeferredSmsDetail ||
-          _deferredOpenBlockedHistory != null ||
-          _openingDeferredBlockedHistory) {
+      if (_hasPendingDeferredNavigation()) {
         return;
       }
       final navigator = _navigatorKey.currentState;
@@ -324,8 +362,84 @@ class _ScamShieldAppState extends State<ScamShieldApp>
         ),
       );
     } finally {
-      if (mounted) setState(() => _redirectingToLogin = false);
+      if (mounted) {
+        setState(() => _redirectingToLogin = false);
+        _replayDeferredShareIfReady();
+      }
     }
+  }
+
+  void _replayDeferredShareIfReady() {
+    if (_isPermissionGateBlocking || _redirectingToLogin) return;
+    final pendingShare = _deferredShareEvent;
+    if (pendingShare == null) return;
+    _deferredShareEvent = null;
+    _applyingDeferredShare = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        if (mounted) {
+          _applyShareCheckEvent(pendingShare);
+        }
+      } finally {
+        _applyingDeferredShare = false;
+      }
+    });
+  }
+
+  bool _hasPendingDeferredNavigation() =>
+      (_deferredOpenCallRecordId != null &&
+          _deferredOpenCallRecordId!.isNotEmpty) ||
+      _openingDeferredCallDetail ||
+      (_deferredOpenSmsRecordId != null &&
+          _deferredOpenSmsRecordId!.isNotEmpty) ||
+      _openingDeferredSmsDetail ||
+      _deferredOpenSmsAnalysis ||
+      _openingDeferredSmsAnalysis ||
+      _deferredOpenBlockedHistory != null ||
+      _openingDeferredBlockedHistory ||
+      _deferredShareEvent != null ||
+      _applyingDeferredShare;
+
+  void _subscribeShareCheckEvents() {
+    _shareEventSub = widget.shareCheckGateway.events.listen(
+      _handleShareCheckEvent,
+    );
+  }
+
+  Future<void> _consumePendingShare() async {
+    if (!mounted) return;
+    try {
+      final pending = await widget.shareCheckGateway.consumePendingShare();
+      if (!mounted || pending == null) return;
+      _handleShareCheckEvent(pending);
+    } catch (_) {
+      return;
+    }
+  }
+
+  void _handleShareCheckEvent(SharedCheckEvent event) {
+    if (!mounted) return;
+    if (_isPermissionGateBlocking || _redirectingToLogin) {
+      final deferred = _deferredShareEvent;
+      if (deferred == null ||
+          event.id > deferred.id ||
+          (event.id == deferred.id &&
+              deferred is SharedCheckLoading &&
+              event is! SharedCheckLoading)) {
+        _deferredShareEvent = event;
+      }
+      return;
+    }
+    _applyShareCheckEvent(event);
+  }
+
+  void _applyShareCheckEvent(SharedCheckEvent event) {
+    if (!mounted || !_shareCheckController.shouldAccept(event)) return;
+    final navigator = _navigatorKey.currentState;
+    if (navigator != null) {
+      navigator.popUntil((route) => route.isFirst);
+    }
+    _shareCheckController.receive(event);
   }
 
   void _subscribeCallEvents() {
@@ -454,6 +568,10 @@ class _ScamShieldAppState extends State<ScamShieldApp>
         if (recordId.isNotEmpty) {
           _openSmsDetailById(recordId);
         }
+        return;
+      }
+      if (event == _openSmsAnalysisEvent) {
+        _openSmsAnalysisScreen();
       }
     });
   }
@@ -466,9 +584,67 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       if (!mounted) return;
       if (pendingId != null && pendingId.trim().isNotEmpty) {
         await _openSmsDetailById(pendingId.trim());
+        return;
       }
+    } catch (_) {}
+    if (!mounted) return;
+    try {
+      final pendingAnalysis = await widget.smsAnalysisGateway
+          .consumePendingOpenSmsAnalysis();
+      if (!mounted || !pendingAnalysis) return;
+      await _openSmsAnalysisScreen();
     } catch (_) {
       return;
+    }
+  }
+
+  Future<void> _openSmsAnalysisScreen() async {
+    if (_isPermissionGateBlocking) {
+      _deferredOpenSmsAnalysis = true;
+      return;
+    }
+    if (_openingSmsAnalysis) {
+      return;
+    }
+    _openingSmsAnalysis = true;
+    try {
+      final authInit = _authInitFuture;
+      if (authInit != null) {
+        try {
+          await authInit;
+        } catch (_) {}
+      }
+      if (!mounted ||
+          _authState.status == AuthStatus.initial ||
+          !_authState.isAuthenticated) {
+        return;
+      }
+      final accountKey = resolveSmsAccountKey(_authState.user);
+      if (accountKey == null) return;
+      final synced = await _ensureSmsAccountSynced(accountKey);
+      if (!mounted ||
+          !synced ||
+          !_authState.isAuthenticated ||
+          resolveSmsAccountKey(_authState.user) != accountKey) {
+        return;
+      }
+      final navigator = _navigatorKey.currentState;
+      if (navigator == null) return;
+
+      navigator.popUntil((route) => route.isFirst);
+      await navigator.push<void>(
+        MaterialPageRoute<void>(
+          settings: const RouteSettings(name: '/sms_analysis'),
+          builder: (_) => SmsAnalysisScreen(
+            accessToken: _authState.session?.accessToken,
+            gateway: widget.smsAnalysisGateway,
+          ),
+        ),
+      );
+    } catch (_) {
+      return;
+    } finally {
+      _openingSmsAnalysis = false;
     }
   }
 
@@ -718,6 +894,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
         ChangeNotifierProvider<AuthState>.value(value: _authState),
         ChangeNotifierProvider<AndroidPermissionController>.value(
           value: _permissionController,
+        ),
+        ChangeNotifierProvider<ShareCheckController>.value(
+          value: _shareCheckController,
         ),
         ChangeNotifierProxyProvider<AuthState, UserQuotaState>(
           create: (_) => UserQuotaState(quotaRepository: _userQuotaRepository),

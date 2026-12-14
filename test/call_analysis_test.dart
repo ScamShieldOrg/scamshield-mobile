@@ -58,8 +58,11 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     this.callRedirectionRoleAvailable = true,
     this.callRedirectionRoleHeld = true,
     this.grantRedirectionRoleOnRequest = true,
+    this.contactsPermissionGranted = false,
+    this.grantContactsOnRequest = false,
     this.clearBlockedHistoryResult = true,
     this.lastScanStatus = 'OK',
+    this.autoBlockOnScam = false,
   }) : _calls = List<AnalyzedCallItem>.from(initialCalls),
        _blacklist = List<String>.from(blacklist),
        _blockedCallLogs = List<BlockedCallLogEntry>.from(blockedCallLogs),
@@ -94,21 +97,32 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   bool clearBlockedHistoryResult;
   bool failNextGetStatus = false;
   bool callScreeningEnabled = true;
-  bool contactsPermissionGranted = false;
+  bool contactsPermissionGranted;
+  bool grantContactsOnRequest;
   bool grantScreeningRoleOnRequest;
   bool grantRedirectionRoleOnRequest;
   String lastScanStatus;
+  bool autoSyncEnabled = true;
+  bool autoBlockOnScam;
   int historyTtlDays = kDefaultAnalyzedCallTtlDays;
   int roleRequestCount = 0;
   int redirectionRoleRequestCount = 0;
   final List<String> roleRequestOrder = [];
   int openSettingsCount = 0;
   int contactsRequestCount = 0;
+  final List<bool> contactsRequestForceArgs = [];
   int clearBlockedHistoryCount = 0;
   final List<(String, bool)> setBlockedCalls = [];
   final List<String> deletedBlockedHistoryNumbers = [];
   final List<String?> setActiveAccountCalls = [];
-  final List<({bool autoSyncEnabled, String apiBaseUrl, int? historyTtlDays})>
+  final List<
+    ({
+      bool autoSyncEnabled,
+      String apiBaseUrl,
+      int? historyTtlDays,
+      bool? autoBlockOnScam,
+    })
+  >
   saveConfigCalls = [];
   AudioPlaybackState _playback = const AudioPlaybackState();
   String? lastDeletedId;
@@ -176,7 +190,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
       throw StateError('Simulated status refresh failure');
     }
     return CallAnalysisSnapshot(
-      autoSyncEnabled: true,
+      autoSyncEnabled: autoSyncEnabled,
       apiBaseUrl: 'http://127.0.0.1:8090',
       recordingTreeUri: '',
       lastScanStatus: lastScanStatus,
@@ -191,6 +205,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
       callScreeningEnabled: callScreeningEnabled,
       contactsPermissionGranted: contactsPermissionGranted,
       historyTtlDays: historyTtlDays,
+      autoBlockOnScam: autoBlockOnScam,
       analyzedCalls: List<AnalyzedCallItem>.unmodifiable(_calls),
       playbackState: _playback,
       blacklistedNumbers: List<String>.unmodifiable(_blacklist),
@@ -206,14 +221,20 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     required bool autoSyncEnabled,
     required String apiBaseUrl,
     int? historyTtlDays,
+    bool? autoBlockOnScam,
   }) async {
     saveConfigCalls.add((
       autoSyncEnabled: autoSyncEnabled,
       apiBaseUrl: apiBaseUrl,
       historyTtlDays: historyTtlDays,
+      autoBlockOnScam: autoBlockOnScam,
     ));
+    this.autoSyncEnabled = autoSyncEnabled;
     if (historyTtlDays != null) {
       this.historyTtlDays = clampAnalyzedCallTtlDays(historyTtlDays);
+    }
+    if (autoBlockOnScam != null) {
+      this.autoBlockOnScam = autoBlockOnScam;
     }
   }
 
@@ -407,8 +428,12 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> requestContactsPermissionIfNeeded() async {
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async {
     contactsRequestCount += 1;
+    contactsRequestForceArgs.add(force);
+    if (grantContactsOnRequest) {
+      contactsPermissionGranted = true;
+    }
     return contactsPermissionGranted;
   }
 
@@ -4162,6 +4187,369 @@ void main() {
       await tester.pumpAndSettle();
       expect(committedValue, 12);
       expect(previewValue, 12);
+    },
+  );
+
+  test(
+    'CallAnalysisSnapshot parses autoBlockOnScam and MethodChannelCallAnalysisGateway forwards it',
+    () async {
+      expect(CallAnalysisSnapshot.fromMap(const {}).autoBlockOnScam, isFalse);
+      expect(
+        CallAnalysisSnapshot.fromMap(const {
+          'autoBlockOnScam': true,
+        }).autoBlockOnScam,
+        isTrue,
+      );
+
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('scamshield/voip_shield');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final recordedCalls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      const gateway = MethodChannelCallAnalysisGateway();
+      await gateway.saveConfig(
+        autoSyncEnabled: true,
+        apiBaseUrl: 'http://127.0.0.1:8090',
+        autoBlockOnScam: true,
+      );
+      await gateway.saveConfig(
+        autoSyncEnabled: true,
+        apiBaseUrl: 'http://127.0.0.1:8090',
+      );
+
+      expect(recordedCalls, hasLength(2));
+      expect(recordedCalls[0].method, 'saveConfig');
+      expect(recordedCalls[0].arguments, {
+        'autoSyncEnabled': true,
+        'apiBaseUrl': 'http://127.0.0.1:8090',
+        'autoBlockOnScam': true,
+      });
+      expect(recordedCalls[1].arguments, {
+        'autoSyncEnabled': true,
+        'apiBaseUrl': 'http://127.0.0.1:8090',
+      });
+    },
+  );
+
+  testWidgets(
+    'Call settings sheet renders auto-block switch without notification interval picker and persists toggles',
+    (tester) async {
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        autoBlockOnScam: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+
+      final autoBlockSwitchFinder = find.byKey(
+        const Key('call_settings_auto_block_switch'),
+      );
+      expect(autoBlockSwitchFinder, findsOneWidget);
+      expect(
+        find.text('Tự động chặn số khi phát hiện lừa đảo'),
+        findsOneWidget,
+      );
+      expect(find.text('Tần suất thông báo'), findsNothing);
+      expect(
+        tester.widget<SwitchListTile>(autoBlockSwitchFinder).value,
+        isFalse,
+      );
+
+      await tester.tap(autoBlockSwitchFinder);
+      await tester.pumpAndSettle();
+
+      expect(gateway.saveConfigCalls, hasLength(1));
+      expect(gateway.saveConfigCalls.single.autoBlockOnScam, isTrue);
+      expect(gateway.saveConfigCalls.single.historyTtlDays, isNull);
+      expect(
+        tester.widget<SwitchListTile>(autoBlockSwitchFinder).value,
+        isTrue,
+      );
+
+      await tester.tap(autoBlockSwitchFinder);
+      await tester.pumpAndSettle();
+      expect(gateway.saveConfigCalls, hasLength(2));
+      expect(gateway.saveConfigCalls.last.autoBlockOnScam, isFalse);
+      expect(
+        tester.widget<SwitchListTile>(autoBlockSwitchFinder).value,
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'MethodChannelCallAnalysisGateway.requestContactsPermissionIfNeeded omits args by default and sends force flag when requested',
+    () async {
+      const channel = MethodChannel('scamshield/voip_shield');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final recordedCalls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      const gateway = MethodChannelCallAnalysisGateway();
+      final defaultGranted = await gateway.requestContactsPermissionIfNeeded();
+      final forcedGranted = await gateway.requestContactsPermissionIfNeeded(
+        force: true,
+      );
+
+      expect(defaultGranted, isTrue);
+      expect(forcedGranted, isTrue);
+      expect(recordedCalls, hasLength(2));
+      expect(recordedCalls[0].method, 'requestContactsPermissionIfNeeded');
+      expect(recordedCalls[0].arguments, isNull);
+      expect(recordedCalls[1].method, 'requestContactsPermissionIfNeeded');
+      expect(recordedCalls[1].arguments, {'force': true});
+    },
+  );
+
+  testWidgets(
+    'Enabling call_settings_auto_block_switch requests screening, redirection, and forced contacts permissions before saving',
+    (tester) async {
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        autoBlockOnScam: false,
+        callScreeningRoleHeld: false,
+        grantScreeningRoleOnRequest: true,
+        callRedirectionRoleHeld: false,
+        grantRedirectionRoleOnRequest: true,
+        contactsPermissionGranted: false,
+        grantContactsOnRequest: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Danh bạ: Thiếu'), findsOneWidget);
+
+      final autoBlockSwitchFinder = find.byKey(
+        const Key('call_settings_auto_block_switch'),
+      );
+      await tester.tap(autoBlockSwitchFinder);
+      await tester.pumpAndSettle();
+
+      expect(gateway.roleRequestCount, 1);
+      expect(gateway.redirectionRoleRequestCount, 1);
+      expect(gateway.roleRequestOrder, ['screening', 'redirection']);
+      expect(gateway.contactsRequestCount, 1);
+      expect(gateway.contactsRequestForceArgs, [true]);
+      expect(gateway.saveConfigCalls, hasLength(1));
+      expect(gateway.saveConfigCalls.single.autoBlockOnScam, isTrue);
+      expect(
+        tester.widget<SwitchListTile>(autoBlockSwitchFinder).value,
+        isTrue,
+      );
+      expect(
+        find.text(
+          'Đã bật tự động chặn. Hãy cấp thêm quyền Danh bạ để chặn cả số đã lưu.',
+        ),
+        findsOneWidget,
+      );
+
+      final grantContactsButton = find.byKey(
+        const Key('call_settings_grant_contacts_button'),
+      );
+      expect(grantContactsButton, findsOneWidget);
+      gateway.grantContactsOnRequest = true;
+      await tester.tap(grantContactsButton);
+      await tester.pumpAndSettle();
+
+      expect(gateway.contactsRequestCount, 2);
+      expect(gateway.contactsRequestForceArgs, [true, true]);
+      expect(find.text('Danh bạ: OK'), findsOneWidget);
+      expect(grantContactsButton, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Enabling call_settings_auto_block_switch stays false and does not save when call screening role is denied',
+    (tester) async {
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        autoBlockOnScam: false,
+        callScreeningRoleHeld: false,
+        grantScreeningRoleOnRequest: false,
+        callRedirectionRoleHeld: false,
+        contactsPermissionGranted: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+
+      final autoBlockSwitchFinder = find.byKey(
+        const Key('call_settings_auto_block_switch'),
+      );
+      await tester.tap(autoBlockSwitchFinder);
+      await tester.pumpAndSettle();
+
+      expect(gateway.roleRequestCount, 1);
+      expect(gateway.redirectionRoleRequestCount, 0);
+      expect(gateway.contactsRequestCount, 0);
+      expect(gateway.saveConfigCalls, isEmpty);
+      expect(
+        tester.widget<SwitchListTile>(autoBlockSwitchFinder).value,
+        isFalse,
+      );
+      expect(
+        find.text('Cần cấp quyền Chặn cuộc gọi để bật tự động chặn.'),
+        findsOneWidget,
+      );
+      expect(find.text('Mở cài đặt'), findsOneWidget);
+
+      await tester.tap(find.text('Mở cài đặt'));
+      await tester.pumpAndSettle();
+      expect(gateway.openSettingsCount, 1);
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet Danh sách chặn surfaces missing contacts permission for saved contacts and transitions to active once granted',
+    (tester) async {
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0947979716', '0999888777'],
+        contactNamesByCanonical: const {'0947979716': 'Anh Minh'},
+        callScreeningRoleHeld: true,
+        contactsPermissionGranted: false,
+        grantContactsOnRequest: true,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('call_analysis_blocked_history_fab')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blacklist_missing_contacts_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('blacklist_missing_screening_banner')),
+        findsNothing,
+      );
+      expect(find.text('Cần quyền Danh bạ để chặn số đã lưu'), findsOneWidget);
+      expect(find.text('Đang chặn tự động'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('blacklist_grant_contacts_button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(gateway.contactsRequestCount, 1);
+      expect(gateway.contactsRequestForceArgs, [true]);
+      expect(
+        find.byKey(const Key('blacklist_missing_contacts_banner')),
+        findsNothing,
+      );
+      expect(find.text('Cần quyền Danh bạ để chặn số đã lưu'), findsNothing);
+      expect(find.text('Đang chặn tự động'), findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet Danh sách chặn surfaces missing call screening role banner and row warning when screening role is not held',
+    (tester) async {
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0999888777'],
+        callScreeningRoleHeld: false,
+        grantScreeningRoleOnRequest: false,
+        contactsPermissionGranted: true,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('call_analysis_blocked_history_fab')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('blacklist_missing_screening_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('blacklist_missing_contacts_banner')),
+        findsNothing,
+      );
+      expect(find.text('Chưa kích hoạt quyền chặn cuộc gọi'), findsOneWidget);
+      expect(find.text('Đang chặn tự động'), findsNothing);
+
+      await tester.tap(
+        find.byKey(const Key('blacklist_grant_screening_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 1);
+      expect(gateway.openSettingsCount, 1);
+
+      gateway.grantScreeningRoleOnRequest = true;
+      await tester.tap(
+        find.byKey(const Key('blacklist_grant_screening_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(gateway.roleRequestCount, 2);
+      expect(
+        find.byKey(const Key('blacklist_missing_screening_banner')),
+        findsNothing,
+      );
+      expect(find.text('Đang chặn tự động'), findsOneWidget);
     },
   );
 }

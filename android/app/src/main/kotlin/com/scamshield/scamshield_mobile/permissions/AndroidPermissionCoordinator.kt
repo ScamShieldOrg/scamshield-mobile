@@ -167,6 +167,9 @@ class AndroidPermissionCoordinator(private val activity: Activity) {
     fun shouldOfferContactsPermission(): Boolean =
         !hasContactsPermission() && !readRequestedPermissions().contains(Manifest.permission.READ_CONTACTS)
 
+    fun isContactsPermanentlyDenied(): Boolean =
+        runtimePermissionState(Manifest.permission.READ_CONTACTS) == PermissionGrantState.PERMANENTLY_DENIED
+
     fun hasSmsPermissions(): Boolean = smsState() == PermissionGrantState.GRANTED
 
     fun hasNotificationPermission(): Boolean =

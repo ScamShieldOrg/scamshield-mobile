@@ -4,6 +4,7 @@ import '../../app/android_permissions.dart';
 import '../../core/theme/app_theme.dart';
 import 'sms_analysis_channel.dart';
 import 'sms_analysis_models.dart';
+import 'sms_notification_interval_picker.dart';
 
 class SmsWatcherSettingsSheet extends StatefulWidget {
   const SmsWatcherSettingsSheet({
@@ -26,6 +27,8 @@ class SmsWatcherSettingsSheet extends StatefulWidget {
 
 class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
   late bool _smsEnabled;
+  late bool _autoUnwatchOnScam;
+  late SmsNotificationInterval _notificationInterval;
   late bool _zaloEnabled;
   late final TextEditingController _whitelistController;
   bool _zaloWhitelistExpanded = false;
@@ -35,6 +38,8 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
   void initState() {
     super.initState();
     _smsEnabled = widget.initialSnapshot.smsEnabled;
+    _autoUnwatchOnScam = widget.initialSnapshot.autoUnwatchOnScam;
+    _notificationInterval = widget.initialSnapshot.notificationInterval;
     _zaloEnabled = widget.initialSnapshot.zaloEnabled;
     _whitelistController = TextEditingController(
       text: widget.initialSnapshot.zaloWhitelist.join(', '),
@@ -80,6 +85,8 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
         smsEnabled: _smsEnabled,
         zaloEnabled: _zaloEnabled,
         zaloWhitelist: _parseWhitelist(),
+        autoUnwatchOnScam: _autoUnwatchOnScam,
+        notificationIntervalMinutes: _notificationInterval.minutes,
       );
       if (!mounted) return;
       if (!saved) {
@@ -190,6 +197,74 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                           onChanged: _saving
                               ? null
                               : (value) => setState(() => _smsEnabled = value),
+                        ),
+                        Divider(height: 16, color: borderColor),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Tần suất thông báo',
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      _notificationInterval.isDigest
+                                          ? 'Im lặng trong suốt ${_notificationInterval.label}, sau đó gửi 1 thông báo tổng hợp nếu có tin nhắn mới.'
+                                          : 'Thông báo ngay mỗi khi phân tích xong tin nhắn.',
+                                      key: const Key(
+                                        'sms_settings_notification_interval_subtitle',
+                                      ),
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: colors.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              SmsNotificationIntervalPicker(
+                                value: _notificationInterval,
+                                enabled: !_saving,
+                                onChanged: (next) => setState(
+                                  () => _notificationInterval = next,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Divider(height: 16, color: borderColor),
+                        SwitchListTile(
+                          key: const Key('sms_settings_auto_unwatch_switch'),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text(
+                            'Tự động bỏ theo dõi khi phát hiện lừa đảo',
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            'Dừng phân tích SMS từ đầu số đó sau cảnh báo lừa đảo đầu tiên. Khuyến nghị chặn số trực tiếp trong ứng dụng Tin nhắn của điện thoại.',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                          value: _autoUnwatchOnScam,
+                          onChanged: _saving
+                              ? null
+                              : (value) =>
+                                    setState(() => _autoUnwatchOnScam = value),
                         ),
                         const SizedBox(height: 6),
                         Wrap(
