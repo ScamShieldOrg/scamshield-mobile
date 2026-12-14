@@ -73,8 +73,6 @@ abstract class CallAnalysisGateway {
 
   Future<bool> openCallScreeningSettings();
 
-  Future<bool> openOverlaySettings();
-
   Future<bool> configureCallerId({
     required String apiBaseUrl,
     bool triggerSync = true,
@@ -454,17 +452,6 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
       return (await _channel.invokeMethod<bool>('openCallScreeningSettings')) ==
           true;
     } on MissingPluginException {
-      return false;
-    }
-  }
-
-  @override
-  Future<bool> openOverlaySettings() async {
-    try {
-      return (await _channel.invokeMethod<bool>('openOverlaySettings')) == true;
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
       return false;
     }
   }

@@ -347,28 +347,7 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
         if (!removeSet.contains(normalizeCanonicalCallNumber(existing)))
           existing,
     ];
-    return CallAnalysisSnapshot(
-      autoSyncEnabled: _snapshot.autoSyncEnabled,
-      apiBaseUrl: _snapshot.apiBaseUrl,
-      recordingTreeUri: _snapshot.recordingTreeUri,
-      lastScanStatus: _snapshot.lastScanStatus,
-      phoneStateGranted: _snapshot.phoneStateGranted,
-      callLogGranted: _snapshot.callLogGranted,
-      audioGranted: _snapshot.audioGranted,
-      notificationGranted: _snapshot.notificationGranted,
-      callScreeningRoleAvailable: _snapshot.callScreeningRoleAvailable,
-      callScreeningRoleHeld: _snapshot.callScreeningRoleHeld,
-      callRedirectionRoleAvailable: _snapshot.callRedirectionRoleAvailable,
-      callRedirectionRoleHeld: _snapshot.callRedirectionRoleHeld,
-      callScreeningEnabled: _snapshot.callScreeningEnabled,
-      contactsPermissionGranted: _snapshot.contactsPermissionGranted,
-      historyTtlDays: _snapshot.historyTtlDays,
-      analyzedCalls: _snapshot.analyzedCalls,
-      playbackState: _snapshot.playbackState,
-      blacklistedNumbers: nextBlacklist,
-      blockedCallLogs: _snapshot.blockedCallLogs,
-      contactNamesByCanonical: _snapshot.contactNamesByCanonical,
-    );
+    return _snapshot.copyWith(blacklistedNumbers: nextBlacklist);
   }
 
   Future<void> _confirmAndBatchUnblockSelected(

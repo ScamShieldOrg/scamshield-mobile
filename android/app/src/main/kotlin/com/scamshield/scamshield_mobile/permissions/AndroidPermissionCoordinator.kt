@@ -126,7 +126,7 @@ class AndroidPermissionCoordinator(private val activity: Activity) {
             try {
                 val intent = Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:${activity.packageName}"),
+                    Uri.fromParts("package", activity.packageName, null),
                 )
                 activity.startActivity(intent)
                 return true

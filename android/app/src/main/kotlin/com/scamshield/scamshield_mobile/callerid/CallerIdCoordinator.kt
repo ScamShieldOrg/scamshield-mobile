@@ -3,16 +3,20 @@ package com.scamshield.scamshield_mobile.callerid
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import com.scamshield.scamshield_mobile.call.CallBlockReadiness
 import com.scamshield.scamshield_mobile.call.CallNumberMatcher
+import com.scamshield.scamshield_mobile.call.CallScreenDecision
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.notifications.WatcherAlertNotificationFormatter
+import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 
 object CallerIdCoordinator {
     internal sealed class RingingState {
@@ -21,11 +25,13 @@ object CallerIdCoordinator {
             val sessionId: Long,
             val canonicalNumber: String,
             val rawNumber: String,
+            val startedElapsedMs: Long,
             val notified: Boolean = false,
         ) : RingingState()
     }
 
     private const val TAG = "ScamShieldCallerId"
+    const val MAX_RINGING_DEDUP_MS = 60_000L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val stateLock = Any()
     private var state: RingingState = RingingState.Idle
@@ -39,11 +45,15 @@ object CallerIdCoordinator {
     internal var executor: Executor = defaultExecutor
 
     @Volatile
+    internal var elapsedClockMs: () -> Long = SystemClock::elapsedRealtime
+
+    @Volatile
     internal var overlayPresenter: (
         context: Context,
         content: CallerIdDisplayContent,
         onBlockClick: () -> Unit,
         onDismissClick: () -> Unit,
+        shouldShow: () -> Boolean,
     ) -> Boolean = CallerIdOverlayManager::show
 
     @Volatile
@@ -59,9 +69,7 @@ object CallerIdCoordinator {
     ) -> Unit = ScamShieldNotificationPublisher::postCallerId
 
     @Volatile
-    internal var onlineLookup: (apiBaseUrl: String, rawNumber: String) -> OnlineLookupOutcome = { baseUrl, number ->
-        CallerIdDirectoryClient.lookupOnlineWithOutcome(baseUrl, number)
-    }
+    internal var onlineLookup: ((apiBaseUrl: String, rawNumber: String) -> OnlineLookupOutcome)? = null
 
     @Volatile
     internal var blockReadinessProvider: (Context) -> CallBlockReadiness = CallBlockReadiness::check
@@ -69,31 +77,74 @@ object CallerIdCoordinator {
     @Volatile
     internal var toastShower: (Context, String) -> Unit = ::showToastOnMain
 
-    fun onIncomingCall(context: Context, rawNumber: String?) {
+    fun onIncomingCall(
+        context: Context,
+        rawNumber: String?,
+        alreadyAllowedByScreening: Boolean = false,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        val completed = AtomicBoolean(false)
+        val finishOnce = {
+            if (completed.compareAndSet(false, true)) {
+                try {
+                    onComplete?.invoke()
+                } catch (error: Exception) {
+                    Log.w(TAG, "ON_COMPLETE_CALLBACK_FAILED: ${error.message}")
+                }
+            }
+        }
+
         val appContext = context.applicationContext
-        if (!CallerIdDirectoryStore.isEnabled(appContext)) return
+        if (!CallerIdDirectoryStore.isEnabled(appContext)) {
+            finishOnce()
+            return
+        }
 
         val trimmedRaw = rawNumber?.trim().orEmpty()
         val canonical = CallNumberMatcher.normalize(trimmedRaw)
-        if (canonical.length < CallerIdDirectoryClient.MIN_CALLER_ID_DIGITS) return
+        if (canonical.length < CallerIdDirectoryClient.MIN_CALLER_ID_DIGITS) {
+            finishOnce()
+            return
+        }
 
+        val nowElapsedMs = elapsedClockMs()
         var dismissPreviousOverlay = false
+        var deduplicated = false
         val sessionId = synchronized(stateLock) {
             val current = state
             if (current is RingingState.Ringing) {
-                if (current.canonicalNumber == canonical) {
-                    return
+                val elapsedSinceStart = nowElapsedMs - current.startedElapsedMs
+                if (current.canonicalNumber == canonical && elapsedSinceStart in 0L..MAX_RINGING_DEDUP_MS) {
+                    deduplicated = true
+                    0L
+                } else {
+                    dismissPreviousOverlay = true
+                    val newId = ++nextSessionId
+                    state = RingingState.Ringing(
+                        sessionId = newId,
+                        canonicalNumber = canonical,
+                        rawNumber = trimmedRaw,
+                        startedElapsedMs = nowElapsedMs,
+                        notified = false,
+                    )
+                    newId
                 }
-                dismissPreviousOverlay = true
+            } else {
+                val newId = ++nextSessionId
+                state = RingingState.Ringing(
+                    sessionId = newId,
+                    canonicalNumber = canonical,
+                    rawNumber = trimmedRaw,
+                    startedElapsedMs = nowElapsedMs,
+                    notified = false,
+                )
+                newId
             }
-            val newId = ++nextSessionId
-            state = RingingState.Ringing(
-                sessionId = newId,
-                canonicalNumber = canonical,
-                rawNumber = trimmedRaw,
-                notified = false,
-            )
-            newId
+        }
+
+        if (deduplicated) {
+            finishOnce()
+            return
         }
 
         if (dismissPreviousOverlay) {
@@ -102,15 +153,24 @@ object CallerIdCoordinator {
 
         try {
             executor.execute {
-                handleIncomingCallAsync(
-                    appContext = appContext,
-                    sessionId = sessionId,
-                    canonical = canonical,
-                    rawNumber = trimmedRaw,
-                )
+                try {
+                    handleIncomingCallAsync(
+                        appContext = appContext,
+                        sessionId = sessionId,
+                        canonical = canonical,
+                        rawNumber = trimmedRaw,
+                        alreadyAllowedByScreening = alreadyAllowedByScreening,
+                    )
+                } finally {
+                    finishOnce()
+                }
             }
         } catch (error: RejectedExecutionException) {
             Log.w(TAG, "LOOKUP_EXECUTOR_REJECTED: ${error.message}")
+            finishOnce()
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "LOOKUP_EXECUTOR_FAILED: ${error.message}")
+            finishOnce()
         }
     }
 
@@ -122,15 +182,29 @@ object CallerIdCoordinator {
         overlayDismisser(appContext)
     }
 
-    fun onBlockActionFromOverlay(context: Context, rawNumber: String) {
+    fun onBlockActionFromOverlay(
+        context: Context,
+        canonicalNumber: String,
+        rawNumber: String,
+        expectedAccountKey: String?,
+    ) {
         val appContext = context.applicationContext
         overlayDismisser(appContext)
-        val trimmed = rawNumber.trim()
-        if (trimmed.isEmpty()) return
+        val trimmedRaw = rawNumber.trim()
+        val normalizedCanonical = CallNumberMatcher.normalize(canonicalNumber)
+            .ifEmpty { CallNumberMatcher.normalize(trimmedRaw) }
+        val targetNumber = trimmedRaw.ifEmpty { normalizedCanonical }
+        if (targetNumber.isEmpty()) return
+        val normalizedExpectedAccount = expectedAccountKey?.trim()?.takeIf { it.isNotEmpty() }
 
         try {
             executor.execute {
-                handleBlockActionBlocking(appContext, trimmed)
+                handleBlockActionBlocking(
+                    appContext = appContext,
+                    canonicalNumber = normalizedCanonical,
+                    rawNumber = targetNumber,
+                    expectedAccountKey = normalizedExpectedAccount,
+                )
             }
         } catch (error: RejectedExecutionException) {
             Log.w(TAG, "BLOCK_ACTION_REJECTED: ${error.message}")
@@ -145,10 +219,11 @@ object CallerIdCoordinator {
             nextSessionId = 0L
         }
         executor = defaultExecutor
+        elapsedClockMs = SystemClock::elapsedRealtime
         overlayPresenter = CallerIdOverlayManager::show
         overlayDismisser = CallerIdOverlayManager::dismiss
         notificationPoster = ScamShieldNotificationPublisher::postCallerId
-        onlineLookup = { baseUrl, number -> CallerIdDirectoryClient.lookupOnlineWithOutcome(baseUrl, number) }
+        onlineLookup = null
         blockReadinessProvider = CallBlockReadiness::check
         toastShower = ::showToastOnMain
     }
@@ -158,6 +233,7 @@ object CallerIdCoordinator {
         sessionId: Long,
         canonical: String,
         rawNumber: String,
+        alreadyAllowedByScreening: Boolean,
     ) {
         if (!isSessionActive(sessionId)) return
 
@@ -168,9 +244,10 @@ object CallerIdCoordinator {
             Log.w(TAG, "ACCOUNT_READ_FAILED: ${error.message}")
             null
         }
-        val personallyBlocked = if (accountKey != null) {
+        val willBeBlockedByScreening = if (!alreadyAllowedByScreening && accountKey != null) {
             try {
-                repository.isNumberBlocked(rawNumber, accountKey)
+                blockReadinessProvider(appContext) == CallBlockReadiness.READY &&
+                    repository.evaluateIncomingCall(rawNumber) is CallScreenDecision.Block
             } catch (error: Exception) {
                 Log.w(TAG, "BLOCKLIST_CHECK_FAILED: ${error.message}")
                 false
@@ -178,7 +255,7 @@ object CallerIdCoordinator {
         } else {
             false
         }
-        if (personallyBlocked) {
+        if (willBeBlockedByScreening) {
             synchronized(stateLock) {
                 val current = state as? RingingState.Ringing
                 if (current != null && current.sessionId == sessionId) {
@@ -201,7 +278,14 @@ object CallerIdCoordinator {
                     content,
                     accountKey,
                 )
-                presentOverlayIfStillRinging(appContext, sessionId, content, displayNumber)
+                presentOverlayIfStillRinging(
+                    appContext = appContext,
+                    sessionId = sessionId,
+                    content = content,
+                    canonicalNumber = local.match.canonicalNumber,
+                    displayNumber = displayNumber,
+                    expectedAccountKey = accountKey,
+                )
             }
 
             LocalLookupResult.CachedMiss -> Unit
@@ -209,7 +293,16 @@ object CallerIdCoordinator {
             LocalLookupResult.NotCached -> {
                 val apiBaseUrl = CallerIdDirectoryStore.resolveApiBaseUrl(appContext)
                 val outcome = try {
-                    onlineLookup(apiBaseUrl, rawNumber)
+                    val override = onlineLookup
+                    if (override != null) {
+                        override(apiBaseUrl, rawNumber)
+                    } else {
+                        CallerIdDirectoryClient.lookupOnlineWithOutcome(
+                            apiBaseUrl = apiBaseUrl,
+                            rawNumber = rawNumber,
+                            allowCleartext = PostCallConfigStore.isDebuggable(appContext),
+                        )
+                    }
                 } catch (error: Exception) {
                     Log.w(TAG, "ONLINE_LOOKUP_FAILED: ${error.message}")
                     OnlineLookupOutcome.Failed
@@ -228,7 +321,14 @@ object CallerIdCoordinator {
                             accountKey,
                         )
                         if (markNotifiedIfStillRinging(sessionId)) {
-                            presentOverlayIfStillRinging(appContext, sessionId, content, displayNumber)
+                            presentOverlayIfStillRinging(
+                                appContext = appContext,
+                                sessionId = sessionId,
+                                content = content,
+                                canonicalNumber = match.canonicalNumber,
+                                displayNumber = displayNumber,
+                                expectedAccountKey = accountKey,
+                            )
                         }
                     }
 
@@ -242,11 +342,29 @@ object CallerIdCoordinator {
         }
     }
 
-    private fun handleBlockActionBlocking(appContext: Context, rawNumber: String) {
+    private fun handleBlockActionBlocking(
+        appContext: Context,
+        canonicalNumber: String,
+        rawNumber: String,
+        expectedAccountKey: String?,
+    ) {
         val repository = CallScreeningRepository.getInstance(appContext)
         val activeAccountKey = repository.getActiveAccountKey()
-        if (activeAccountKey == null) {
-            toastShower(appContext, "Vui lòng đăng nhập ScamShield để chặn số điện thoại.")
+        if (activeAccountKey == null ||
+            (expectedAccountKey != null && activeAccountKey != expectedAccountKey)
+        ) {
+            val tagCanonical = canonicalNumber.ifEmpty { CallNumberMatcher.normalize(rawNumber) }
+            if (tagCanonical.isNotEmpty()) {
+                ScamShieldNotificationPublisher.cancelAndRefreshGroupSummary(
+                    context = appContext,
+                    tag = "caller_id:$tagCanonical",
+                    notificationId = ScamShieldNotificationPublisher.ID_CALLER_ID,
+                )
+            }
+            toastShower(
+                appContext,
+                "Phiên đăng nhập đã thay đổi. Vui lòng thực hiện trong ScamShield.",
+            )
             return
         }
         val blocked = try {
@@ -261,26 +379,16 @@ object CallerIdCoordinator {
             false
         }
         if (blocked) {
-            val canonical = CallNumberMatcher.normalize(rawNumber)
-            if (canonical.isNotEmpty()) {
+            val tagCanonical = canonicalNumber.ifEmpty { CallNumberMatcher.normalize(rawNumber) }
+            if (tagCanonical.isNotEmpty()) {
                 ScamShieldNotificationPublisher.cancelAndRefreshGroupSummary(
                     context = appContext,
-                    tag = "caller_id:$canonical",
+                    tag = "caller_id:$tagCanonical",
                     notificationId = ScamShieldNotificationPublisher.ID_CALLER_ID,
                 )
             }
             val formatted = WatcherAlertNotificationFormatter.formatSender(rawNumber).ifEmpty { rawNumber }
-            val message = when (blockReadinessProvider(appContext)) {
-                CallBlockReadiness.READY ->
-                    "Đã chặn số $formatted trong ScamShield."
-                CallBlockReadiness.MISSING_SCREENING_ROLE ->
-                    "Đã thêm $formatted vào danh sách chặn. Hãy bật quyền Chặn cuộc gọi trong ScamShield."
-                CallBlockReadiness.MISSING_CONTACTS_PERMISSION ->
-                    "Đã chặn số $formatted. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu."
-                CallBlockReadiness.UNAVAILABLE ->
-                    "Đã lưu $formatted vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi."
-            }
-            toastShower(appContext, message)
+            toastShower(appContext, blockReadinessProvider(appContext).formatBlockedToast(formatted))
         } else {
             toastShower(appContext, "Không thể chặn số này lúc này. Vui lòng thử lại trong ScamShield.")
         }
@@ -305,14 +413,24 @@ object CallerIdCoordinator {
         appContext: Context,
         sessionId: Long,
         content: CallerIdDisplayContent,
+        canonicalNumber: String,
         displayNumber: String,
+        expectedAccountKey: String?,
     ) {
         if (!isSessionActive(sessionId)) return
         overlayPresenter(
             appContext,
             content,
-            { onBlockActionFromOverlay(appContext, displayNumber) },
+            {
+                onBlockActionFromOverlay(
+                    context = appContext,
+                    canonicalNumber = canonicalNumber,
+                    rawNumber = displayNumber,
+                    expectedAccountKey = expectedAccountKey,
+                )
+            },
             { overlayDismisser(appContext) },
+            { isSessionActive(sessionId) },
         )
     }
 

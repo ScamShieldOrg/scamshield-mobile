@@ -40,6 +40,7 @@ class _FakePermissionGateway implements AndroidPermissionGateway {
   int roleRequests = 0;
   int openListenerSettingsCalls = 0;
   int openOverlaySettingsCalls = 0;
+  bool openOverlaySettingsResult = true;
   int openAppSettingsCalls = 0;
   int setTermsAcceptedCalls = 0;
 
@@ -99,7 +100,7 @@ class _FakePermissionGateway implements AndroidPermissionGateway {
   @override
   Future<bool> openOverlaySettings() async {
     openOverlaySettingsCalls += 1;
-    return true;
+    return openOverlaySettingsResult;
   }
 
   @override
@@ -286,9 +287,6 @@ class _FakeCallGateway implements CallAnalysisGateway {
     openSettingsCount += 1;
     return true;
   }
-
-  @override
-  Future<bool> openOverlaySettings() async => true;
 
   @override
   Future<bool> configureCallerId({
@@ -1191,6 +1189,10 @@ void main() {
       addTearDown(controller.dispose);
       expect(await controller.openOverlaySettings(), isTrue);
       expect(fakeGateway.openOverlaySettingsCalls, 1);
+
+      fakeGateway.openOverlaySettingsResult = false;
+      expect(await controller.openOverlaySettings(), isFalse);
+      expect(fakeGateway.openOverlaySettingsCalls, 2);
 
       TestWidgetsFlutterBinding.ensureInitialized();
       const channel = MethodChannel('scamshield/android_permissions');

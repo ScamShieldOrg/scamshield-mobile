@@ -39,6 +39,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
   StreamSubscription<String>? _eventSub;
   int _saveGeneration = 0;
   bool _togglingAutoBlock = false;
+  bool _togglingCallerId = false;
   bool _requestingContacts = false;
   bool _openingOverlaySettings = false;
 
@@ -121,11 +122,13 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
   }
 
   Future<void> _openOverlaySettingsWithFeedback() async {
-    if (_togglingAutoBlock || _openingOverlaySettings) return;
+    if (_togglingAutoBlock || _togglingCallerId || _openingOverlaySettings) {
+      return;
+    }
     setState(() => _openingOverlaySettings = true);
     var opened = false;
     try {
-      opened = await widget.gateway.openOverlaySettings();
+      opened = await widget.permissionController.openOverlaySettings();
     } catch (_) {
       opened = false;
     } finally {
@@ -133,14 +136,10 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
         setState(() => _openingOverlaySettings = false);
       }
     }
-    if (!mounted) return;
-    if (!opened) {
-      _showSnackBar(
-        'Không thể mở cài đặt Hiển thị trên ứng dụng khác trên thiết bị này.',
-      );
-      return;
-    }
-    await _refreshFromExternalChange();
+    if (!mounted || opened) return;
+    _showSnackBar(
+      'Không thể mở cài đặt Hiển thị trên ứng dụng khác trên thiết bị này.',
+    );
   }
 
   Future<void> _save({
@@ -156,7 +155,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
         autoSyncEnabled: targetAutoSync,
         apiBaseUrl: _snapshot.apiBaseUrl,
         autoBlockOnScam: targetAutoBlock,
-        callerIdEnabled: targetCallerId,
+        callerIdEnabled: callerIdToggled ? targetCallerId : null,
       );
       await _reloadLocal(generation);
       if (!mounted || generation != _saveGeneration) return;
@@ -182,10 +181,19 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
       }
       _showSnackBar(message);
     } catch (_) {
+      var reloaded = false;
       try {
         await _reloadLocal(generation);
+        reloaded = true;
       } catch (_) {}
       if (!mounted || generation != _saveGeneration) return;
+      if (!reloaded) {
+        setState(() {
+          _autoSync = _snapshot.autoSyncEnabled;
+          _autoBlockOnScam = _snapshot.autoBlockOnScam;
+          _callerIdEnabled = _snapshot.callerIdEnabled;
+        });
+      }
       _showSnackBar(
         'Không thể lưu cài đặt phân tích cuộc gọi. Vui lòng thử lại.',
       );
@@ -193,12 +201,22 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
   }
 
   Future<void> _onCallerIdChanged(bool value) async {
-    setState(() => _callerIdEnabled = value);
-    await _save(callerIdToggled: true);
+    if (_togglingAutoBlock || _togglingCallerId) return;
+    setState(() {
+      _togglingCallerId = true;
+      _callerIdEnabled = value;
+    });
+    try {
+      await _save(callerIdToggled: true);
+    } finally {
+      if (mounted) {
+        setState(() => _togglingCallerId = false);
+      }
+    }
   }
 
   Future<void> _onAutoBlockChanged(bool value) async {
-    if (_togglingAutoBlock) return;
+    if (_togglingAutoBlock || _togglingCallerId) return;
     if (!value) {
       setState(() => _autoBlockOnScam = false);
       await _save();
@@ -278,7 +296,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
   }
 
   Future<void> _requestContactsPermission() async {
-    if (_togglingAutoBlock || _requestingContacts) return;
+    if (_togglingAutoBlock || _togglingCallerId || _requestingContacts) return;
     setState(() => _requestingContacts = true);
     try {
       try {
@@ -520,7 +538,9 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                           ),
                                         ),
                                         value: _autoSync,
-                                        onChanged: _togglingAutoBlock
+                                        onChanged:
+                                            (_togglingAutoBlock ||
+                                                _togglingCallerId)
                                             ? null
                                             : (value) {
                                                 setState(
@@ -548,7 +568,9 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                           ),
                                         ),
                                         value: _autoBlockOnScam,
-                                        onChanged: _togglingAutoBlock
+                                        onChanged:
+                                            (_togglingAutoBlock ||
+                                                _togglingCallerId)
                                             ? null
                                             : _onAutoBlockChanged,
                                       ),
@@ -571,7 +593,9 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                           ),
                                         ),
                                         value: _callerIdEnabled,
-                                        onChanged: _togglingAutoBlock
+                                        onChanged:
+                                            (_togglingAutoBlock ||
+                                                _togglingCallerId)
                                             ? null
                                             : _onCallerIdChanged,
                                       ),
@@ -631,6 +655,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                           buttonLabel: 'Cấp quyền Danh bạ',
                                           onPressed:
                                               (_togglingAutoBlock ||
+                                                  _togglingCallerId ||
                                                   _requestingContacts)
                                               ? null
                                               : _requestContactsPermission,
@@ -651,6 +676,7 @@ class _CallAnalysisSettingsSheetState extends State<CallAnalysisSettingsSheet>
                                           buttonLabel: 'Cấp quyền hiển thị nổi',
                                           onPressed:
                                               (_togglingAutoBlock ||
+                                                  _togglingCallerId ||
                                                   _openingOverlaySettings)
                                               ? null
                                               : _openOverlaySettingsWithFeedback,

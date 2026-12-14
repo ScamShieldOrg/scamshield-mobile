@@ -13,6 +13,17 @@ enum class CallBlockReadiness {
     MISSING_CONTACTS_PERMISSION,
     UNAVAILABLE;
 
+    fun formatBlockedToast(formattedNumber: String): String = when (this) {
+        READY ->
+            "Đã chặn số $formattedNumber trong ScamShield."
+        MISSING_SCREENING_ROLE ->
+            "Đã thêm $formattedNumber vào danh sách chặn. Hãy bật quyền Chặn cuộc gọi trong ScamShield."
+        MISSING_CONTACTS_PERMISSION ->
+            "Đã chặn số $formattedNumber. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu."
+        UNAVAILABLE ->
+            "Đã lưu $formattedNumber vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi."
+    }
+
     companion object {
         fun evaluate(
             hasScreeningRole: Boolean,

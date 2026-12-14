@@ -8,11 +8,20 @@ import android.util.Log
 import androidx.work.WorkManager
 import com.scamshield.scamshield_mobile.callerid.CallerIdCoordinator
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class CallStateReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "ScamShieldPostCall"
+        private const val CALLER_ID_ASYNC_TIMEOUT_MS = 6_500L
         private val handoffExecutor = Executors.newSingleThreadExecutor()
+        private val callerIdTimeoutScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "scamshield-callerid-receiver-timeout").apply { isDaemon = true }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -32,7 +41,46 @@ class CallStateReceiver : BroadcastReceiver() {
         when (normalizedState) {
             "RINGING" -> {
                 if (!incomingNumber.isNullOrBlank()) {
-                    CallerIdCoordinator.onIncomingCall(appContext, incomingNumber)
+                    val pending = goAsync()
+                    if (pending != null) {
+                        val finished = AtomicBoolean(false)
+                        val timeoutRef = AtomicReference<ScheduledFuture<*>?>(null)
+                        val finishPending = {
+                            if (finished.compareAndSet(false, true)) {
+                                timeoutRef.getAndSet(null)?.cancel(false)
+                                try {
+                                    pending.finish()
+                                } catch (error: Exception) {
+                                    Log.w(TAG, "CALLER_ID_GO_ASYNC_FINISH_FAILED: ${error.message}")
+                                }
+                            }
+                        }
+                        try {
+                            val scheduled = callerIdTimeoutScheduler.schedule(
+                                { finishPending() },
+                                CALLER_ID_ASYNC_TIMEOUT_MS,
+                                TimeUnit.MILLISECONDS,
+                            )
+                            timeoutRef.set(scheduled)
+                            if (finished.get()) {
+                                scheduled.cancel(false)
+                            }
+                        } catch (error: RejectedExecutionException) {
+                            Log.w(TAG, "CALLER_ID_TIMEOUT_SCHEDULE_FAILED: ${error.message}")
+                        }
+                        try {
+                            CallerIdCoordinator.onIncomingCall(
+                                context = appContext,
+                                rawNumber = incomingNumber,
+                                onComplete = finishPending,
+                            )
+                        } catch (error: Throwable) {
+                            finishPending()
+                            throw error
+                        }
+                    } else {
+                        CallerIdCoordinator.onIncomingCall(appContext, incomingNumber)
+                    }
                 }
             }
             "OFFHOOK", "IDLE" -> {

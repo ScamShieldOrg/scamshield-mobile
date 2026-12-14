@@ -125,4 +125,40 @@ class CallerIdDisplayFormatterTest {
         assertEquals("Đã xác minh · Số điện thoại chính thức", blankBothContent.subtitleLine)
         assertFalse(blankBothContent.showBlockAction)
     }
+
+    @Test
+    fun sanitizesWhitespaceNewlinesAndCapsExcessivelyLongBackendStrings() {
+        val longCategory = "  Giả mạo\n\tcơ quan\r\n" + "A".repeat(120)
+        val blacklist = CallerIdMatch.Blacklist(
+            canonicalNumber = "0901234567",
+            displayNumber = "0901234567",
+            categoryName = longCategory,
+            warningCount = 2L,
+        )
+        val blacklistContent = CallerIdDisplayFormatter.format(blacklist, canBlock = true)
+        assertFalse(blacklistContent.subtitleLine.contains('\n'))
+        assertFalse(blacklistContent.subtitleLine.contains('\r'))
+        assertFalse(blacklistContent.subtitleLine.contains('\t'))
+        val categoryPart = blacklistContent.subtitleLine.substringBefore(" · ")
+        assertTrue(categoryPart.length <= CallerIdDisplayFormatter.MAX_CATEGORY_LENGTH)
+        assertTrue(categoryPart.endsWith("…"))
+
+        val longOrg = "Ngân hàng\n\n  " + "X".repeat(120)
+        val longBrand = "Brand\t\n" + "Y".repeat(90)
+        val whitelist = CallerIdMatch.Whitelist(
+            canonicalNumber = "1900545413",
+            displayNumber = "1900545413",
+            organizationName = longOrg,
+            brandName = longBrand,
+        )
+        val whitelistContent = CallerIdDisplayFormatter.format(whitelist, canBlock = false)
+        assertFalse(whitelistContent.primaryTitle.contains('\n'))
+        assertTrue(whitelistContent.primaryTitle.length <= CallerIdDisplayFormatter.MAX_ORGANIZATION_NAME_LENGTH)
+        assertTrue(whitelistContent.primaryTitle.endsWith("…"))
+        assertFalse(whitelistContent.subtitleLine.contains('\n'))
+        assertFalse(whitelistContent.subtitleLine.contains('\t'))
+        val brandPart = whitelistContent.subtitleLine.substringAfter("Đã xác minh · ")
+        assertTrue(brandPart.length <= CallerIdDisplayFormatter.MAX_BRAND_NAME_LENGTH)
+        assertTrue(brandPart.endsWith("…"))
+    }
 }

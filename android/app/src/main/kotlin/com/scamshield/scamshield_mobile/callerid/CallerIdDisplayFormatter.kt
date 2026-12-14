@@ -25,6 +25,21 @@ object CallerIdDisplayFormatter {
     const val WHITELIST_GENERIC_NOTIFICATION_TITLE = "Cuộc gọi đã xác minh"
     const val BLACKLIST_ACCENT_COLOR = 0xFFB91C1C.toInt()
     const val WHITELIST_ACCENT_COLOR = 0xFF1E3A8A.toInt()
+    internal const val MAX_CATEGORY_LENGTH = 80
+    internal const val MAX_ORGANIZATION_NAME_LENGTH = 80
+    internal const val MAX_BRAND_NAME_LENGTH = 50
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    internal fun sanitizeText(raw: String, maxLength: Int): String {
+        val collapsed = raw.trim().replace(WHITESPACE_REGEX, " ")
+        if (collapsed.isEmpty() || collapsed.length <= maxLength) {
+            return collapsed
+        }
+        if (maxLength <= 1) {
+            return collapsed.take(maxLength.coerceAtLeast(0))
+        }
+        return collapsed.substring(0, maxLength - 1).trimEnd() + "…"
+    }
 
     fun format(match: CallerIdMatch, canBlock: Boolean): CallerIdDisplayContent {
         val rawCandidate = match.displayNumber.trim().ifEmpty { match.canonicalNumber.trim() }
@@ -43,9 +58,9 @@ object CallerIdDisplayFormatter {
         canBlock: Boolean,
     ): CallerIdDisplayContent {
         val subtitleParts = buildList {
-            val trimmedCategory = match.categoryName.trim()
-            if (trimmedCategory.isNotEmpty()) {
-                add(trimmedCategory)
+            val sanitizedCategory = sanitizeText(match.categoryName, MAX_CATEGORY_LENGTH)
+            if (sanitizedCategory.isNotEmpty()) {
+                add(sanitizedCategory)
             }
             if (match.warningCount > 0L) {
                 add("${match.warningCount} báo cáo")
@@ -85,15 +100,16 @@ object CallerIdDisplayFormatter {
         match: CallerIdMatch.Whitelist,
         formattedNumber: String,
     ): CallerIdDisplayContent {
-        val primaryTitle = match.organizationName.trim()
-            .ifEmpty { match.brandName.trim() }
+        val sanitizedOrg = sanitizeText(match.organizationName, MAX_ORGANIZATION_NAME_LENGTH)
+        val sanitizedBrand = sanitizeText(match.brandName, MAX_BRAND_NAME_LENGTH)
+        val primaryTitle = sanitizedOrg
+            .ifEmpty { sanitizedBrand }
             .ifEmpty { WHITELIST_HEADLINE }
-        val trimmedBrand = match.brandName.trim()
         val subtitleLine = if (
-            trimmedBrand.isNotEmpty() &&
-            !trimmedBrand.equals(primaryTitle, ignoreCase = true)
+            sanitizedBrand.isNotEmpty() &&
+            !sanitizedBrand.equals(primaryTitle, ignoreCase = true)
         ) {
-            "$WHITELIST_HEADLINE · $trimmedBrand"
+            "$WHITELIST_HEADLINE · $sanitizedBrand"
         } else {
             WHITELIST_DEFAULT_SUBTITLE
         }

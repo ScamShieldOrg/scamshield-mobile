@@ -12,6 +12,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.scamshield.scamshield_mobile.call.CallBlockReadiness
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.call.db.CallScreeningDatabase
+import com.scamshield.scamshield_mobile.callerid.CallerIdCoordinator
+import com.scamshield.scamshield_mobile.callerid.CallerIdDirectorySnapshot
+import com.scamshield.scamshield_mobile.callerid.CallerIdDirectoryStore
 import com.scamshield.scamshield_mobile.callerid.CallerIdDisplayFormatter
 import com.scamshield.scamshield_mobile.callerid.CallerIdMatch
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
@@ -1519,5 +1522,81 @@ class ScamShieldNotificationPublisherTest {
             it.id == ScamShieldNotificationPublisher.ID_GROUP_SUMMARY
         }.notification
         assertEquals(ScamShieldNotificationChannel.CALLER_ID_ALERTS.id, summary.channelId)
+    }
+
+    @Test
+    fun postCallerIdNormalizesTagRequiresAuthAndNotificationBlockDismissesRingingOverlay() {
+        val coordinator = newCoordinator()
+        val match = CallerIdMatch.Blacklist(
+            canonicalNumber = "0901234567",
+            displayNumber = "+84 901 234 567",
+            categoryName = "Giả mạo công an",
+            warningCount = 6L,
+        )
+        val content = CallerIdDisplayFormatter.format(match, canBlock = true)
+
+        // Pass non-canonical raw string as canonicalNumber -> normalized defensively
+        coordinator.postCallerId(
+            context = context,
+            canonicalNumber = "+84 901 234 567",
+            displayNumber = "+84 901 234 567",
+            content = content,
+            accountKey = "user:1",
+        )
+        val sbn = manager.activeNotifications.single {
+            it.id == ScamShieldNotificationPublisher.ID_CALLER_ID && it.tag == "caller_id:0901234567"
+        }
+        assertEquals(1, sbn.notification.actions.size)
+        assertTrue(sbn.notification.actions[0].isAuthenticationRequired)
+
+        // Blocking from Caller ID notification dismisses active ringing overlay
+        val callDb = Room.inMemoryDatabaseBuilder(context, CallScreeningDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val callRepo = CallScreeningRepository(
+            context = context,
+            database = callDb,
+            legacyPrefsName = "test_callerid_notif_block_legacy",
+            legacyAnalyzedPrefsName = "test_callerid_notif_block_v3",
+            legacyAnalyzedV2PrefsName = "test_callerid_notif_block_v2",
+        )
+        CallScreeningRepository.setInstanceForTesting(callRepo)
+        NotificationActionReceiver.actionExecutor = Executor { runnable -> runnable.run() }
+        NotificationActionReceiver.blockReadinessProvider = { CallBlockReadiness.READY }
+        CallerIdCoordinator.resetForTesting()
+        CallerIdDirectoryStore.resetForTesting(context)
+        var overlayDismissed = 0
+        CallerIdCoordinator.executor = Executor { runnable -> runnable.run() }
+        CallerIdCoordinator.overlayPresenter = { _, _, _, _, _ -> true }
+        CallerIdCoordinator.overlayDismisser = { overlayDismissed += 1 }
+        CallerIdCoordinator.notificationPoster = { _, _, _, _, _ -> }
+
+        try {
+            assertTrue(callRepo.setActiveAccount("user:1"))
+            CallerIdDirectoryStore.saveDirectory(
+                context,
+                CallerIdDirectorySnapshot(
+                    blacklistByCanonical = mapOf("0901234567" to match),
+                    whitelistByCanonical = emptyMap(),
+                    syncedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            CallerIdCoordinator.onIncomingCall(context, "+84901234567")
+            assertTrue(CallerIdCoordinator.currentStateForTesting() is CallerIdCoordinator.RingingState.Ringing)
+
+            val blockIntent = shadowOf(sbn.notification.actions[0].actionIntent).savedIntent
+            NotificationActionReceiver().onReceive(context, blockIntent)
+            ShadowLooper.idleMainLooper()
+
+            assertTrue(callRepo.isNumberBlocked("0901234567", "user:1"))
+            assertEquals(CallerIdCoordinator.RingingState.Idle, CallerIdCoordinator.currentStateForTesting())
+            assertEquals(1, overlayDismissed)
+        } finally {
+            CallerIdCoordinator.resetForTesting()
+            CallerIdDirectoryStore.resetForTesting(context)
+            NotificationActionReceiver.resetExecutorForTesting()
+            CallScreeningRepository.setInstanceForTesting(null)
+            callDb.close()
+        }
     }
 }

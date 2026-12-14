@@ -50,7 +50,11 @@ class ScamCallScreeningService : CallScreeningService() {
                 respondToCall(callDetails, response)
                 when (decision) {
                     is CallScreenDecision.Allow -> {
-                        CallerIdCoordinator.onIncomingCall(applicationContext, rawNumber)
+                        CallerIdCoordinator.onIncomingCall(
+                            context = applicationContext,
+                            rawNumber = rawNumber,
+                            alreadyAllowedByScreening = true,
+                        )
                     }
                     is CallScreenDecision.Block -> {
                         CallerIdCoordinator.onCallNoLongerRinging(applicationContext)

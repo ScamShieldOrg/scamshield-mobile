@@ -20,6 +20,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -30,6 +31,7 @@ class CallerIdCoordinatorTest {
     private lateinit var callDb: CallScreeningDatabase
     private lateinit var callRepo: CallScreeningRepository
     private val clockMs = AtomicLong(1_750_000_000_000L)
+    private val elapsedClockMs = AtomicLong(10_000L)
 
     private data class PostedNotification(
         val canonicalNumber: String,
@@ -40,6 +42,7 @@ class CallerIdCoordinatorTest {
 
     private val shownOverlays = mutableListOf<CallerIdDisplayContent>()
     private val overlayBlockCallbacks = mutableListOf<() -> Unit>()
+    private val overlayShouldShowCallbacks = mutableListOf<() -> Boolean>()
     private val dismissCount = AtomicInteger(0)
     private val postedNotifications = mutableListOf<PostedNotification>()
     private val onlineCalls = AtomicInteger(0)
@@ -66,15 +69,19 @@ class CallerIdCoordinatorTest {
 
         shownOverlays.clear()
         overlayBlockCallbacks.clear()
+        overlayShouldShowCallbacks.clear()
         dismissCount.set(0)
         postedNotifications.clear()
         onlineCalls.set(0)
         toasts.clear()
+        elapsedClockMs.set(10_000L)
 
         CallerIdCoordinator.executor = Executor { runnable -> runnable.run() }
-        CallerIdCoordinator.overlayPresenter = { _, content, onBlock, _ ->
+        CallerIdCoordinator.elapsedClockMs = { elapsedClockMs.get() }
+        CallerIdCoordinator.overlayPresenter = { _, content, onBlock, _, shouldShow ->
             shownOverlays.add(content)
             overlayBlockCallbacks.add(onBlock)
+            overlayShouldShowCallbacks.add(shouldShow)
             true
         }
         CallerIdCoordinator.overlayDismisser = {
@@ -298,7 +305,8 @@ class CallerIdCoordinatorTest {
             ),
         )
 
-        // Personally blocked number -> skipped
+        // Personally blocked number with call screening READY -> skipped
+        CallerIdCoordinator.blockReadinessProvider = { CallBlockReadiness.READY }
         CallerIdCoordinator.onIncomingCall(context, "+84901234567")
         assertTrue(shownOverlays.isEmpty())
         assertTrue(postedNotifications.isEmpty())
@@ -400,8 +408,10 @@ class CallerIdCoordinatorTest {
         CallerIdDirectoryStore.saveDirectory(context, snapshot)
         assertEquals(1_750_000_123_000L, CallerIdDirectoryStore.getSyncedAtMs(context))
 
-        // Reset in-memory references only (keep disk file) and reload
+        // Reset in-memory references only (keep disk file) and reload under matching fake clock
         CallerIdDirectoryStore.resetForTesting(context = null)
+        clockMs.set(1_750_000_123_000L)
+        CallerIdDirectoryStore.clock = { clockMs.get() }
 
         val blacklistResult = CallerIdDirectoryStore.lookupLocal(context, "+84944555666")
         assertTrue(blacklistResult is LocalLookupResult.CacheHit)
@@ -443,5 +453,255 @@ class CallerIdCoordinatorTest {
         assertEquals(2, onlineCalls.get())
         assertEquals(1, shownOverlays.size)
         assertEquals(1, postedNotifications.size)
+    }
+
+    @Test
+    fun zombieOverlayRaceShouldShowReturnsFalseAfterCallNoLongerRinging() {
+        CallerIdDirectoryStore.saveDirectory(
+            context,
+            CallerIdDirectorySnapshot(
+                blacklistByCanonical = mapOf(
+                    "0901234567" to CallerIdMatch.Blacklist("0901234567", "0901234567", "Lừa đảo"),
+                ),
+                whitelistByCanonical = emptyMap(),
+                syncedAtMs = clockMs.get(),
+            ),
+        )
+
+        CallerIdCoordinator.onIncomingCall(context, "0901234567")
+        assertEquals(1, overlayShouldShowCallbacks.size)
+        assertTrue(overlayShouldShowCallbacks[0].invoke())
+
+        CallerIdCoordinator.onCallNoLongerRinging(context)
+        assertFalse(overlayShouldShowCallbacks[0].invoke())
+    }
+
+    @Test
+    fun ringingSessionTtlExpiryAllowsSameNumberToRetriggerWhenIdleWasMissed() {
+        CallerIdDirectoryStore.saveDirectory(
+            context,
+            CallerIdDirectorySnapshot(
+                blacklistByCanonical = mapOf(
+                    "0901234567" to CallerIdMatch.Blacklist("0901234567", "0901234567", "Lừa đảo"),
+                ),
+                whitelistByCanonical = emptyMap(),
+                syncedAtMs = clockMs.get(),
+            ),
+        )
+
+        CallerIdCoordinator.onIncomingCall(context, "0901234567")
+        assertEquals(1, shownOverlays.size)
+
+        // Within TTL boundary -> still deduplicated
+        elapsedClockMs.addAndGet(CallerIdCoordinator.MAX_RINGING_DEDUP_MS)
+        CallerIdCoordinator.onIncomingCall(context, "+84901234567")
+        assertEquals(1, shownOverlays.size)
+
+        // Past TTL without IDLE -> re-triggers cleanly and dismisses prior overlay
+        elapsedClockMs.addAndGet(1L)
+        CallerIdCoordinator.onIncomingCall(context, "0901234567")
+        assertEquals(2, shownOverlays.size)
+        assertEquals(1, dismissCount.get())
+    }
+
+    @Test
+    fun personallyBlockedNumberOnlySuppressesCallerIdWhenScreeningIsActiveAndReady() {
+        assertTrue(callRepo.setActiveAccount("user:1"))
+        assertEquals(true, callRepo.setNumberBlocked("0901234567", blocked = true, accountKey = "user:1"))
+        CallerIdDirectoryStore.saveDirectory(
+            context,
+            CallerIdDirectorySnapshot(
+                blacklistByCanonical = mapOf(
+                    "0901234567" to CallerIdMatch.Blacklist("0901234567", "0901234567", "Lừa đảo"),
+                ),
+                whitelistByCanonical = emptyMap(),
+                syncedAtMs = clockMs.get(),
+            ),
+        )
+
+        // 1. Call screening disabled -> STILL shows Caller ID even when readiness is READY
+        assertTrue(callRepo.saveConfig(enabled = false, blacklist = listOf("0901234567")))
+        CallerIdCoordinator.blockReadinessProvider = { CallBlockReadiness.READY }
+        CallerIdCoordinator.onIncomingCall(context, "0901234567")
+        assertEquals(1, shownOverlays.size)
+        CallerIdCoordinator.onCallNoLongerRinging(context)
+
+        // Re-enable call screening
+        assertTrue(callRepo.saveConfig(enabled = true, blacklist = listOf("0901234567")))
+
+        // 2. CallBlockReadiness != READY -> STILL shows Caller ID
+        for (notReady in listOf(
+            CallBlockReadiness.MISSING_SCREENING_ROLE,
+            CallBlockReadiness.MISSING_CONTACTS_PERMISSION,
+            CallBlockReadiness.UNAVAILABLE,
+        )) {
+            val beforeCount = shownOverlays.size
+            CallerIdCoordinator.blockReadinessProvider = { notReady }
+            CallerIdCoordinator.onIncomingCall(context, "0901234567")
+            assertEquals("Expected Caller ID when readiness=$notReady", beforeCount + 1, shownOverlays.size)
+            CallerIdCoordinator.onCallNoLongerRinging(context)
+        }
+
+        // 3. alreadyAllowedByScreening == true -> STILL shows Caller ID even when READY
+        CallerIdCoordinator.blockReadinessProvider = { CallBlockReadiness.READY }
+        val beforeAllowed = shownOverlays.size
+        CallerIdCoordinator.onIncomingCall(context, "0901234567", alreadyAllowedByScreening = true)
+        assertEquals(beforeAllowed + 1, shownOverlays.size)
+        CallerIdCoordinator.onCallNoLongerRinging(context)
+
+        // 4. !alreadyAllowedByScreening && enabled && blocked && READY -> SKIPS Caller ID
+        val beforeSkipped = shownOverlays.size
+        CallerIdCoordinator.onIncomingCall(context, "0901234567", alreadyAllowedByScreening = false)
+        assertEquals(beforeSkipped, shownOverlays.size)
+    }
+
+    @Test
+    fun overlayBlockActionRejectsMismatchedOrSignedOutAccountWithoutBlocking() {
+        assertTrue(callRepo.setActiveAccount("user:1"))
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        CallerIdDirectoryStore.saveDirectory(
+            context,
+            CallerIdDirectorySnapshot(
+                blacklistByCanonical = mapOf(
+                    "0901234567" to CallerIdMatch.Blacklist("0901234567", "+84901234567", "Lừa đảo", warningCount = 4L),
+                ),
+                whitelistByCanonical = emptyMap(),
+                syncedAtMs = clockMs.get(),
+            ),
+        )
+        CallerIdCoordinator.notificationPoster = ScamShieldNotificationPublisher::postCallerId
+        CallerIdCoordinator.blockReadinessProvider = { CallBlockReadiness.READY }
+
+        CallerIdCoordinator.onIncomingCall(context, "+84901234567")
+        assertEquals(1, overlayBlockCallbacks.size)
+        assertNotNull(manager.activeNotifications.firstOrNull { it.tag == "caller_id:0901234567" })
+
+        // Switch account to user:2 before clicking block on user:1's overlay
+        assertTrue(callRepo.setActiveAccount("user:2"))
+        overlayBlockCallbacks[0].invoke()
+
+        assertFalse(callRepo.isNumberBlocked("0901234567", "user:2"))
+        assertFalse(callRepo.isNumberBlocked("0901234567", "user:1"))
+        assertNull(manager.activeNotifications.firstOrNull { it.tag == "caller_id:0901234567" })
+        assertEquals(
+            listOf("Phiên đăng nhập đã thay đổi. Vui lòng thực hiện trong ScamShield."),
+            toasts,
+        )
+
+        // Signed out (null active account) -> also rejected without blocking
+        assertTrue(callRepo.setActiveAccount(null))
+        CallerIdCoordinator.onBlockActionFromOverlay(
+            context = context,
+            canonicalNumber = "0901234567",
+            rawNumber = "+84901234567",
+            expectedAccountKey = "user:2",
+        )
+        assertEquals(
+            "Phiên đăng nhập đã thay đổi. Vui lòng thực hiện trong ScamShield.",
+            toasts.last(),
+        )
+    }
+
+    @Test
+    fun onCompleteCallbackFiresExactlyOnceOnEveryExitPath() {
+        CallerIdDirectoryStore.saveDirectory(
+            context,
+            CallerIdDirectorySnapshot(
+                blacklistByCanonical = mapOf(
+                    "0901234567" to CallerIdMatch.Blacklist("0901234567", "0901234567", "Lừa đảo"),
+                ),
+                whitelistByCanonical = emptyMap(),
+                syncedAtMs = clockMs.get(),
+            ),
+        )
+
+        // 1. Cache hit
+        val cacheHitCount = AtomicInteger(0)
+        CallerIdCoordinator.onIncomingCall(context, "0901234567", onComplete = { cacheHitCount.incrementAndGet() })
+        assertEquals(1, cacheHitCount.get())
+
+        // 2. Deduplicated while ringing
+        val dedupCount = AtomicInteger(0)
+        CallerIdCoordinator.onIncomingCall(context, "+84901234567", onComplete = { dedupCount.incrementAndGet() })
+        assertEquals(1, dedupCount.get())
+        CallerIdCoordinator.onCallNoLongerRinging(context)
+
+        // 3. Online miss
+        val missCount = AtomicInteger(0)
+        CallerIdCoordinator.onIncomingCall(context, "0977666555", onComplete = { missCount.incrementAndGet() })
+        assertEquals(1, missCount.get())
+        CallerIdCoordinator.onCallNoLongerRinging(context)
+
+        // 4. Invalid / too-short number
+        val invalidCount = AtomicInteger(0)
+        CallerIdCoordinator.onIncomingCall(context, "12", onComplete = { invalidCount.incrementAndGet() })
+        assertEquals(1, invalidCount.get())
+
+        // 5. Disabled Caller ID
+        CallerIdDirectoryStore.setEnabled(context, false)
+        val disabledCount = AtomicInteger(0)
+        CallerIdCoordinator.onIncomingCall(context, "0901234567", onComplete = { disabledCount.incrementAndGet() })
+        assertEquals(1, disabledCount.get())
+        CallerIdDirectoryStore.setEnabled(context, true)
+
+        // 6. RejectedExecutionException from executor
+        CallerIdCoordinator.executor = Executor { throw RejectedExecutionException("full") }
+        val rejectedCount = AtomicInteger(0)
+        CallerIdCoordinator.onIncomingCall(context, "0901234567", onComplete = { rejectedCount.incrementAndGet() })
+        assertEquals(1, rejectedCount.get())
+    }
+
+    @Test
+    fun directoryStoreIgnoresSnapshotsOlderThanMaxAgeAndClearsCacheWhenBaseUrlChanges() {
+        val baseTime = clockMs.get()
+        CallerIdDirectoryStore.setApiBaseUrl(context, "https://api-a.scamshield.vn/api")
+        val snapshot = CallerIdDirectorySnapshot(
+            blacklistByCanonical = mapOf(
+                "0901234567" to CallerIdMatch.Blacklist("0901234567", "0901234567", "Lừa đảo"),
+            ),
+            whitelistByCanonical = emptyMap(),
+            syncedAtMs = baseTime,
+        )
+        assertTrue(CallerIdDirectoryStore.saveDirectory(context, snapshot))
+        CallerIdDirectoryStore.cacheLiveLookup(
+            "0902223333",
+            CallerIdMatch.Blacklist("0902223333", "0902223333", "Live"),
+            nowMs = baseTime,
+        )
+
+        // Fresh at exact 7-day boundary
+        clockMs.set(baseTime + CallerIdDirectoryStore.DIRECTORY_MAX_AGE_MS)
+        assertTrue(CallerIdDirectoryStore.lookupLocal(context, "0901234567") is LocalLookupResult.CacheHit)
+
+        // Past 7-day TTL -> ignored so caller falls back to online lookup
+        clockMs.set(baseTime + CallerIdDirectoryStore.DIRECTORY_MAX_AGE_MS + 1L)
+        assertEquals(LocalLookupResult.NotCached, CallerIdDirectoryStore.lookupLocal(context, "0901234567"))
+
+        // Backwards clock skew (nowMs < syncedAtMs) -> ignored
+        clockMs.set(baseTime - 1_000L)
+        assertEquals(LocalLookupResult.NotCached, CallerIdDirectoryStore.lookupLocal(context, "0901234567"))
+
+        // Restore clock to fresh time
+        clockMs.set(baseTime + 1_000L)
+        assertTrue(CallerIdDirectoryStore.lookupLocal(context, "0901234567") is LocalLookupResult.CacheHit)
+        assertTrue(CallerIdDirectoryStore.lookupLocal(context, "0902223333") is LocalLookupResult.CacheHit)
+
+        // Same URL without /api suffix -> preserves cache and syncedAtMs
+        CallerIdDirectoryStore.setApiBaseUrl(context, "https://api-a.scamshield.vn")
+        assertEquals(baseTime, CallerIdDirectoryStore.getSyncedAtMs(context))
+        assertTrue(CallerIdDirectoryStore.lookupLocal(context, "0901234567") is LocalLookupResult.CacheHit)
+        assertTrue(CallerIdDirectoryStore.lookupLocal(context, "0902223333") is LocalLookupResult.CacheHit)
+
+        // Changing base URL -> clears directoryRef, disk file, syncedAtMs, and liveLookupCache
+        CallerIdDirectoryStore.setApiBaseUrl(context, "https://api-b.scamshield.vn/api")
+        assertEquals("https://api-b.scamshield.vn", CallerIdDirectoryStore.resolveApiBaseUrl(context))
+        assertEquals(0L, CallerIdDirectoryStore.getSyncedAtMs(context))
+        assertEquals(LocalLookupResult.NotCached, CallerIdDirectoryStore.lookupLocal(context, "0901234567"))
+        assertEquals(LocalLookupResult.NotCached, CallerIdDirectoryStore.lookupLocal(context, "0902223333"))
+
+        // Confirm disk file was also deleted (reload from disk returns null)
+        CallerIdDirectoryStore.resetForTesting(context = null)
+        CallerIdDirectoryStore.clock = { baseTime + 1_000L }
+        assertNull(CallerIdDirectoryStore.loadDirectory(context))
     }
 }

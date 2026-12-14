@@ -257,9 +257,6 @@ class _FakeAddBlockedGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> openOverlaySettings() async => true;
-
-  @override
   Future<bool> configureCallerId({
     required String apiBaseUrl,
     bool triggerSync = true,

@@ -555,16 +555,6 @@ class MainActivity : FlutterActivity() {
                         val appCtx = applicationContext
                         runCallScreeningIo(result, fallbackOnError = { false }) {
                             PostCallConfigStore.save(appCtx, enabled, apiBaseUrl)
-                            if (apiBaseUrl.isNotBlank()) {
-                                CallerIdDirectoryStore.setApiBaseUrl(appCtx, apiBaseUrl)
-                            }
-                            if (callerIdEnabled != null) {
-                                CallerIdDirectoryStore.setEnabled(appCtx, callerIdEnabled)
-                                if (callerIdEnabled) {
-                                    CallerIdSyncWorker.schedulePeriodicSync(appCtx)
-                                    CallerIdSyncWorker.enqueueImmediateSync(appCtx)
-                                }
-                            }
                             var ok = true
                             if (historyTtlDays != null) {
                                 val saved = callScreeningRepository.setAnalyzedHistoryTtlDays(historyTtlDays)
@@ -575,6 +565,15 @@ class MainActivity : FlutterActivity() {
                             }
                             if (autoBlockOnScam != null) {
                                 ok = ok && callScreeningRepository.setAutoBlockOnScam(autoBlockOnScam)
+                            }
+                            if (ok && callerIdEnabled != null) {
+                                CallerIdDirectoryStore.setEnabled(appCtx, callerIdEnabled)
+                                if (callerIdEnabled) {
+                                    CallerIdSyncWorker.schedulePeriodicSync(appCtx)
+                                    CallerIdSyncWorker.enqueueImmediateSyncIfStale(appCtx)
+                                } else {
+                                    CallerIdSyncWorker.cancelSync(appCtx)
+                                }
                             }
                             ok
                         }
@@ -824,10 +823,6 @@ class MainActivity : FlutterActivity() {
                         result.success(permissionCoordinator.openCallScreeningSettings())
                     }
 
-                    "openOverlaySettings" -> {
-                        result.success(permissionCoordinator.openOverlaySettings())
-                    }
-
                     "configureCallerId" -> {
                         val args = call.arguments as? Map<*, *>
                         val apiBaseUrl = args?.get("apiBaseUrl") as? String
@@ -837,9 +832,13 @@ class MainActivity : FlutterActivity() {
                             if (!apiBaseUrl.isNullOrBlank()) {
                                 CallerIdDirectoryStore.setApiBaseUrl(appCtx, apiBaseUrl)
                             }
-                            CallerIdSyncWorker.schedulePeriodicSync(appCtx)
-                            if (triggerSync && CallerIdDirectoryStore.isEnabled(appCtx)) {
-                                CallerIdSyncWorker.enqueueImmediateSync(appCtx)
+                            if (CallerIdDirectoryStore.isEnabled(appCtx)) {
+                                CallerIdSyncWorker.schedulePeriodicSync(appCtx)
+                                if (triggerSync) {
+                                    CallerIdSyncWorker.enqueueImmediateSyncIfStale(appCtx)
+                                }
+                            } else {
+                                CallerIdSyncWorker.cancelSync(appCtx)
                             }
                             true
                         }

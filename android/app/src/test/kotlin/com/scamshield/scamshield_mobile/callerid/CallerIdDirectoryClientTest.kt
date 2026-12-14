@@ -6,6 +6,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class CallerIdDirectoryClientTest {
     @Test
@@ -310,5 +314,291 @@ class CallerIdDirectoryClientTest {
             },
         )
         assertEquals(OnlineLookupOutcome.Failed, partialFailure)
+    }
+
+    @Test
+    fun fetchDirectoryFailsClosedOnHtmlMalformedJsonIsSuccessFalseMissingArrayAndMidPaginationFailure() {
+        val validBlacklistPage0 = """
+            {
+              "isSuccess": true,
+              "data": {
+                "data": [{"resourceType": "PHONE", "title": "0901111111", "categoryName": "A", "warningCount": 1}],
+                "currentPage": 0,
+                "hasNext": true
+              }
+            }
+        """.trimIndent()
+        val validBlacklistSingle = """
+            {
+              "isSuccess": true,
+              "data": {
+                "data": [{"resourceType": "PHONE", "title": "0901111111", "categoryName": "A", "warningCount": 1}],
+                "currentPage": 0,
+                "hasNext": false
+              }
+            }
+        """.trimIndent()
+        val validWhitelistPage0 = """
+            {
+              "isSuccess": true,
+              "data": {
+                "data": [{"name": "Org A", "officialHotlines": ["19001111"]}],
+                "currentPage": 0,
+                "hasNext": true
+              }
+            }
+        """.trimIndent()
+        val validWhitelistSingle = """
+            {
+              "isSuccess": true,
+              "data": {
+                "data": [{"name": "Org A", "officialHotlines": ["19001111"]}],
+                "currentPage": 0,
+                "hasNext": false
+              }
+            }
+        """.trimIndent()
+
+        // HTTP 200 HTML response -> fail-closed
+        assertNull(
+            CallerIdDirectoryClient.fetchDirectoryInternal(
+                apiBaseUrl = "https://api.scamshield.vn",
+                httpGet = { _, _ -> "<html><body>502 Bad Gateway</body></html>" },
+            ),
+        )
+
+        // Malformed JSON -> fail-closed
+        assertNull(
+            CallerIdDirectoryClient.fetchDirectoryInternal(
+                apiBaseUrl = "https://api.scamshield.vn",
+                httpGet = { _, _ -> "{truncated json" },
+            ),
+        )
+
+        // isSuccess: false -> fail-closed
+        assertNull(
+            CallerIdDirectoryClient.fetchDirectoryInternal(
+                apiBaseUrl = "https://api.scamshield.vn",
+                httpGet = { _, _ -> """{"isSuccess": false, "data": {"data": [], "hasNext": false}}""" },
+            ),
+        )
+
+        // Missing data.data array -> fail-closed
+        assertNull(
+            CallerIdDirectoryClient.fetchDirectoryInternal(
+                apiBaseUrl = "https://api.scamshield.vn",
+                httpGet = { _, _ -> """{"isSuccess": true, "data": {"currentPage": 0, "hasNext": false}}""" },
+            ),
+        )
+
+        // Mid-pagination blacklist page=1 returns null -> fail-closed
+        assertNull(
+            CallerIdDirectoryClient.fetchDirectoryInternal(
+                apiBaseUrl = "https://api.scamshield.vn",
+                httpGet = { url, _ ->
+                    when {
+                        url.contains("/resources/blacklist") && url.contains("page=0") -> validBlacklistPage0
+                        url.contains("/resources/blacklist") && url.contains("page=1") -> null
+                        url.contains("/resources/whitelist") -> validWhitelistSingle
+                        else -> null
+                    }
+                },
+            ),
+        )
+
+        // Mid-pagination blacklist page=1 returns malformed JSON -> fail-closed
+        assertNull(
+            CallerIdDirectoryClient.fetchDirectoryInternal(
+                apiBaseUrl = "https://api.scamshield.vn",
+                httpGet = { url, _ ->
+                    when {
+                        url.contains("/resources/blacklist") && url.contains("page=0") -> validBlacklistPage0
+                        url.contains("/resources/blacklist") && url.contains("page=1") -> "not-json"
+                        url.contains("/resources/whitelist") -> validWhitelistSingle
+                        else -> null
+                    }
+                },
+            ),
+        )
+
+        // Mid-pagination whitelist page=1 fails -> fail-closed
+        assertNull(
+            CallerIdDirectoryClient.fetchDirectoryInternal(
+                apiBaseUrl = "https://api.scamshield.vn",
+                httpGet = { url, _ ->
+                    when {
+                        url.contains("/resources/blacklist") -> validBlacklistSingle
+                        url.contains("/resources/whitelist") && url.contains("page=0") -> validWhitelistPage0
+                        url.contains("/resources/whitelist") && url.contains("page=1") ->
+                            """{"isSuccess": false, "data": {"data": [], "hasNext": false}}"""
+                        else -> null
+                    }
+                },
+            ),
+        )
+    }
+
+    @Test
+    fun lookupOnlineReturnsImmediatelyOnBlacklistMatchWithoutWaitingForStalledWhitelist() {
+        val exactBlacklist = """
+            {
+              "isSuccess": true,
+              "data": {
+                "data": [
+                  {
+                    "resourceType": "PHONE",
+                    "title": "0901234567",
+                    "categoryName": "Giả mạo công an",
+                    "warningCount": 10
+                  }
+                ],
+                "hasNext": false
+              }
+            }
+        """.trimIndent()
+        val whitelistBlockLatch = CountDownLatch(1)
+        val startNs = System.nanoTime()
+
+        val outcome = CallerIdDirectoryClient.lookupOnlineWithOutcomeInternal(
+            apiBaseUrl = "https://api.scamshield.vn",
+            rawNumber = "0901234567",
+            timeoutMs = 2_000,
+            httpGet = { url, _ ->
+                if (url.contains("/resources/blacklist")) {
+                    exactBlacklist
+                } else {
+                    try {
+                        whitelistBlockLatch.await(3, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                    null
+                }
+            },
+        )
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+        whitelistBlockLatch.countDown()
+
+        assertTrue(outcome is OnlineLookupOutcome.Matched)
+        assertTrue((outcome as OnlineLookupOutcome.Matched).match is CallerIdMatch.Blacklist)
+        assertTrue("Expected early blacklist return (<800ms), got ${elapsedMs}ms", elapsedMs < 800L)
+    }
+
+    @Test
+    fun lookupOnlineRespectsSingleSharedDeadlineWhenBothEndpointsStall() {
+        val stallLatch = CountDownLatch(1)
+        val timeoutMs = 200
+        val startNs = System.nanoTime()
+
+        val outcome = CallerIdDirectoryClient.lookupOnlineWithOutcomeInternal(
+            apiBaseUrl = "https://api.scamshield.vn",
+            rawNumber = "0988111222",
+            timeoutMs = timeoutMs,
+            httpGet = { _, _ ->
+                try {
+                    stallLatch.await(5, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                null
+            },
+        )
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+        stallLatch.countDown()
+
+        assertEquals(OnlineLookupOutcome.Failed, outcome)
+        // waitBudgetMs = 200 + 300 = 500ms; shared deadline must not double to ~1000ms
+        assertTrue("Expected shared deadline (<850ms), got ${elapsedMs}ms", elapsedMs < 850L)
+    }
+
+    @Test
+    fun lookupOnlineReturnsFailedWhenHasNextIsTrueWithoutExactMatchAndUsesPageSize25() {
+        val requestedUrls = mutableListOf<String>()
+        val pageNoMatchHasNext = """{"isSuccess": true, "data": {"data": [], "hasNext": true}}"""
+        val pageNoMatchFinal = """{"isSuccess": true, "data": {"data": [], "hasNext": false}}"""
+
+        val blacklistHasNextOutcome = CallerIdDirectoryClient.lookupOnlineWithOutcomeInternal(
+            apiBaseUrl = "https://api.scamshield.vn",
+            rawNumber = "0988333444",
+            httpGet = { url, _ ->
+                synchronized(requestedUrls) { requestedUrls.add(url) }
+                if (url.contains("/resources/blacklist")) pageNoMatchHasNext else pageNoMatchFinal
+            },
+        )
+        assertEquals(OnlineLookupOutcome.Failed, blacklistHasNextOutcome)
+        assertTrue(requestedUrls.all { it.contains("size=25") })
+
+        val whitelistHasNextOutcome = CallerIdDirectoryClient.lookupOnlineWithOutcomeInternal(
+            apiBaseUrl = "https://api.scamshield.vn",
+            rawNumber = "0988333444",
+            httpGet = { url, _ ->
+                if (url.contains("/resources/whitelist")) pageNoMatchHasNext else pageNoMatchFinal
+            },
+        )
+        assertEquals(OnlineLookupOutcome.Failed, whitelistHasNextOutcome)
+    }
+
+    @Test
+    fun securityHardeningRejectsCleartextHttpOversizedBodiesAndStripsQueryPiiFromLogs() {
+        val calls = AtomicInteger(0)
+        val cleartextLookup = CallerIdDirectoryClient.lookupOnlineWithOutcomeInternal(
+            apiBaseUrl = "http://api.scamshield.vn",
+            rawNumber = "0901234567",
+            allowCleartext = false,
+            httpGet = { _, _ ->
+                calls.incrementAndGet()
+                """{"isSuccess": true, "data": {"data": [], "hasNext": false}}"""
+            },
+        )
+        assertEquals(OnlineLookupOutcome.Failed, cleartextLookup)
+        assertEquals(0, calls.get())
+
+        val cleartextSync = CallerIdDirectoryClient.fetchDirectoryInternal(
+            apiBaseUrl = "http://api.scamshield.vn",
+            allowCleartext = false,
+            httpGet = { _, _ ->
+                calls.incrementAndGet()
+                """{"isSuccess": true, "data": {"data": [], "hasNext": false}}"""
+            },
+        )
+        assertNull(cleartextSync)
+        assertEquals(0, calls.get())
+
+        assertTrue(CallerIdDirectoryClient.isAllowedUrl("https://api.scamshield.vn/api/resources/blacklist", allowCleartext = false))
+        assertFalse(CallerIdDirectoryClient.isAllowedUrl("http://api.scamshield.vn/api/resources/blacklist", allowCleartext = false))
+        assertTrue(CallerIdDirectoryClient.isAllowedUrl("http://10.0.2.2:8080/api/resources/blacklist", allowCleartext = true))
+        assertFalse(CallerIdDirectoryClient.isAllowedUrl("file:///etc/passwd", allowCleartext = true))
+        assertFalse(CallerIdDirectoryClient.isAllowedUrl("ftp://api.scamshield.vn/file", allowCleartext = true))
+
+        // Oversized response body exceeds MAX_LOOKUP_RESPONSE_BYTES
+        val oversizedBody = "x".repeat(CallerIdDirectoryClient.MAX_LOOKUP_RESPONSE_BYTES + 1)
+        val emptyPage = """{"isSuccess": true, "data": {"data": [], "hasNext": false}}"""
+        val oversizedOutcome = CallerIdDirectoryClient.lookupOnlineWithOutcomeInternal(
+            apiBaseUrl = "https://api.scamshield.vn",
+            rawNumber = "0901234567",
+            httpGet = { url, _ ->
+                if (url.contains("/resources/blacklist")) oversizedBody else emptyPage
+            },
+        )
+        assertEquals(OnlineLookupOutcome.Failed, oversizedOutcome)
+
+        // Direct bounded stream reader check
+        val exactPayload = "a".repeat(128)
+        assertEquals(
+            exactPayload,
+            CallerIdDirectoryClient.readBoundedUtf8(ByteArrayInputStream(exactPayload.toByteArray()), 128),
+        )
+        val tooLargePayload = "a".repeat(129)
+        assertNull(
+            CallerIdDirectoryClient.readBoundedUtf8(ByteArrayInputStream(tooLargePayload.toByteArray()), 128),
+        )
+
+        // Log sanitizer strips query params (phone number PII) and host
+        val sanitized = CallerIdDirectoryClient.sanitizeUrlForLog(
+            "https://api.scamshield.vn/api/resources/blacklist?resourceType=PHONE&keyword=901234567&page=0&size=25",
+        )
+        assertEquals("/api/resources/blacklist", sanitized)
+        assertFalse(sanitized.contains("901234567"))
+        assertFalse(sanitized.contains("keyword"))
     }
 }

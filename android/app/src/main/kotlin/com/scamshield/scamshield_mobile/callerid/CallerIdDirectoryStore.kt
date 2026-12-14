@@ -2,11 +2,14 @@ package com.scamshield.scamshield_mobile.callerid
 
 import android.content.Context
 import android.util.Log
+import androidx.core.util.AtomicFile
 import com.scamshield.scamshield_mobile.call.CallNumberMatcher
 import com.scamshield.scamshield_mobile.voip.PostCallConfigStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -21,6 +24,7 @@ object CallerIdDirectoryStore {
     private const val DIRECTORY_TMP_FILE_NAME = "caller_id_directory.json.tmp"
     const val HIT_CACHE_TTL_MS = 10L * 60L * 1000L
     const val MISS_CACHE_TTL_MS = 2L * 60L * 1000L
+    const val DIRECTORY_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L
     private const val MAX_LIVE_CACHE_ENTRIES = 256
 
     private data class CachedLookup(
@@ -53,11 +57,23 @@ object CallerIdDirectoryStore {
     fun setApiBaseUrl(context: Context, apiBaseUrl: String?) {
         val cleaned = apiBaseUrl?.trim().orEmpty()
         if (cleaned.isEmpty()) return
-        context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_API_BASE_URL, PostCallConfigStore.stripApiSuffix(cleaned))
-            .apply()
+        val normalized = PostCallConfigStore.stripApiSuffix(cleaned)
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val previous = resolveApiBaseUrl(appContext)
+        val changed = previous.isNotEmpty() && !previous.equals(normalized, ignoreCase = true)
+        val editor = prefs.edit().putString(KEY_API_BASE_URL, normalized)
+        if (changed) {
+            synchronized(fileLock) {
+                directoryRef.set(null)
+                diskLoaded.set(false)
+                AtomicFile(File(appContext.filesDir, DIRECTORY_FILE_NAME)).delete()
+                File(appContext.filesDir, DIRECTORY_TMP_FILE_NAME).delete()
+            }
+            liveLookupCache.clear()
+            editor.putLong(KEY_SYNCED_AT_MS, 0L)
+        }
+        editor.apply()
     }
 
     fun resolveApiBaseUrl(context: Context): String {
@@ -70,7 +86,12 @@ object CallerIdDirectoryStore {
         if (stored.isNotEmpty()) {
             return PostCallConfigStore.stripApiSuffix(stored)
         }
-        return PostCallConfigStore.load(appContext).apiBaseUrl
+        val fallback = PostCallConfigStore.load(appContext).apiBaseUrl.trim()
+        return if (fallback.isNotEmpty()) {
+            PostCallConfigStore.stripApiSuffix(fallback)
+        } else {
+            ""
+        }
     }
 
     fun getSyncedAtMs(context: Context): Long {
@@ -94,18 +115,22 @@ object CallerIdDirectoryStore {
         }
     }
 
-    fun saveDirectory(context: Context, snapshot: CallerIdDirectorySnapshot) {
+    fun saveDirectory(context: Context, snapshot: CallerIdDirectorySnapshot): Boolean {
         val appContext = context.applicationContext
-        synchronized(fileLock) {
-            writeSnapshotToDiskLocked(appContext, snapshot)
+        val persisted = synchronized(fileLock) {
+            val ok = writeSnapshotToDiskLocked(appContext, snapshot)
             directoryRef.set(snapshot)
             diskLoaded.set(true)
+            ok
         }
         liveLookupCache.clear()
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(KEY_SYNCED_AT_MS, snapshot.syncedAtMs)
-            .apply()
+        if (persisted) {
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_SYNCED_AT_MS, snapshot.syncedAtMs)
+                .apply()
+        }
+        return persisted
     }
 
     fun cacheLiveLookup(
@@ -130,7 +155,11 @@ object CallerIdDirectoryStore {
             return LocalLookupResult.NotCached
         }
         val nowMs = clock()
-        val snapshot = loadDirectory(context)
+        val rawSnapshot = loadDirectory(context)
+        val snapshot = rawSnapshot?.takeUnless { loaded ->
+            loaded.syncedAtMs > 0L &&
+                (nowMs - loaded.syncedAtMs > DIRECTORY_MAX_AGE_MS || nowMs < loaded.syncedAtMs)
+        }
         val dirBlacklist = snapshot?.blacklistByCanonical?.get(canonical)
         if (dirBlacklist != null) {
             return LocalLookupResult.CacheHit(dirBlacklist)
@@ -161,7 +190,7 @@ object CallerIdDirectoryStore {
             diskLoaded.set(false)
             if (context != null) {
                 val appContext = context.applicationContext
-                File(appContext.filesDir, DIRECTORY_FILE_NAME).delete()
+                AtomicFile(File(appContext.filesDir, DIRECTORY_FILE_NAME)).delete()
                 File(appContext.filesDir, DIRECTORY_TMP_FILE_NAME).delete()
                 appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
@@ -199,7 +228,7 @@ object CallerIdDirectoryStore {
     private fun writeSnapshotToDiskLocked(
         appContext: Context,
         snapshot: CallerIdDirectorySnapshot,
-    ) {
+    ): Boolean {
         val root = JSONObject().apply {
             put("syncedAtMs", snapshot.syncedAtMs)
             put(
@@ -236,25 +265,34 @@ object CallerIdDirectoryStore {
                 },
             )
         }
-        val targetFile = File(appContext.filesDir, DIRECTORY_FILE_NAME)
-        val tmpFile = File(appContext.filesDir, DIRECTORY_TMP_FILE_NAME)
-        try {
-            tmpFile.writeText(root.toString(), Charsets.UTF_8)
-            if (!tmpFile.renameTo(targetFile)) {
-                targetFile.writeText(root.toString(), Charsets.UTF_8)
-                tmpFile.delete()
-            }
+        val payload = root.toString().toByteArray(Charsets.UTF_8)
+        val atomicFile = AtomicFile(File(appContext.filesDir, DIRECTORY_FILE_NAME))
+        var outputStream: FileOutputStream? = null
+        return try {
+            outputStream = atomicFile.startWrite()
+            outputStream.write(payload)
+            atomicFile.finishWrite(outputStream)
+            true
         } catch (error: Exception) {
+            if (outputStream != null) {
+                atomicFile.failWrite(outputStream)
+            }
             Log.w(TAG, "WRITE_DIRECTORY_FAILED: ${error.message}")
-            tmpFile.delete()
+            false
         }
     }
 
     private fun readSnapshotFromDiskLocked(appContext: Context): CallerIdDirectorySnapshot? {
-        val file = File(appContext.filesDir, DIRECTORY_FILE_NAME)
-        if (!file.exists()) return null
+        val atomicFile = AtomicFile(File(appContext.filesDir, DIRECTORY_FILE_NAME))
+        val raw = try {
+            atomicFile.readFully().toString(Charsets.UTF_8)
+        } catch (_: FileNotFoundException) {
+            return null
+        } catch (error: Exception) {
+            Log.w(TAG, "READ_DIRECTORY_FAILED: ${error.message}")
+            return null
+        }
         return try {
-            val raw = file.readText(Charsets.UTF_8)
             val root = JSONObject(raw)
             val syncedAtMs = root.optLong("syncedAtMs", 0L)
             val blacklistMap = LinkedHashMap<String, CallerIdMatch.Blacklist>()

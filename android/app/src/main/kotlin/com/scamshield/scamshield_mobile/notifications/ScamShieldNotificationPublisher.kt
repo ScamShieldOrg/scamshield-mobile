@@ -940,7 +940,7 @@ internal class ScamShieldNotificationCoordinator(
             val nowWallMs = wallClockMs()
             val activeSnapshots = activeNotificationsProvider(manager)
             val postSequence = nextPostSequenceLocked(activeSnapshots)
-            val normalizedCanonical = canonicalNumber.trim().ifEmpty {
+            val normalizedCanonical = CallNumberMatcher.normalize(canonicalNumber).ifEmpty {
                 CallNumberMatcher.normalize(displayNumber)
             }
             val tagKey = normalizedCanonical.ifEmpty { "unknown" }
@@ -1004,7 +1004,9 @@ internal class ScamShieldNotificationCoordinator(
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
                 builder.addAction(
-                    NotificationCompat.Action.Builder(0, "Chặn số này", blockPendingIntent).build(),
+                    NotificationCompat.Action.Builder(0, "Chặn số này", blockPendingIntent)
+                        .setAuthenticationRequired(true)
+                        .build(),
                 )
             }
 

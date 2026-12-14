@@ -28,6 +28,10 @@ import kotlin.math.abs
 
 object CallerIdOverlayManager {
     private const val TAG = "ScamShieldCallerId"
+    const val AUTO_DISMISS_DELAY_MS = 60_000L
+    private const val MAX_OVERLAY_WIDTH_DP = 460
+    private const val FALLBACK_STATUS_BAR_DP = 28
+    private const val FALLBACK_OVERLAY_HEIGHT_DP = 220
     private const val BLACKLIST_START_COLOR = 0xFFB91C1C.toInt()
     private const val BLACKLIST_END_COLOR = 0xFF7F1D1D.toInt()
     private const val BLACKLIST_PILL_COLOR = 0xFFEF4444.toInt()
@@ -43,6 +47,7 @@ object CallerIdOverlayManager {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val overlayGeneration = AtomicLong(0L)
     private var activeOverlayView: View? = null
+    private var pendingAutoDismissRunnable: Runnable? = null
 
     fun canDrawOverlays(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -57,6 +62,7 @@ object CallerIdOverlayManager {
         content: CallerIdDisplayContent,
         onBlockClick: () -> Unit,
         onDismissClick: () -> Unit,
+        shouldShow: () -> Boolean = { true },
     ): Boolean {
         val appContext = context.applicationContext
         if (!canDrawOverlays(appContext)) {
@@ -65,7 +71,7 @@ object CallerIdOverlayManager {
         }
         val generation = overlayGeneration.incrementAndGet()
         runOnMain {
-            if (overlayGeneration.get() != generation) {
+            if (overlayGeneration.get() != generation || !shouldShow()) {
                 return@runOnMain
             }
             if (!canDrawOverlays(appContext)) {
@@ -73,7 +79,6 @@ object CallerIdOverlayManager {
             }
             val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                 ?: return@runOnMain
-            removeActiveViewOnMain(windowManager)
 
             val params = createLayoutParams(appContext)
             val rootView = buildOverlayView(
@@ -84,9 +89,14 @@ object CallerIdOverlayManager {
                 onBlockClick = onBlockClick,
                 onDismissClick = onDismissClick,
             )
+            if (overlayGeneration.get() != generation || !shouldShow()) {
+                return@runOnMain
+            }
+            removeActiveViewOnMain(windowManager)
             try {
                 windowManager.addView(rootView, params)
                 activeOverlayView = rootView
+                scheduleAutoDismissOnMain(appContext, generation)
             } catch (error: Exception) {
                 Log.w(TAG, "OVERLAY_ADD_FAILED: ${error.message}")
                 activeOverlayView = null
@@ -99,13 +109,36 @@ object CallerIdOverlayManager {
         val appContext = context.applicationContext
         overlayGeneration.incrementAndGet()
         runOnMain {
+            cancelPendingAutoDismissOnMain()
             val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                 ?: return@runOnMain
             removeActiveViewOnMain(windowManager)
         }
     }
 
+    private fun cancelPendingAutoDismissOnMain() {
+        val existing = pendingAutoDismissRunnable ?: return
+        pendingAutoDismissRunnable = null
+        mainHandler.removeCallbacks(existing)
+    }
+
+    private fun scheduleAutoDismissOnMain(appContext: Context, generation: Long) {
+        cancelPendingAutoDismissOnMain()
+        val runnable = Runnable {
+            pendingAutoDismissRunnable = null
+            if (overlayGeneration.get() != generation) {
+                return@Runnable
+            }
+            val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+                ?: return@Runnable
+            removeActiveViewOnMain(windowManager)
+        }
+        pendingAutoDismissRunnable = runnable
+        mainHandler.postDelayed(runnable, AUTO_DISMISS_DELAY_MS)
+    }
+
     private fun removeActiveViewOnMain(windowManager: WindowManager) {
+        cancelPendingAutoDismissOnMain()
         val view = activeOverlayView ?: return
         activeOverlayView = null
         try {
@@ -130,15 +163,22 @@ object CallerIdOverlayManager {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
             WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        val screenWidth = context.resources.displayMetrics.widthPixels
+        val cappedWidth = if (screenWidth > 0) {
+            minOf(screenWidth, dp(context, MAX_OVERLAY_WIDTH_DP))
+        } else {
+            WindowManager.LayoutParams.MATCH_PARENT
+        }
+        val minY = resolveStatusBarHeight(context)
         return WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
+            cappedWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             windowType,
             flags,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(context, 96)
+            y = dp(context, 96).coerceAtLeast(minY)
         }
     }
 
@@ -174,6 +214,7 @@ object CallerIdOverlayManager {
             orientation = LinearLayout.VERTICAL
             background = cardBackground
             elevation = dp(context, 12).toFloat()
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             val pad = dp(context, 16)
             setPadding(pad, dp(context, 14), pad, pad)
             layoutParams = FrameLayout.LayoutParams(
@@ -204,10 +245,18 @@ object CallerIdOverlayManager {
             )
         }
 
-        val closeButtonSize = dp(context, 32)
-        val closeButton = TextView(context).apply {
-            text = "✕"
+        val closeTouchSize = dp(context, 48)
+        val closeVisualSize = dp(context, 32)
+        val closeButton = FrameLayout(context).apply {
             contentDescription = "Đóng"
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(closeTouchSize, closeTouchSize)
+            setOnClickListener { onDismissClick() }
+        }
+        val closeVisual = TextView(context).apply {
+            text = "✕"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -216,9 +265,13 @@ object CallerIdOverlayManager {
                 shape = GradientDrawable.OVAL
                 setColor(TRANSLUCENT_WHITE_15)
             }
-            layoutParams = LinearLayout.LayoutParams(closeButtonSize, closeButtonSize)
-            setOnClickListener { onDismissClick() }
+            layoutParams = FrameLayout.LayoutParams(
+                closeVisualSize,
+                closeVisualSize,
+                Gravity.CENTER,
+            )
         }
+        closeButton.addView(closeVisual)
 
         topRow.addView(brandLabel)
         topRow.addView(closeButton)
@@ -415,12 +468,12 @@ object CallerIdOverlayManager {
         params: WindowManager.LayoutParams,
     ) {
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-        val maxY = (context.resources.displayMetrics.heightPixels - dp(context, 160)).coerceAtLeast(0)
+        val minY = resolveStatusBarHeight(context)
         var initialY = 0
         var initialTouchY = 0f
         var dragging = false
 
-        dragHandle.setOnTouchListener { _, event ->
+        dragHandle.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialY = params.y
@@ -435,7 +488,11 @@ object CallerIdOverlayManager {
                         dragging = true
                     }
                     if (dragging) {
-                        params.y = (initialY + deltaY).coerceIn(0, maxY)
+                        val overlayHeight = overlayRoot.height.takeIf { it > 0 }
+                            ?: dp(context, FALLBACK_OVERLAY_HEIGHT_DP)
+                        val maxY = (overlayRoot.resources.displayMetrics.heightPixels - overlayHeight)
+                            .coerceAtLeast(minY)
+                        params.y = (initialY + deltaY).coerceIn(minY, maxY)
                         try {
                             windowManager.updateViewLayout(overlayRoot, params)
                         } catch (_: Exception) {
@@ -444,13 +501,26 @@ object CallerIdOverlayManager {
                     true
                 }
 
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
+                    if (!dragging) {
+                        v.performClick()
+                    }
+                    dragging
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
                     dragging
                 }
 
                 else -> false
             }
         }
+    }
+
+    private fun resolveStatusBarHeight(context: Context): Int {
+        val resourceId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val height = if (resourceId > 0) context.resources.getDimensionPixelSize(resourceId) else 0
+        return if (height > 0) height else dp(context, FALLBACK_STATUS_BAR_DP)
     }
 
     private fun runOnMain(block: () -> Unit) {

@@ -140,6 +140,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   bool _replayingDeferredAction = false;
   bool _openingBlockedHistory = false;
   bool _openingSmsAnalysis = false;
+  bool _callerIdConfigured = false;
   bool _hasSyncedCallAuth = false;
   String? _lastSyncedAccountKey;
   String? _lastSyncedAccessToken;
@@ -202,7 +203,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     _subscribeCallEvents();
     _subscribeSmsEvents();
     _subscribeShareCheckEvents();
-    unawaited(_configureNativeCallerId());
+    _configureNativeCallerIdIfPermitted();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _consumePendingShare();
       _consumePendingOpenCall();
@@ -213,14 +214,16 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   @override
   void didUpdateWidget(covariant ScamShieldApp oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var shouldCheckCallerId = false;
     if (oldWidget.callAnalysisGateway != widget.callAnalysisGateway) {
       _hasSyncedCallAuth = false;
       _lastSyncedAccountKey = null;
       _lastSyncedAccessToken = null;
       _lastSyncedApiBase = null;
+      _callerIdConfigured = false;
+      shouldCheckCallerId = true;
       _callEventSub?.cancel();
       _subscribeCallEvents();
-      unawaited(_configureNativeCallerId());
       _syncNativeCallAuth(_authState);
     }
     if (oldWidget.smsAnalysisGateway != widget.smsAnalysisGateway) {
@@ -238,6 +241,8 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       _syncNativeSmsAuth(_authState);
     }
     if (oldWidget.permissionGateway != widget.permissionGateway) {
+      _callerIdConfigured = false;
+      shouldCheckCallerId = true;
       _permissionController.removeListener(_onPermissionStateChanged);
       _permissionController.dispose();
       _permissionController = AndroidPermissionController(
@@ -245,6 +250,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       );
       _permissionController.addListener(_onPermissionStateChanged);
       _permissionController.initialize();
+    }
+    if (shouldCheckCallerId) {
+      _configureNativeCallerIdIfPermitted();
     }
     if (oldWidget.shareCheckGateway != widget.shareCheckGateway) {
       _shareEventSub?.cancel();
@@ -290,6 +298,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   void _onPermissionStateChanged() {
+    _configureNativeCallerIdIfPermitted();
     _replayDeferredLaunchActionIfReady();
   }
 
@@ -795,6 +804,20 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     } catch (_) {
       return false;
     }
+  }
+
+  void _configureNativeCallerIdIfPermitted() {
+    final permSnapshot = _permissionController.snapshot;
+    if (permSnapshot == null ||
+        permSnapshot.requiresTermsGate ||
+        _permissionController.requiresTermsGate) {
+      return;
+    }
+    if (_callerIdConfigured) {
+      return;
+    }
+    _callerIdConfigured = true;
+    unawaited(_configureNativeCallerId());
   }
 
   Future<void> _configureNativeCallerId() async {
