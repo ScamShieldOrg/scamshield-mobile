@@ -15,6 +15,9 @@ data class SmsWatcherSettings(
     val smsEnabled: Boolean,
     val zaloEnabled: Boolean,
     val zaloWhitelist: List<String>,
+    val autoUnwatchOnScam: Boolean = false,
+    val notificationIntervalMinutes: Int = SmsNotificationInterval.ALL.minutes,
+    val lastDigestAtMs: Long = 0L,
 )
 
 data class WatchedSenderInput(
@@ -112,6 +115,11 @@ class SmsAnalysisRepository internal constructor(
                 smsEnabled = stored.smsEnabled,
                 zaloEnabled = stored.zaloEnabled,
                 zaloWhitelist = splitCsv(stored.zaloWhitelistCsv),
+                autoUnwatchOnScam = stored.autoUnwatchOnScam,
+                notificationIntervalMinutes = SmsNotificationInterval
+                    .fromMinutes(stored.notificationIntervalMinutes)
+                    .minutes,
+                lastDigestAtMs = stored.lastDigestAtMs,
             )
         }
     }
@@ -120,6 +128,8 @@ class SmsAnalysisRepository internal constructor(
         smsEnabled: Boolean,
         zaloEnabled: Boolean,
         zaloWhitelist: List<String>,
+        autoUnwatchOnScam: Boolean? = null,
+        notificationIntervalMinutes: Int? = null,
         accountKey: String? = getActiveAccountKey(),
     ): Boolean {
         return try {
@@ -132,10 +142,35 @@ class SmsAnalysisRepository internal constructor(
                 .joinToString(",")
             database.runInTransaction {
                 val old = dao.getSettings(key)
-                if ((old?.smsEnabled ?: true) != smsEnabled)
-                    Outbox.write(database,key,"SETTINGS","sms",if(smsEnabled) "1" else "0")
-                if ((old?.zaloEnabled ?: false) != zaloEnabled)
-                    Outbox.write(database,key,"SETTINGS","zalo",if(zaloEnabled) "1" else "0")
+                val oldSmsEnabled = old?.smsEnabled ?: true
+                val oldZaloEnabled = old?.zaloEnabled ?: false
+                val oldAutoUnwatch = old?.autoUnwatchOnScam ?: false
+                val oldInterval = SmsNotificationInterval.fromMinutes(old?.notificationIntervalMinutes).minutes
+                val nextAutoUnwatch = autoUnwatchOnScam ?: oldAutoUnwatch
+                val nextIntervalEnum = if (notificationIntervalMinutes != null) {
+                    SmsNotificationInterval.fromMinutes(notificationIntervalMinutes)
+                } else {
+                    SmsNotificationInterval.fromMinutes(oldInterval)
+                }
+                val nextInterval = nextIntervalEnum.minutes
+                val nextLastDigestAtMs = SmsNotificationInterval.resolveNextLastDigestAtMs(
+                    oldIntervalMinutes = old?.notificationIntervalMinutes,
+                    newIntervalMinutes = nextInterval,
+                    oldLastDigestAtMs = old?.lastDigestAtMs ?: 0L,
+                    nowMs = now,
+                )
+                if (oldSmsEnabled != smsEnabled) {
+                    Outbox.write(database, key, "SETTINGS", "sms", if (smsEnabled) "1" else "0")
+                }
+                if (oldZaloEnabled != zaloEnabled) {
+                    Outbox.write(database, key, "SETTINGS", "zalo", if (zaloEnabled) "1" else "0")
+                }
+                if (oldAutoUnwatch != nextAutoUnwatch) {
+                    Outbox.write(database, key, "SETTINGS", "smsAutoUnwatch", if (nextAutoUnwatch) "1" else "0")
+                }
+                if (oldInterval != nextInterval) {
+                    Outbox.write(database, key, "SETTINGS", "smsNotifyInterval", nextInterval.toString())
+                }
                 dao.upsertSettings(
                     SmsWatcherSettingsEntity(
                         accountKey = key,
@@ -143,6 +178,9 @@ class SmsAnalysisRepository internal constructor(
                         zaloEnabled = zaloEnabled,
                         zaloWhitelistCsv = cleanedCsv,
                         updatedAtMs = now,
+                        autoUnwatchOnScam = nextAutoUnwatch,
+                        notificationIntervalMinutes = nextInterval,
+                        lastDigestAtMs = nextLastDigestAtMs,
                     ),
                 )
             }
@@ -150,6 +188,78 @@ class SmsAnalysisRepository internal constructor(
             true
         } catch (error: Exception) {
             Log.w(TAG, "SAVE_SETTINGS_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    fun getCompletedMessagesSince(
+        sinceMs: Long,
+        accountKey: String? = getActiveAccountKey(),
+    ): List<AnalyzedSmsEntity> {
+        val key = normalizeAccountKey(accountKey) ?: return emptyList()
+        return dao.getCompletedMessagesSince(key, sinceMs)
+    }
+
+    fun claimCompletedMessagesForDigest(
+        sinceMs: Long,
+        untilMs: Long,
+        accountKey: String,
+    ): List<AnalyzedSmsEntity>? {
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return null
+            val now = clock()
+            var claimed: List<AnalyzedSmsEntity>? = null
+            database.runInTransaction {
+                if (dao.getDeviceState()?.activeAccountKey != key) {
+                    return@runInTransaction
+                }
+                val messages = dao.getCompletedMessagesInWindow(key, sinceMs, untilMs)
+                val existing = dao.getSettings(key)
+                val nextWatermark = maxOf(existing?.lastDigestAtMs ?: 0L, untilMs)
+                if (existing == null) {
+                    dao.upsertSettings(
+                        SmsWatcherSettingsEntity(
+                            accountKey = key,
+                            updatedAtMs = now,
+                            lastDigestAtMs = nextWatermark,
+                        ),
+                    )
+                } else {
+                    dao.updateLastDigestAtMs(key, nextWatermark)
+                }
+                claimed = messages
+            }
+            claimed
+        } catch (error: Exception) {
+            Log.w(TAG, "CLAIM_DIGEST_MESSAGES_FAILED: ${error.message}")
+            null
+        }
+    }
+
+    fun updateLastDigestAtMs(
+        timestampMs: Long,
+        accountKey: String? = getActiveAccountKey(),
+    ): Boolean {
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return false
+            val now = clock()
+            database.runInTransaction {
+                val existing = dao.getSettings(key)
+                if (existing == null) {
+                    dao.upsertSettings(
+                        SmsWatcherSettingsEntity(
+                            accountKey = key,
+                            updatedAtMs = now,
+                            lastDigestAtMs = timestampMs,
+                        ),
+                    )
+                } else {
+                    dao.updateLastDigestAtMs(key, timestampMs)
+                }
+            }
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "UPDATE_LAST_DIGEST_FAILED: ${error.message}")
             false
         }
     }
@@ -235,23 +345,10 @@ class SmsAnalysisRepository internal constructor(
             var deleted = false
             database.runInTransaction {
                 if (canonical.startsWith("ZALO:", ignoreCase = true)) {
-                    dao.getMessagesForSender(key,canonical).forEach { queueDeletion(key,it) }
-                    val deletedPrefixed = dao.deleteMessagesForSender(key, canonical)
-                    val deletedWatched = dao.deleteWatchedSender(key, canonical)
-                    val legacyCanonical = canonical.substring(5).trim()
-                    var deletedLegacy = 0
-                    if (legacyCanonical.isNotEmpty()) {
-                        val legacyZalo = dao.getMessagesForSender(key, legacyCanonical)
-                            .filter { it.source == AnalyzedSmsEntity.SOURCE_ZALO }
-                        for (msg in legacyZalo) {
-                            queueDeletion(key,msg)
-                            deletedLegacy += dao.deleteMessageById(key, msg.id)
-                        }
-                    }
-                    deleted = deletedPrefixed > 0 || deletedLegacy > 0 || deletedWatched > 0
+                    deleted = deleteZaloSenderInTransaction(key, canonical)
                 } else {
                     deleted = dao.deleteWatchedSender(key, canonical) > 0
-                    if (deleted) Outbox.write(database,key,"WATCH",canonical,deleted=true)
+                    if (deleted) Outbox.write(database, key, "WATCH", canonical, deleted = true)
                 }
             }
             if (deleted) {
@@ -262,6 +359,84 @@ class SmsAnalysisRepository internal constructor(
             Log.w(TAG, "REMOVE_WATCHED_SENDER_FAILED: ${error.message}")
             false
         }
+    }
+
+    fun deleteMessagesForSender(
+        canonicalSender: String,
+        accountKey: String? = getActiveAccountKey(),
+        maxReceivedAtMs: Long? = null,
+    ): Boolean {
+        val canonical = MessageFilter.normalizeSender(canonicalSender)
+            .ifEmpty { canonicalSender.trim() }
+        if (canonical.isEmpty()) return false
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return false
+            var deleted = false
+            database.runInTransaction {
+                if (canonical.startsWith("ZALO:", ignoreCase = true)) {
+                    deleted = deleteZaloSenderInTransaction(key, canonical, maxReceivedAtMs)
+                } else {
+                    val smsMessages = dao.getMessagesForSender(key, canonical)
+                        .filter { msg ->
+                            msg.source != AnalyzedSmsEntity.SOURCE_ZALO &&
+                                (maxReceivedAtMs == null || msg.receivedAtMs <= maxReceivedAtMs)
+                        }
+                    var deletedCount = 0
+                    for (msg in smsMessages) {
+                        queueDeletion(key, msg)
+                        deletedCount += dao.deleteMessageById(key, msg.id)
+                    }
+                    deleted = deletedCount > 0
+                }
+            }
+            if (deleted) {
+                notifyListeners()
+            }
+            deleted
+        } catch (error: Exception) {
+            Log.w(TAG, "DELETE_MESSAGES_FOR_SENDER_FAILED: ${error.message}")
+            false
+        }
+    }
+
+    private fun deleteZaloSenderInTransaction(
+        key: String,
+        canonical: String,
+        maxReceivedAtMs: Long? = null,
+    ): Boolean {
+        val prefixedMessages = dao.getMessagesForSender(key, canonical)
+        val prefixedToDelete = if (maxReceivedAtMs == null) {
+            prefixedMessages
+        } else {
+            prefixedMessages.filter { it.receivedAtMs <= maxReceivedAtMs }
+        }
+        var deletedPrefixed = 0
+        for (msg in prefixedToDelete) {
+            queueDeletion(key, msg)
+            deletedPrefixed += dao.deleteMessageById(key, msg.id)
+        }
+        val legacyCanonical = canonical.substring(5).trim()
+        var deletedLegacy = 0
+        var hasRemainingLegacy = false
+        if (legacyCanonical.isNotEmpty()) {
+            val legacyZalo = dao.getMessagesForSender(key, legacyCanonical)
+                .filter { it.source == AnalyzedSmsEntity.SOURCE_ZALO }
+            for (msg in legacyZalo) {
+                if (maxReceivedAtMs == null || msg.receivedAtMs <= maxReceivedAtMs) {
+                    queueDeletion(key, msg)
+                    deletedLegacy += dao.deleteMessageById(key, msg.id)
+                } else {
+                    hasRemainingLegacy = true
+                }
+            }
+        }
+        val hasRemainingPrefixed = prefixedMessages.size > prefixedToDelete.size
+        val deletedWatched = if (!hasRemainingPrefixed && !hasRemainingLegacy) {
+            dao.deleteWatchedSender(key, canonical)
+        } else {
+            0
+        }
+        return deletedPrefixed > 0 || deletedLegacy > 0 || deletedWatched > 0
     }
 
     fun isWatchedSmsSender(

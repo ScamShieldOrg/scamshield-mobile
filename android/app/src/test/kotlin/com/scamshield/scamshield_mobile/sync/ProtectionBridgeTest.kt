@@ -30,7 +30,10 @@ class ProtectionBridgeTest {
             sql.execSQL("DROP TABLE sync_entries")
             for (owner in listOf("user:7","user:8")) {
                 sql.execSQL("INSERT INTO watched_sms_senders VALUES(?, 'BANK','BANK','local name',1,2)",arrayOf(owner))
-                sql.execSQL("INSERT INTO sms_watcher_settings VALUES(?, 0, 0, 'local', 3)",arrayOf(owner))
+                sql.execSQL(
+                    "INSERT INTO sms_watcher_settings (accountKey, smsEnabled, zaloEnabled, zaloWhitelistCsv, updatedAtMs) VALUES(?, 0, 0, 'local', 3)",
+                    arrayOf(owner),
+                )
             }
             db.smsAnalysisDao().upsertMessage(com.scamshield.scamshield_mobile.watcher.db.AnalyzedSmsEntity(
                 "user:7","old","BANK","BANK","SMS","private",1,"COMPLETED",checkId="121"))
@@ -131,5 +134,186 @@ class ProtectionBridgeTest {
         }
         Thread(task).start()
         task.get()
+    }
+
+    @Test fun settingsSyncRoundTripsCallAutoBlockSmsAutoUnwatchAndSmsNotifyInterval() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val callDb = androidx.room.Room.inMemoryDatabaseBuilder(context, CallScreeningDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val smsDb = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDatabase::class.java,
+        )
+            .allowMainThreadQueries()
+            .build()
+        val calls = CallScreeningRepository(
+            context = context,
+            database = callDb,
+            legacyPrefsName = "test_bridge_settings_legacy",
+            legacyAnalyzedPrefsName = "test_bridge_settings_v3",
+            legacyAnalyzedV2PrefsName = "test_bridge_settings_v2",
+        )
+        val sms = SmsAnalysisRepository(database = smsDb)
+        CallScreeningRepository.setInstanceForTesting(calls)
+        SmsAnalysisRepository.setInstanceForTesting(sms)
+        try {
+            val bridge = ProtectionBridge(context, callDb, smsDb)
+            val owner = "user:91"
+            assertTrue(calls.setActiveAccount(owner))
+            assertTrue(sms.setActiveAccount(owner))
+            val account = mapOf("owner" to owner)
+
+            bridge.handle("configure", account + ("groups" to listOf("SETTINGS")))
+
+            assertTrue(calls.setAutoBlockOnScam(true, owner))
+            assertTrue(
+                sms.saveSettings(
+                    smsEnabled = true,
+                    zaloEnabled = false,
+                    zaloWhitelist = listOf("Gia dinh"),
+                    autoUnwatchOnScam = true,
+                    notificationIntervalMinutes = 240,
+                    accountKey = owner,
+                ),
+            )
+
+            val pendingSettings = (bridge.handle("pending", account + ("group" to "SETTINGS")) as List<*>)
+                .map { it as Map<*, *> }
+                .associate { (it["key"] as String) to (it["value"] as String) }
+            assertEquals("1", pendingSettings["callAutoBlock"])
+            assertEquals("1", pendingSettings["smsAutoUnwatch"])
+            assertEquals("240", pendingSettings["smsNotifyInterval"])
+
+            // Acknowledge local changes so remote updates are not blocked by pending outbox entries
+            val rawPending = (bridge.handle("pending", account + ("group" to "SETTINGS")) as List<*>)
+                .map { it as Map<*, *> }
+            val ackItems = rawPending.mapIndexed { idx, change ->
+                mapOf("revision" to (idx + 1).toLong(), "change" to change)
+            }
+            val sentIds = rawPending.map { it["operationId"] as String }
+            bridge.handle(
+                "apply",
+                account + mapOf(
+                    "group" to "SETTINGS",
+                    "sent" to sentIds,
+                    "items" to ackItems,
+                    "cursor" to 10L,
+                ),
+            )
+            assertTrue((bridge.handle("pending", account + ("group" to "SETTINGS")) as List<*>).isEmpty())
+
+            // Apply remote SETTINGS changes for another device
+            val now = System.currentTimeMillis()
+            val remoteItems = listOf(
+                mapOf(
+                    "revision" to 20L,
+                    "change" to mapOf(
+                        "group" to "SETTINGS",
+                        "key" to "callAutoBlock",
+                        "value" to "0",
+                        "changedAt" to now,
+                        "deleted" to false,
+                        "operationId" to UUID.randomUUID().toString(),
+                    ),
+                ),
+                mapOf(
+                    "revision" to 21L,
+                    "change" to mapOf(
+                        "group" to "SETTINGS",
+                        "key" to "smsAutoUnwatch",
+                        "value" to "0",
+                        "changedAt" to now,
+                        "deleted" to false,
+                        "operationId" to UUID.randomUUID().toString(),
+                    ),
+                ),
+                mapOf(
+                    "revision" to 22L,
+                    "change" to mapOf(
+                        "group" to "SETTINGS",
+                        "key" to "smsNotifyInterval",
+                        "value" to "480",
+                        "changedAt" to now,
+                        "deleted" to false,
+                        "operationId" to UUID.randomUUID().toString(),
+                    ),
+                ),
+            )
+            bridge.handle(
+                "apply",
+                account + mapOf(
+                    "group" to "SETTINGS",
+                    "items" to remoteItems,
+                    "cursor" to 22L,
+                ),
+            )
+
+            assertFalse(calls.isAutoBlockOnScamEnabled(owner))
+            val syncedSms = sms.loadSettings(owner)
+            assertFalse(syncedSms.autoUnwatchOnScam)
+            assertEquals(480, syncedSms.notificationIntervalMinutes)
+            val digestAnchorBeforeSwitch = syncedSms.lastDigestAtMs
+            assertTrue(digestAnchorBeforeSwitch > 0L)
+            assertTrue(syncedSms.smsEnabled)
+            assertFalse(syncedSms.zaloEnabled)
+
+            // Switching digest -> another digest interval via cloud sync preserves lastDigestAtMs
+            val switchDigestItem = listOf(
+                mapOf(
+                    "revision" to 23L,
+                    "change" to mapOf(
+                        "group" to "SETTINGS",
+                        "key" to "smsNotifyInterval",
+                        "value" to "60",
+                        "changedAt" to now + 500L,
+                        "deleted" to false,
+                        "operationId" to UUID.randomUUID().toString(),
+                    ),
+                ),
+            )
+            bridge.handle(
+                "apply",
+                account + mapOf(
+                    "group" to "SETTINGS",
+                    "items" to switchDigestItem,
+                    "cursor" to 23L,
+                ),
+            )
+            val switchedSms = sms.loadSettings(owner)
+            assertEquals(60, switchedSms.notificationIntervalMinutes)
+            assertEquals(digestAnchorBeforeSwitch, switchedSms.lastDigestAtMs)
+
+            // Remote invalid interval clamps safely to ALL (0)
+            val resetItem = listOf(
+                mapOf(
+                    "revision" to 24L,
+                    "change" to mapOf(
+                        "group" to "SETTINGS",
+                        "key" to "smsNotifyInterval",
+                        "value" to "999",
+                        "changedAt" to now + 1000L,
+                        "deleted" to false,
+                        "operationId" to UUID.randomUUID().toString(),
+                    ),
+                ),
+            )
+            bridge.handle(
+                "apply",
+                account + mapOf(
+                    "group" to "SETTINGS",
+                    "items" to resetItem,
+                    "cursor" to 24L,
+                ),
+            )
+            val clampedSms = sms.loadSettings(owner)
+            assertEquals(0, clampedSms.notificationIntervalMinutes)
+            assertEquals(0L, clampedSms.lastDigestAtMs)
+        } finally {
+            CallScreeningRepository.setInstanceForTesting(null)
+            SmsAnalysisRepository.setInstanceForTesting(null)
+            callDb.close()
+            smsDb.close()
+        }
     }
 }

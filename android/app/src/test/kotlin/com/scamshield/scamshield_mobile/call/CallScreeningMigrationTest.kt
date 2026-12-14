@@ -28,6 +28,7 @@ class CallScreeningMigrationTest {
     private lateinit var context: Context
     private val dbName = "test_call_screening_migration.db"
     private val emptyDbName = "test_call_screening_migration_empty.db"
+    private val v3DbName = "call_migration_v3.db"
     private val futureDbName = "test_call_screening_future.db"
     private val isolatedLegacyPrefs = "test_migration_legacy_screening_prefs"
     private val isolatedAnalyzedV3Prefs = "test_migration_legacy_analyzed_v3"
@@ -49,6 +50,7 @@ class CallScreeningMigrationTest {
     private fun cleanupDatabases() {
         context.deleteDatabase(dbName)
         context.deleteDatabase(emptyDbName)
+        context.deleteDatabase(v3DbName)
         context.deleteDatabase(futureDbName)
     }
 
@@ -68,7 +70,15 @@ class CallScreeningMigrationTest {
     }
 
     private fun createV1DatabaseFromSchema(name: String, seed: (SQLiteDatabase) -> Unit = {}) {
-        val schemaJson = JSONObject(locateSchemaFile(1).readText())
+        createDatabaseFromSchema(name, version = 1, seed = seed)
+    }
+
+    private fun createDatabaseFromSchema(
+        name: String,
+        version: Int,
+        seed: (SQLiteDatabase) -> Unit = {},
+    ) {
+        val schemaJson = JSONObject(locateSchemaFile(version).readText())
         val dbObj = schemaJson.getJSONObject("database")
         val dbFile = context.getDatabasePath(name)
         dbFile.parentFile?.mkdirs()
@@ -94,7 +104,7 @@ class CallScreeningMigrationTest {
             for (i in 0 until setupQueries.length()) {
                 sqlite.execSQL(setupQueries.getString(i))
             }
-            sqlite.version = 1
+            sqlite.version = version
             seed(sqlite)
         } finally {
             sqlite.close()
@@ -246,7 +256,7 @@ class CallScreeningMigrationTest {
             .allowMainThreadQueries()
             .build()
         try {
-            db.openHelper.writableDatabase.execSQL("PRAGMA user_version = 4;")
+            db.openHelper.writableDatabase.execSQL("PRAGMA user_version = 5;")
         } finally {
             db.close()
         }
@@ -261,6 +271,55 @@ class CallScreeningMigrationTest {
             }
         } finally {
             reopened.close()
+        }
+    }
+
+    @Test
+    fun migration3To4PreservesExistingRowsDefaultsAutoBlockFalseAndExportsSchema4() {
+        val v4Db = JSONObject(locateSchemaFile(4).readText()).getJSONObject("database")
+        assertEquals(4, v4Db.getInt("version"))
+        val entities = v4Db.getJSONArray("entities")
+        val settingsEntity = (0 until entities.length())
+            .map { entities.getJSONObject(it) }
+            .single { it.getString("tableName") == "call_screening_settings" }
+        val fields = settingsEntity.getJSONArray("fields")
+        val fieldNames = (0 until fields.length())
+            .map { fields.getJSONObject(it).getString("columnName") }
+            .toSet()
+        assertTrue("autoBlockOnScam" in fieldNames)
+
+        createDatabaseFromSchema(v3DbName, version = 3) { sqlite ->
+            sqlite.execSQL(
+                "INSERT INTO device_call_screening_state " +
+                    "(id, activeAccountKey, legacyScreeningImportCompleted, legacyScreeningImportedAtMs, " +
+                    "unassignedScreeningClaimed, legacyAnalyzedImportCompleted, legacyAnalyzedImportedAtMs, " +
+                    "unassignedAnalyzedClaimed, updatedAtMs) VALUES (1, 'user:42', 1, 100, 1, 1, 200, 1, 300)",
+            )
+            sqlite.execSQL(
+                "INSERT INTO call_screening_settings (accountKey, enabled, analyzedHistoryTtlDays, updatedAtMs) " +
+                    "VALUES ('user:42', 0, 15, 1700000009000)",
+            )
+            sqlite.execSQL(
+                "INSERT INTO blocked_numbers (accountKey, canonicalNumber, rawNumber, createdAtMs, updatedAtMs) " +
+                    "VALUES ('user:42', '0947979716', '+84947979716', 1700000001000, 1700000001000)",
+            )
+        }
+
+        val migratedDb = Room.databaseBuilder(context, CallScreeningDatabase::class.java, v3DbName)
+            .addMigrations(*CallScreeningMigrations.ALL)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = migratedDb.callScreeningDao()
+            val settings = dao.getSettings("user:42")
+            assertNotNull(settings)
+            assertFalse(settings!!.enabled)
+            assertEquals(15, settings.analyzedHistoryTtlDays)
+            assertEquals(1_700_000_009_000L, settings.updatedAtMs)
+            assertFalse(settings.autoBlockOnScam)
+            assertEquals(listOf("0947979716"), dao.getAllBlockedNumbers("user:42"))
+        } finally {
+            migratedDb.close()
         }
     }
 }

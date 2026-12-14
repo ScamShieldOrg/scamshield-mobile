@@ -144,6 +144,7 @@ class _StubCallAnalysisGateway implements CallAnalysisGateway {
     required bool autoSyncEnabled,
     required String apiBaseUrl,
     int? historyTtlDays,
+    bool? autoBlockOnScam,
   }) async {}
 
   @override
@@ -222,7 +223,8 @@ class _StubCallAnalysisGateway implements CallAnalysisGateway {
   Future<bool> openCallScreeningSettings() async => true;
 
   @override
-  Future<bool> requestContactsPermissionIfNeeded() async => false;
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async =>
+      false;
 
   @override
   Future<AudioPlaybackState> playAudio({

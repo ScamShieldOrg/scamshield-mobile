@@ -171,6 +171,7 @@ class _FakeCallGateway implements CallAnalysisGateway {
     required bool autoSyncEnabled,
     required String apiBaseUrl,
     int? historyTtlDays,
+    bool? autoBlockOnScam,
   }) async {}
 
   @override
@@ -279,7 +280,7 @@ class _FakeCallGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> requestContactsPermissionIfNeeded() async {
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async {
     contactsRequestCount += 1;
     return contactsPermissionGranted;
   }
@@ -366,12 +367,23 @@ class _FakeSmsGateway implements SmsAnalysisGateway {
   Future<bool> removeWatchedSender(String canonicalSender) async => true;
 
   @override
+  Future<bool> deleteMessagesForSender(
+    String canonicalSender, {
+    int? maxReceivedAtMs,
+  }) async => true;
+
+  @override
   Future<bool> saveSettings({
     required bool smsEnabled,
     required bool zaloEnabled,
     required List<String> zaloWhitelist,
     String? apiBaseUrl,
+    bool? autoUnwatchOnScam,
+    int? notificationIntervalMinutes,
   }) async => true;
+
+  @override
+  Future<bool> openNativeSmsBlock(String sender) async => true;
 
   @override
   Future<bool> retrySmsAnalysis(String id) async => true;
@@ -391,6 +403,9 @@ class _FakeSmsGateway implements SmsAnalysisGateway {
 
   @override
   Future<String?> consumePendingOpenSmsId() async => null;
+
+  @override
+  Future<bool> consumePendingOpenSmsAnalysis() async => false;
 
   @override
   Future<bool> simulateZaloIncoming({
@@ -1061,9 +1076,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Truy cập thông báo: Chưa cấp'), findsOneWidget);
 
-      await tester.tap(
-        find.byKey(const Key('sms_settings_open_listener_button')),
+      final openListenerButton = find.byKey(
+        const Key('sms_settings_open_listener_button'),
       );
+      await tester.ensureVisible(openListenerButton);
+      await tester.tap(openListenerButton);
       await tester.pumpAndSettle();
       expect(smsPermGateway.openListenerSettingsCalls, 1);
 

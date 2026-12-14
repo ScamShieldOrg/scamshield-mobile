@@ -267,12 +267,29 @@ object ScamCheckBackgroundClient {
                 TAG,
                 "VERDICT source=$sourceTag sender=${completed.rawSender} id=${completed.id} verdict=${completed.verdict} local_latency_ms=${completed.localLatencyMs}",
             )
+            val settings = repository.loadSettings(completed.accountKey)
+            val isScam = MessageFilter.isHighRiskVerdict(completed.verdict)
+            val isSafe = MessageFilter.isSafeVerdict(completed.verdict)
+            var autoUnwatched = false
+            if (completed.source == AnalyzedSmsEntity.SOURCE_SMS && isScam && settings.autoUnwatchOnScam) {
+                autoUnwatched = repository.removeWatchedSender(completed.canonicalSender, completed.accountKey)
+                val maskedSender = if (completed.canonicalSender.length <= 3) {
+                    "***"
+                } else {
+                    "***${completed.canonicalSender.takeLast(3)}"
+                }
+                Log.i(TAG, "AUTO_UNWATCHED sender=$maskedSender removed=$autoUnwatched")
+            }
+            val stillWatched = completed.source == AnalyzedSmsEntity.SOURCE_SMS &&
+                !autoUnwatched &&
+                repository.isWatchedSmsSender(completed.canonicalSender, completed.accountKey) != null
+            val interval = SmsNotificationInterval.fromMinutes(settings.notificationIntervalMinutes)
             if (
+                !interval.isDigest &&
                 repository.getActiveAccountKey() == completed.accountKey &&
-                (MessageFilter.isHighRiskVerdict(completed.verdict) ||
-                    MessageFilter.isSafeVerdict(completed.verdict))
+                (isScam || isSafe)
             ) {
-                val fallbackSummary = if (MessageFilter.isSafeVerdict(completed.verdict)) {
+                val fallbackSummary = if (isSafe) {
                     "Chưa phát hiện dấu hiệu lừa đảo."
                 } else {
                     "Phát hiện tin nhắn có dấu hiệu lừa đảo."
@@ -285,6 +302,9 @@ object ScamCheckBackgroundClient {
                     summary = completed.summary.ifBlank { fallbackSummary },
                     body = completed.body,
                     recordId = completed.id,
+                    canonicalSender = if (stillWatched) completed.canonicalSender else null,
+                    autoUnwatched = autoUnwatched,
+                    accountKey = completed.accountKey,
                 )
             }
         } catch (error: Exception) {
@@ -454,7 +474,10 @@ object ScamCheckBackgroundClient {
                         TAG,
                         "VERDICT source=ZALO sender=${completed.rawSender} id=${completed.id} verdict=${completed.verdict} local_latency_ms=${completed.localLatencyMs}",
                     )
+                    val latestSettings = repo.loadSettings(completed.accountKey)
+                    val interval = SmsNotificationInterval.fromMinutes(latestSettings.notificationIntervalMinutes)
                     if (
+                        !interval.isDigest &&
                         repo.getActiveAccountKey() == completed.accountKey &&
                         (MessageFilter.isHighRiskVerdict(completed.verdict) ||
                             MessageFilter.isSafeVerdict(completed.verdict))
@@ -472,6 +495,9 @@ object ScamCheckBackgroundClient {
                             summary = completed.summary.ifBlank { fallbackSummary },
                             body = completed.body,
                             recordId = completed.id,
+                            canonicalSender = completed.canonicalSender,
+                            autoUnwatched = false,
+                            accountKey = completed.accountKey,
                         )
                     }
                 }

@@ -16,6 +16,7 @@ import 'blocked_calls_history_sheet.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_detail_screen.dart';
 import 'call_analysis_models.dart';
+import 'call_analysis_settings_sheet.dart';
 import 'call_recording_picker_sheet.dart';
 
 Future<bool> _confirmCallRemoval(BuildContext context) async {
@@ -401,15 +402,19 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
   void _openSettingsSheet() {
     final current = _snapshot;
     if (current == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => _CallAnalysisSettingsSheet(
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (sheetContext) => CallAnalysisSettingsSheet(
         initialSnapshot: current,
         permissionController: _permissionController,
         gateway: widget.gateway,
         onChanged: () => _refresh(showLoader: false),
+        onConfirmClearHistory: _confirmCallRemoval,
       ),
     );
   }
@@ -975,268 +980,6 @@ class _MissingPermissionNotice extends StatelessWidget {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _CallAnalysisSettingsSheet extends StatefulWidget {
-  const _CallAnalysisSettingsSheet({
-    required this.initialSnapshot,
-    required this.permissionController,
-    required this.gateway,
-    required this.onChanged,
-  });
-
-  final CallAnalysisSnapshot initialSnapshot;
-  final AndroidPermissionController permissionController;
-  final CallAnalysisGateway gateway;
-  final Future<void> Function() onChanged;
-
-  @override
-  State<_CallAnalysisSettingsSheet> createState() =>
-      _CallAnalysisSettingsSheetState();
-}
-
-class _CallAnalysisSettingsSheetState
-    extends State<_CallAnalysisSettingsSheet> {
-  late bool _autoSync;
-  late CallAnalysisSnapshot _snapshot;
-  int _saveGeneration = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _snapshot = widget.initialSnapshot;
-    _autoSync = _snapshot.autoSyncEnabled;
-  }
-
-  Future<void> _reloadLocal(int generation) async {
-    final fresh = await widget.gateway.getStatus();
-    await widget.onChanged();
-    if (!mounted || generation != _saveGeneration) return;
-    setState(() {
-      _snapshot = fresh;
-      _autoSync = fresh.autoSyncEnabled;
-    });
-  }
-
-  Future<void> _save() async {
-    final generation = ++_saveGeneration;
-    final targetAutoSync = _autoSync;
-    try {
-      await widget.gateway.saveConfig(
-        autoSyncEnabled: targetAutoSync,
-        apiBaseUrl: _snapshot.apiBaseUrl,
-      );
-      await _reloadLocal(generation);
-      if (!mounted || generation != _saveGeneration) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('Đã lưu cài đặt phân tích cuộc gọi.')),
-        );
-    } catch (_) {
-      try {
-        await _reloadLocal(generation);
-      } catch (_) {}
-      if (!mounted || generation != _saveGeneration) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Không thể lưu cài đặt phân tích cuộc gọi. Vui lòng thử lại.',
-            ),
-          ),
-        );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-
-    return AnimatedBuilder(
-      animation: widget.permissionController,
-      builder: (context, _) {
-        final permSnapshot = widget.permissionController.snapshot;
-        final usePermSnapshot = permSnapshot != null && permSnapshot.supported;
-        final phoneOk = usePermSnapshot
-            ? permSnapshot.phoneState.isGranted
-            : _snapshot.phoneStateGranted;
-        final callLogOk = usePermSnapshot
-            ? permSnapshot.callLog.isGranted
-            : _snapshot.callLogGranted;
-        final audioOk = usePermSnapshot
-            ? permSnapshot.audio.isGranted
-            : _snapshot.audioGranted;
-        final notifOk = usePermSnapshot
-            ? permSnapshot.notifications.isGranted
-            : _snapshot.notificationGranted;
-        final showCallScreeningChip =
-            usePermSnapshot && !permSnapshot.callScreeningRole.isUnavailable;
-
-        return Padding(
-          padding: EdgeInsets.fromLTRB(18, 0, 18, 22 + bottomInset),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    const Flexible(
-                      child: Text(
-                        'Cài đặt phân tích cuộc gọi',
-                        style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      key: const Key('call_analysis_settings_tooltip'),
-                      triggerMode: TooltipTriggerMode.tap,
-                      showDuration: const Duration(seconds: 6),
-                      preferBelow: true,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      margin: const EdgeInsets.symmetric(horizontal: 20),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? const Color(0xFF243451)
-                            : AppTheme.navyMid,
-                        borderRadius: BorderRadius.circular(14),
-                        border: isDark
-                            ? Border.all(color: const Color(0xFF3E557B))
-                            : null,
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: isDark ? 0.38 : 0.18,
-                            ),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      richMessage: TextSpan(
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12.5,
-                          height: 1.45,
-                        ),
-                        children: [
-                          const TextSpan(
-                            text: 'Tự động phân tích sau khi cúp máy\n',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          const TextSpan(
-                            text:
-                                'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.',
-                          ),
-                        ],
-                      ),
-                      child: Semantics(
-                        button: true,
-                        label: 'Xem mô tả cài đặt',
-                        child: Padding(
-                          key: const Key(
-                            'call_analysis_settings_tooltip_button',
-                          ),
-                          padding: const EdgeInsets.all(6),
-                          child: Icon(
-                            Icons.info_outline_rounded,
-                            size: 19,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text(
-                    'Tự động phân tích sau khi cúp máy',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  value: _autoSync,
-                  onChanged: (value) {
-                    setState(() => _autoSync = value);
-                    _save();
-                  },
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    _PermChip(label: 'Cuộc gọi', ok: phoneOk),
-                    _PermChip(label: 'Nhật ký', ok: callLogOk),
-                    _PermChip(label: 'Âm thanh', ok: audioOk),
-                    _PermChip(label: 'Thông báo', ok: notifOk),
-                    if (showCallScreeningChip)
-                      _PermChip(
-                        label: 'Chặn cuộc gọi',
-                        ok: permSnapshot.callScreeningRole.isGranted,
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                TextButton(
-                  onPressed: () async {
-                    if (!await _confirmCallRemoval(context) || !mounted) return;
-                    await widget.gateway.clearAnalyzedCalls();
-                    await widget.onChanged();
-                    if (!context.mounted) return;
-                    Navigator.of(context).pop();
-                  },
-                  style: TextButton.styleFrom(foregroundColor: AppTheme.error),
-                  child: const Text('Xóa toàn bộ lịch sử phân tích'),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _PermChip extends StatelessWidget {
-  const _PermChip({required this.label, required this.ok});
-
-  final String label;
-  final bool ok;
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bg = ok
-        ? (isDark ? const Color(0xFF1D3352) : const Color(0xFFEAF3FF))
-        : (isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface);
-    final fg = ok
-        ? (isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid)
-        : (isDark ? const Color(0xFFFCA5A5) : AppTheme.error);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        ok ? '$label: OK' : '$label: Thiếu',
-        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg),
       ),
     );
   }

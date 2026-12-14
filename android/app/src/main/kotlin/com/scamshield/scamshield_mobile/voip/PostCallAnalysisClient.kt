@@ -5,6 +5,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import com.scamshield.scamshield_mobile.call.CallBlockReadiness
 import com.scamshield.scamshield_mobile.call.CallNumberMatcher
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.network.AnalysisAttemptAbortedException
@@ -53,13 +54,35 @@ data class PostCallNotificationContent(
 )
 
 object PostCallNotificationFormatter {
-    fun format(entry: AnalyzedCallRecord): PostCallNotificationContent {
+    private val SCAM_VERDICTS = setOf("SCAM_RISK", "SCAM", "HIGH")
+
+    fun isScamVerdict(verdict: String): Boolean =
+        verdict.trim().uppercase(Locale.ROOT) in SCAM_VERDICTS
+
+    fun format(
+        entry: AnalyzedCallRecord,
+        autoBlocked: Boolean = false,
+        blockReadiness: CallBlockReadiness = CallBlockReadiness.READY,
+    ): PostCallNotificationContent {
         val formattedPhone = formatPhoneOrNull(entry.callNumber)
         val suffix = if (formattedPhone != null) ": $formattedPhone" else ""
         return when (entry.verdict.trim().uppercase(Locale.ROOT)) {
             "SCAM_RISK", "SCAM", "HIGH" -> PostCallNotificationContent(
                 title = "Cảnh báo cuộc gọi lừa đảo$suffix",
-                body = "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+                body = if (autoBlocked) {
+                    when (blockReadiness) {
+                        CallBlockReadiness.READY ->
+                            "Đã tự động chặn số này trong ScamShield. Chạm để xem chi tiết."
+                        CallBlockReadiness.MISSING_SCREENING_ROLE ->
+                            "Đã thêm vào danh sách chặn. Mở ScamShield để bật quyền Chặn cuộc gọi."
+                        CallBlockReadiness.MISSING_CONTACTS_PERMISSION ->
+                            "Đã thêm vào danh sách chặn. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu."
+                        CallBlockReadiness.UNAVAILABLE ->
+                            "Đã thêm vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi."
+                    }
+                } else {
+                    "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
+                },
                 accentColorArgb = 0xFFBA1A1A.toInt(),
                 isAlert = true,
             )
@@ -710,13 +733,11 @@ object PostCallAnalysisClient {
                 "ANALYZED recordingId=${completed.serverRecordingId} verdict=${completed.verdict} tier=${completed.tierExecuted} stt_ms=${completed.sttLatencyMs} ai_ms=${completed.aiLatencyMs}",
             )
 
-            if (completed.status == AnalyzedCallRecord.STATUS_COMPLETED &&
-                CallScreeningRepository.getInstance(appContext).getActiveAccountKey() == accountKey
-            ) {
-                ScamShieldNotificationPublisher.postPostCallResult(
-                    context = appContext,
-                    recordId = completed.id,
-                    content = PostCallNotificationFormatter.format(completed),
+            if (completed.status == AnalyzedCallRecord.STATUS_COMPLETED) {
+                handleCompletedCallNotificationAndAutoBlock(
+                    appContext = appContext,
+                    accountKey = accountKey,
+                    completed = completed,
                 )
             }
         } catch (_: AnalysisAttemptAbortedException) {
@@ -763,6 +784,48 @@ object PostCallAnalysisClient {
         } finally {
             AnalyzedCallStore.clearAttemptIfMatches(accountKey, record.id, attemptId)
         }
+    }
+
+    internal fun handleCompletedCallNotificationAndAutoBlock(
+        appContext: Context,
+        accountKey: String,
+        completed: AnalyzedCallRecord,
+        repository: CallScreeningRepository = CallScreeningRepository.getInstance(appContext),
+        readinessProvider: (Context) -> CallBlockReadiness = CallBlockReadiness::check,
+    ) {
+        if (repository.getActiveAccountKey() != accountKey) return
+        val isScam = PostCallNotificationFormatter.isScamVerdict(completed.verdict)
+        val validPhone = CallNumberMatcher.sanitizePhoneNumber(completed.callNumber)
+        var alreadyBlocked = validPhone != null && repository.isNumberBlocked(validPhone, accountKey)
+        var autoBlocked = false
+        var blockReadiness = CallBlockReadiness.READY
+        if (isScam && validPhone != null && !alreadyBlocked && repository.isAutoBlockOnScamEnabled(accountKey)) {
+            autoBlocked = repository.setNumberBlocked(
+                rawNumber = validPhone,
+                blocked = true,
+                enableScreening = true,
+                accountKey = accountKey,
+            ) == true
+            if (autoBlocked) {
+                alreadyBlocked = true
+                blockReadiness = readinessProvider(appContext)
+                val maskedPhone = if (validPhone.length <= 3) "***" else "***${validPhone.takeLast(3)}"
+                Log.i(TAG, "AUTO_BLOCKED number=$maskedPhone readiness=$blockReadiness")
+            }
+        }
+        if (repository.getActiveAccountKey() != accountKey) return
+        ScamShieldNotificationPublisher.postPostCallResult(
+            context = appContext,
+            recordId = completed.id,
+            content = PostCallNotificationFormatter.format(
+                entry = completed,
+                autoBlocked = autoBlocked,
+                blockReadiness = blockReadiness,
+            ),
+            callNumber = validPhone,
+            alreadyBlocked = alreadyBlocked,
+            accountKey = accountKey,
+        )
     }
 
     internal fun applyCoreResponse(

@@ -21,12 +21,21 @@ abstract class SmsAnalysisGateway {
 
   Future<bool> removeWatchedSender(String canonicalSender);
 
+  Future<bool> deleteMessagesForSender(
+    String canonicalSender, {
+    int? maxReceivedAtMs,
+  });
+
   Future<bool> saveSettings({
     required bool smsEnabled,
     required bool zaloEnabled,
     required List<String> zaloWhitelist,
     String? apiBaseUrl,
+    bool? autoUnwatchOnScam,
+    int? notificationIntervalMinutes,
   });
+
+  Future<bool> openNativeSmsBlock(String sender);
 
   Future<bool> retrySmsAnalysis(String id);
 
@@ -41,6 +50,8 @@ abstract class SmsAnalysisGateway {
   });
 
   Future<String?> consumePendingOpenSmsId();
+
+  Future<bool> consumePendingOpenSmsAnalysis();
 
   Future<bool> simulateZaloIncoming({
     required String sender,
@@ -213,11 +224,29 @@ class MethodChannelSmsAnalysisGateway implements SmsAnalysisGateway {
   }
 
   @override
+  Future<bool> deleteMessagesForSender(
+    String canonicalSender, {
+    int? maxReceivedAtMs,
+  }) async {
+    try {
+      return (await _channel.invokeMethod<bool>('deleteMessagesForSender', {
+            'canonicalSender': canonicalSender,
+            'maxReceivedAtMs': ?maxReceivedAtMs,
+          })) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
   Future<bool> saveSettings({
     required bool smsEnabled,
     required bool zaloEnabled,
     required List<String> zaloWhitelist,
     String? apiBaseUrl,
+    bool? autoUnwatchOnScam,
+    int? notificationIntervalMinutes,
   }) async {
     try {
       return (await _channel.invokeMethod<bool>('saveSettings', {
@@ -226,6 +255,20 @@ class MethodChannelSmsAnalysisGateway implements SmsAnalysisGateway {
             'zaloWhitelist': zaloWhitelist,
             if (apiBaseUrl != null && apiBaseUrl.trim().isNotEmpty)
               'apiBaseUrl': apiBaseUrl.trim(),
+            'autoUnwatchOnScam': ?autoUnwatchOnScam,
+            'notificationIntervalMinutes': ?notificationIntervalMinutes,
+          })) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> openNativeSmsBlock(String sender) async {
+    try {
+      return (await _channel.invokeMethod<bool>('openNativeSmsBlock', {
+            'sender': sender,
           })) ==
           true;
     } on MissingPluginException {
@@ -299,6 +342,18 @@ class MethodChannelSmsAnalysisGateway implements SmsAnalysisGateway {
       return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
     } on MissingPluginException {
       return null;
+    }
+  }
+
+  @override
+  Future<bool> consumePendingOpenSmsAnalysis() async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'consumePendingOpenSmsAnalysis',
+          )) ==
+          true;
+    } on MissingPluginException {
+      return false;
     }
   }
 

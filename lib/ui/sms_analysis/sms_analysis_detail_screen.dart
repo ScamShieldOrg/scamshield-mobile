@@ -13,6 +13,7 @@ import '../shared/tier2_analysis_model.dart';
 import '../shared/tier2_analysis_panel.dart';
 import 'sms_analysis_channel.dart';
 import 'sms_analysis_models.dart';
+import 'sms_native_block_banner.dart';
 import 'sms_status_badge.dart';
 
 class SmsAnalysisDetailScreen extends StatefulWidget {
@@ -44,6 +45,7 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
   String? _selectedHighlightKey;
   bool _retrying = false;
   bool _deleting = false;
+  bool _openingNativeBlock = false;
 
   StreamSubscription<String>? _eventSub;
   Timer? _analyzingPollTimer;
@@ -138,6 +140,18 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
           ),
         );
     }
+  }
+
+  Future<void> _openNativeSmsBlock() async {
+    if (_openingNativeBlock) return;
+    await openNativeSmsBlockWithFeedback(
+      context: context,
+      gateway: widget.gateway,
+      rawSender: _record.rawSender,
+      canonicalSender: _record.canonicalSender,
+      setBusy: (busy) => setState(() => _openingNativeBlock = busy),
+      isMounted: () => mounted,
+    );
   }
 
   Future<void> _copyBody() async {
@@ -385,6 +399,14 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _buildVerdictHero(context, isDark: isDark),
+              if (!_record.isZalo && _record.isScamRisk) ...[
+                const SizedBox(height: 14),
+                SmsNativeBlockBanner(
+                  buttonKey: const Key('sms_detail_native_block_button'),
+                  busy: _openingNativeBlock,
+                  onBlockPressed: _openNativeSmsBlock,
+                ),
+              ],
               const SizedBox(height: 16),
               KeyedSubtree(
                 key: _contentCardKey,

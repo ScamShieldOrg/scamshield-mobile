@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import 'sms_analysis_channel.dart';
 import 'sms_analysis_detail_screen.dart';
 import 'sms_analysis_models.dart';
+import 'sms_native_block_banner.dart';
 import 'sms_status_badge.dart';
 
 class SmsSenderThreadScreen extends StatefulWidget {
@@ -31,8 +32,10 @@ class SmsSenderThreadScreen extends StatefulWidget {
 class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
     with WidgetsBindingObserver {
   List<AnalyzedSmsItem> _messages = const [];
+  late bool _isWatched = widget.sender.isWatched;
   bool _loading = true;
   bool _unwatching = false;
+  bool _openingNativeBlock = false;
 
   StreamSubscription<String>? _eventSub;
   Timer? _analyzingPollTimer;
@@ -82,6 +85,18 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
       final fetched = await widget.gateway.getMessagesForSender(
         widget.sender.canonicalSender,
       );
+      bool? refreshedIsWatched;
+      if (!widget.sender.isZalo) {
+        try {
+          final status = await widget.gateway.getStatus();
+          final matched = status.watchedSenders
+              .where((s) => s.canonicalSender == widget.sender.canonicalSender)
+              .firstOrNull;
+          if (matched != null) {
+            refreshedIsWatched = matched.isWatched;
+          }
+        } catch (_) {}
+      }
       if (!mounted) return;
       final sorted = List<AnalyzedSmsItem>.from(fetched)
         ..sort((a, b) {
@@ -91,6 +106,9 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
         });
       setState(() {
         _messages = List<AnalyzedSmsItem>.unmodifiable(sorted);
+        if (refreshedIsWatched != null) {
+          _isWatched = refreshedIsWatched;
+        }
         _loading = false;
       });
       _syncAnalyzingPoll();
@@ -116,6 +134,18 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
     if (mounted) {
       await _loadMessages(showLoader: false);
     }
+  }
+
+  Future<void> _openNativeSmsBlock() async {
+    if (_openingNativeBlock) return;
+    await openNativeSmsBlockWithFeedback(
+      context: context,
+      gateway: widget.gateway,
+      rawSender: widget.sender.rawSender,
+      canonicalSender: widget.sender.canonicalSender,
+      setBusy: (busy) => setState(() => _openingNativeBlock = busy),
+      isMounted: () => mounted,
+    );
   }
 
   Future<void> _confirmUnwatch() async {
@@ -277,7 +307,7 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
           ],
         ),
         actions: [
-          if (widget.sender.isWatched || isZalo)
+          if (_isWatched || isZalo)
             IconButton(
               key: const Key('sms_thread_unwatch_button'),
               tooltip: isZalo ? 'Xóa lịch sử Zalo' : 'Bỏ theo dõi đầu số này',
@@ -297,51 +327,71 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
                 onRefresh: () => _loadMessages(showLoader: false),
                 child: _messages.isEmpty
                     ? _buildEmptyState(context)
-                    : ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-                        itemCount: _messages.length,
-                        itemBuilder: (context, index) {
-                          final item = _messages[index];
-                          final prevAt = index > 0
-                              ? _messages[index - 1].receivedAt
-                              : null;
-                          final showHeader = shouldShowThreadTimeHeader(
-                            prevAt,
-                            item.receivedAt,
-                          );
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (showHeader)
-                                Padding(
-                                  padding: EdgeInsets.only(
-                                    top: index == 0 ? 4 : 16,
-                                    bottom: 10,
-                                  ),
-                                  child: Center(
-                                    child: Text(
-                                      formatSmsThreadHeaderTime(
-                                        item.receivedAt,
-                                      ),
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: colors.onSurfaceVariant,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                      ),
+                    : Builder(
+                        builder: (context) {
+                          final showNativeBlockBanner =
+                              !isZalo && _messages.any((m) => m.isScamRisk);
+                          final headerOffset = showNativeBlockBanner ? 1 : 0;
+                          return ListView.builder(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                            itemCount: _messages.length + headerOffset,
+                            itemBuilder: (context, rawIndex) {
+                              if (showNativeBlockBanner && rawIndex == 0) {
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: SmsNativeBlockBanner(
+                                    buttonKey: const Key(
+                                      'sms_thread_native_block_button',
                                     ),
+                                    busy: _openingNativeBlock,
+                                    onBlockPressed: _openNativeSmsBlock,
                                   ),
-                                )
-                              else
-                                const SizedBox(height: 10),
-                              _SmsTimelineBubble(
-                                item: item,
-                                onTap: () => _openMessageDetail(item),
-                              ),
-                            ],
+                                );
+                              }
+                              final index = rawIndex - headerOffset;
+                              final item = _messages[index];
+                              final prevAt = index > 0
+                                  ? _messages[index - 1].receivedAt
+                                  : null;
+                              final showHeader = shouldShowThreadTimeHeader(
+                                prevAt,
+                                item.receivedAt,
+                              );
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (showHeader)
+                                    Padding(
+                                      padding: EdgeInsets.only(
+                                        top: index == 0 ? 4 : 16,
+                                        bottom: 10,
+                                      ),
+                                      child: Center(
+                                        child: Text(
+                                          formatSmsThreadHeaderTime(
+                                            item.receivedAt,
+                                          ),
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: colors.onSurfaceVariant,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  else
+                                    const SizedBox(height: 10),
+                                  _SmsTimelineBubble(
+                                    item: item,
+                                    onTap: () => _openMessageDetail(item),
+                                  ),
+                                ],
+                              );
+                            },
                           );
                         },
                       ),

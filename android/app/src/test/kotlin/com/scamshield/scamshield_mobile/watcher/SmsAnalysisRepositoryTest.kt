@@ -2,8 +2,12 @@ package com.scamshield.scamshield_mobile.watcher
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
@@ -392,6 +396,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
 
             // 1. Unwatched sender is ignored (no DB rows, no HTTP calls)
@@ -532,6 +544,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
 
             // Low-risk Zalo message persists to DB and posts safe notification with deep-link recordId
@@ -775,6 +795,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
 
             // 1. Success path: STATUS_ANALYZING persisted before HTTP response, then STATUS_COMPLETED
@@ -908,6 +936,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
             ScamCheckBackgroundClient.processIncomingBlocking(
                 appContext = context,
@@ -1024,5 +1060,608 @@ class SmsAnalysisRepositoryTest {
         assertNotNull(repository.getMessageById("sms-same-name"))
         assertNotNull(repository.getMessageById("zalo-legacy-same-name"))
         assertEquals(1, repository.getMessagesForSender("ZALO:HIẾU SAN").size)
+    }
+
+    @Test
+    fun settingsPersistAutoUnwatchNotificationIntervalLastDigestAndCompletedMessagesSince() {
+        val initial = repository.loadSettings()
+        assertFalse(initial.autoUnwatchOnScam)
+        assertEquals(SmsNotificationInterval.ALL.minutes, initial.notificationIntervalMinutes)
+        assertEquals(0L, initial.lastDigestAtMs)
+
+        // Transition 0 -> 60 sets lastDigestAtMs = now
+        nowMs.set(2_000_000L)
+        assertTrue(
+            repository.saveSettings(
+                smsEnabled = true,
+                zaloEnabled = false,
+                zaloWhitelist = listOf("Gia dinh"),
+                autoUnwatchOnScam = true,
+                notificationIntervalMinutes = SmsNotificationInterval.ONE_HOUR.minutes,
+            ),
+        )
+        val afterEnableDigest = repository.loadSettings()
+        assertTrue(afterEnableDigest.autoUnwatchOnScam)
+        assertEquals(60, afterEnableDigest.notificationIntervalMinutes)
+        assertEquals(2_000_000L, afterEnableDigest.lastDigestAtMs)
+
+        // Saving unrelated fields preserves autoUnwatchOnScam, interval, and lastDigestAtMs
+        nowMs.set(2_050_000L)
+        assertTrue(
+            repository.saveSettings(
+                smsEnabled = false,
+                zaloEnabled = true,
+                zaloWhitelist = listOf("Me"),
+            ),
+        )
+        val preserved = repository.loadSettings()
+        assertTrue(preserved.autoUnwatchOnScam)
+        assertEquals(60, preserved.notificationIntervalMinutes)
+        assertEquals(2_000_000L, preserved.lastDigestAtMs)
+
+        // Transition 60 -> 240 preserves lastDigestAtMs so suppressed messages are not dropped
+        nowMs.set(2_100_000L)
+        assertTrue(
+            repository.saveSettings(
+                smsEnabled = true,
+                zaloEnabled = true,
+                zaloWhitelist = listOf("Me"),
+                notificationIntervalMinutes = SmsNotificationInterval.FOUR_HOURS.minutes,
+            ),
+        )
+        assertEquals(240, repository.loadSettings().notificationIntervalMinutes)
+        assertEquals(2_000_000L, repository.loadSettings().lastDigestAtMs)
+
+        // Unknown interval clamps to ALL (0) and resets lastDigestAtMs to 0
+        nowMs.set(2_200_000L)
+        assertTrue(
+            repository.saveSettings(
+                smsEnabled = true,
+                zaloEnabled = true,
+                zaloWhitelist = listOf("Me"),
+                notificationIntervalMinutes = 123,
+            ),
+        )
+        assertEquals(0, repository.loadSettings().notificationIntervalMinutes)
+        assertEquals(0L, repository.loadSettings().lastDigestAtMs)
+
+        assertTrue(repository.updateLastDigestAtMs(3_000_000L))
+        assertEquals(3_000_000L, repository.loadSettings().lastDigestAtMs)
+
+        // getCompletedMessagesSince filters by account, status = COMPLETED, and updatedAtMs > sinceMs
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "old-completed",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "Old",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                updatedAtMs = 3_000_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "new-completed-sms",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "New scam",
+                receivedAtMs = 3_100_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 3_100_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "new-failed",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "Failed",
+                receivedAtMs = 3_200_000L,
+                status = AnalyzedSmsEntity.STATUS_FAILED,
+                updatedAtMs = 3_200_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:2",
+                id = "other-account",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "Other",
+                receivedAtMs = 3_300_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 3_300_000L,
+            ),
+        )
+        val since = repository.getCompletedMessagesSince(3_000_000L, "user:1")
+        assertEquals(listOf("new-completed-sms"), since.map { it.id })
+    }
+
+    @Test
+    fun deleteMessagesForSenderHonorsMaxReceivedAtMsBoundaryForSmsAndZalo() {
+        assertTrue(repository.addWatchedSenders(listOf(WatchedSenderInput("0987654321"))).isNotEmpty())
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-old",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                source = AnalyzedSmsEntity.SOURCE_SMS,
+                body = "Old message",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 1_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-new-during-undo",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                source = AnalyzedSmsEntity.SOURCE_SMS,
+                body = "Arrived during 10s undo window",
+                receivedAtMs = 2_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 2_000L,
+            ),
+        )
+
+        assertTrue(repository.deleteMessagesForSender("0987654321", maxReceivedAtMs = 1_000L))
+        assertNotNull(repository.isWatchedSmsSender("0987654321"))
+        val remainingSms = repository.getMessagesForSender("0987654321")
+        assertEquals(listOf("sms-new-during-undo"), remainingSms.map { it.id })
+
+        // Same boundary check for Zalo sender
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-old",
+                canonicalSender = "ZALO:NGUOI LA",
+                rawSender = "Nguoi la",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "Old zalo",
+                receivedAtMs = 3_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 3_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-new",
+                canonicalSender = "ZALO:NGUOI LA",
+                rawSender = "Nguoi la",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "New zalo",
+                receivedAtMs = 4_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 4_000L,
+            ),
+        )
+        assertTrue(repository.deleteMessagesForSender("ZALO:NGUOI LA", maxReceivedAtMs = 3_000L))
+        val remainingZalo = repository.getMessagesForSender("ZALO:NGUOI LA")
+        assertEquals(listOf("zalo-new"), remainingZalo.map { it.id })
+    }
+
+    @Test
+    fun backgroundClientAutoUnwatchesSmsAndSilencesNotificationsDuringDigestInterval() {
+        WatcherStore.saveAuthToken(context, "jwt-user-1", accountKey = "user:1")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/scam-checks") { exchange ->
+            exchange.requestBody.readBytes()
+            val payload = """
+                {
+                  "isSuccess": true,
+                  "data": {
+                    "checkId": 606,
+                    "verdict": "SCAM_RISK",
+                    "decidedByStage": "AI_TIER_1",
+                    "explanation": "Lừa đảo."
+                  }
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
+            WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            // 1. ALL interval + autoUnwatchOnScam = true -> auto-unwatches, posts alert with auto-unwatch text and only "Chặn số"
+            repository.addWatchedSenders(listOf(WatchedSenderInput("0987654321")))
+            assertTrue(
+                repository.saveSettings(
+                    smsEnabled = true,
+                    zaloEnabled = true,
+                    zaloWhitelist = emptyList(),
+                    autoUnwatchOnScam = true,
+                    notificationIntervalMinutes = SmsNotificationInterval.ALL.minutes,
+                ),
+            )
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.SMS,
+                    sender = "0987654321",
+                    body = "Chuyen khoan nhan thuong ngay",
+                    receivedAtMs = 10_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+            assertNull(repository.isWatchedSmsSender("0987654321"))
+            val alertSbn = manager.activeNotifications.single {
+                it.id == ScamShieldNotificationPublisher.ID_WATCHER_ALERT
+            }
+            val alertText = alertSbn.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+            assertTrue(alertText.contains("Đã tự động bỏ theo dõi số này. Khuyến nghị chặn số này."))
+            assertEquals(listOf("Chặn số"), alertSbn.notification.actions?.map { it.title.toString() }.orEmpty())
+
+            // 2. Digest interval (60m) + autoUnwatchOnScam = true -> still auto-unwatches SMS, silences both SMS and Zalo alerts
+            manager.cancelAll()
+            WatcherStore.dedupCache.clear()
+            repository.addWatchedSenders(listOf(WatchedSenderInput("0911222333")))
+            assertTrue(
+                repository.saveSettings(
+                    smsEnabled = true,
+                    zaloEnabled = true,
+                    zaloWhitelist = emptyList(),
+                    autoUnwatchOnScam = true,
+                    notificationIntervalMinutes = SmsNotificationInterval.ONE_HOUR.minutes,
+                ),
+            )
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.SMS,
+                    sender = "0911222333",
+                    body = "Bam link xac minh tai khoan",
+                    receivedAtMs = 20_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+            assertNull(repository.isWatchedSmsSender("0911222333"))
+            assertTrue(manager.activeNotifications.isEmpty())
+
+            ScamCheckBackgroundClient.processIncomingBlocking(
+                appContext = context,
+                message = IncomingMessage(
+                    source = MessageChannelSource.ZALO,
+                    sender = "Nguoi la Zalo",
+                    body = "Gui tien gap vao tai khoan nay nhe",
+                    receivedAtMs = 30_000L,
+                ),
+                isGroupSummary = false,
+                receivedElapsedMs = 0L,
+            )
+            assertEquals(1, repository.getMessagesForSender("ZALO:NGUOI LA ZALO").size)
+            assertTrue(manager.activeNotifications.isEmpty())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun migration2To3PreservesExistingSettingsDefaultsNewColumnsAndExportsSchema3() {
+        val candidates = listOf(
+            File("schemas/com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDatabase/3.json"),
+            File("app/schemas/com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDatabase/3.json"),
+        )
+        val v3File = candidates.firstOrNull { it.isFile && it.length() > 0L }
+        assertNotNull("Expected Room exported schema 3.json", v3File)
+        val v3Db = JSONObject(v3File!!.readText()).getJSONObject("database")
+        assertEquals(3, v3Db.getInt("version"))
+
+        val v2Candidates = listOf(
+            File("schemas/com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDatabase/2.json"),
+            File("app/schemas/com.scamshield.scamshield_mobile.watcher.db.SmsAnalysisDatabase/2.json"),
+        )
+        val v2Schema = JSONObject(v2Candidates.first { it.isFile }.readText()).getJSONObject("database")
+        val migrationDbName = "test_sms_migration_v2_v3.db"
+        context.deleteDatabase(migrationDbName)
+        val dbFile = context.getDatabasePath(migrationDbName)
+        dbFile.parentFile?.mkdirs()
+        val sqlite = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            val entities = v2Schema.getJSONArray("entities")
+            for (i in 0 until entities.length()) {
+                val entity = entities.getJSONObject(i)
+                val tableName = entity.getString("tableName")
+                sqlite.execSQL(entity.getString("createSql").replace("\${TABLE_NAME}", tableName))
+                val indices = entity.optJSONArray("indices")
+                if (indices != null) {
+                    for (j in 0 until indices.length()) {
+                        sqlite.execSQL(
+                            indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", tableName),
+                        )
+                    }
+                }
+            }
+            val setupQueries = v2Schema.getJSONArray("setupQueries")
+            for (i in 0 until setupQueries.length()) {
+                sqlite.execSQL(setupQueries.getString(i))
+            }
+            sqlite.version = 2
+            sqlite.execSQL(
+                "INSERT INTO sms_watcher_settings (accountKey, smsEnabled, zaloEnabled, zaloWhitelistCsv, updatedAtMs) " +
+                    "VALUES ('user:5', 0, 1, 'Me', 1700000008000)",
+            )
+        } finally {
+            sqlite.close()
+        }
+
+        val migrated = Room.databaseBuilder(context, SmsAnalysisDatabase::class.java, migrationDbName)
+            .addMigrations(SmsAnalysisDatabase.MIGRATION_2_3)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val settings = migrated.smsAnalysisDao().getSettings("user:5")
+            assertNotNull(settings)
+            assertFalse(settings!!.smsEnabled)
+            assertTrue(settings.zaloEnabled)
+            assertEquals("Me", settings.zaloWhitelistCsv)
+            assertFalse(settings.autoUnwatchOnScam)
+            assertEquals(0, settings.notificationIntervalMinutes)
+            assertEquals(0L, settings.lastDigestAtMs)
+        } finally {
+            migrated.close()
+            context.deleteDatabase(migrationDbName)
+        }
+    }
+
+    @Test
+    fun deleteMessagesForSenderDeletesWatchedSmsHistoryQueuesTombstonesAndKeepsWatchStatus() {
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL(
+            "INSERT OR REPLACE INTO sync_entries " +
+                "(accountKey, kind, itemKey, itemValue, changedAt, occurredAt, operationId, pending, deleted, revision, localId) " +
+                "VALUES ('user:1', 'OPT', 'MESSAGE', '1', 0, NULL, '', 0, 0, 0, NULL)",
+        )
+        repository.addWatchedSenders(
+            listOf(
+                WatchedSenderInput("0987654321", contactName = "Anh Nam"),
+                WatchedSenderInput("0911222333"),
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-a1",
+                canonicalSender = "0987654321",
+                rawSender = "+84987654321",
+                body = "Tin nhan lua dao 1",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                checkId = "201",
+                updatedAtMs = 1_100L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-a2",
+                canonicalSender = "0987654321",
+                rawSender = "+84987654321",
+                body = "Tin nhan loi mang",
+                receivedAtMs = 2_000L,
+                status = AnalyzedSmsEntity.STATUS_FAILED,
+                errorType = AnalyzedSmsEntity.ERROR_TYPE_NETWORK,
+                updatedAtMs = 2_100L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-b1",
+                canonicalSender = "0911222333",
+                rawSender = "0911222333",
+                body = "Tin nhan nguoi khac",
+                receivedAtMs = 3_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                checkId = "202",
+                updatedAtMs = 3_100L,
+            ),
+        )
+
+        val notifications = AtomicInteger(0)
+        val listener: () -> Unit = {
+            assertFalse(database.inTransaction())
+            notifications.incrementAndGet()
+        }
+        repository.addListener(listener)
+        try {
+            assertTrue(repository.deleteMessagesForSender("+84 987 654 321"))
+            assertEquals(1, notifications.get())
+
+            assertTrue(repository.getMessagesForSender("0987654321").isEmpty())
+            assertNull(repository.getMessageById("sms-a1"))
+            assertNull(repository.getMessageById("sms-a2"))
+
+            val watched = repository.isWatchedSmsSender("0987654321")
+            assertNotNull(watched)
+            assertEquals("Anh Nam", watched!!.contactName)
+
+            val summaries = repository.getWatchedSenderSummaries()
+            val clearedSummary = summaries.single { it["canonicalSender"] == "0987654321" }
+            assertEquals(true, clearedSummary["isWatched"])
+            assertEquals(0, clearedSummary["messageCount"])
+            assertNull(clearedSummary["latestMessageId"])
+
+            val otherSummary = summaries.single { it["canonicalSender"] == "0911222333" }
+            assertEquals(true, otherSummary["isWatched"])
+            assertEquals(1, otherSummary["messageCount"])
+            assertNotNull(repository.getMessageById("sms-b1"))
+
+            assertEquals(true to true, readSyncEntryFlags("user:1", "MESSAGE", "201"))
+            assertEquals(true to false, readSyncEntryFlags("user:1", "MESSAGE", "202"))
+            assertEquals(true to false, readSyncEntryFlags("user:1", "WATCH", "0987654321"))
+
+            assertFalse(repository.deleteMessagesForSender("0987654321"))
+            assertEquals(1, notifications.get())
+            assertNotNull(repository.isWatchedSmsSender("0987654321"))
+        } finally {
+            repository.removeListener(listener)
+        }
+    }
+
+    @Test
+    fun deleteMessagesForSenderRemovesUnwatchedSmsSenderFromSummaries() {
+        repository.addWatchedSenders(
+            listOf(
+                WatchedSenderInput("0987654321"),
+                WatchedSenderInput("0911222333"),
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-unwatched-1",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                body = "Tin cu",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                checkId = "301",
+                updatedAtMs = 1_100L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-other-1",
+                canonicalSender = "0911222333",
+                rawSender = "0911222333",
+                body = "Tin giu lai",
+                receivedAtMs = 2_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                checkId = "302",
+                updatedAtMs = 2_100L,
+            ),
+        )
+
+        assertTrue(repository.removeWatchedSender("0987654321"))
+        val beforeDelete = repository.getWatchedSenderSummaries()
+        val unwatchedSummary = beforeDelete.single { it["canonicalSender"] == "0987654321" }
+        assertEquals(false, unwatchedSummary["isWatched"])
+        assertEquals(1, unwatchedSummary["messageCount"])
+
+        assertTrue(repository.deleteMessagesForSender("0987654321"))
+        assertTrue(repository.getMessagesForSender("0987654321").isEmpty())
+        assertNull(repository.isWatchedSmsSender("0987654321"))
+
+        val afterDelete = repository.getWatchedSenderSummaries()
+        assertEquals(listOf("0911222333"), afterDelete.map { it["canonicalSender"] })
+        assertFalse(repository.deleteMessagesForSender("0987654321"))
+    }
+
+    @Test
+    fun deleteMessagesForSenderDeletesZaloPrefixedAndLegacyMessagesWithoutAffectingSms() {
+        val sql = database.openHelper.writableDatabase
+        sql.execSQL(
+            "INSERT OR REPLACE INTO sync_entries " +
+                "(accountKey, kind, itemKey, itemValue, changedAt, occurredAt, operationId, pending, deleted, revision, localId) " +
+                "VALUES ('user:1', 'OPT', 'MESSAGE', '1', 0, NULL, '', 0, 0, 0, NULL)",
+        )
+        repository.addWatchedSenders(listOf(WatchedSenderInput("Hiếu San")))
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-same-name",
+                canonicalSender = "HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_SMS,
+                body = "Tin SMS giu lai",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "LOW_RISK",
+                checkId = "400",
+                updatedAtMs = 1_100L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-prefixed",
+                canonicalSender = "ZALO:HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "Tin Zalo moi",
+                receivedAtMs = 2_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                checkId = "401",
+                updatedAtMs = 2_100L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-legacy",
+                canonicalSender = "HIẾU SAN",
+                rawSender = "Hiếu San",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "Tin Zalo cu",
+                receivedAtMs = 1_500L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                checkId = "402",
+                updatedAtMs = 1_600L,
+            ),
+        )
+
+        assertTrue(repository.deleteMessagesForSender("ZALO:HIẾU SAN"))
+        assertTrue(repository.getMessagesForSender("ZALO:HIẾU SAN").isEmpty())
+        assertNull(repository.getMessageById("zalo-prefixed"))
+        assertNull(repository.getMessageById("zalo-legacy"))
+
+        assertEquals(true to true, readSyncEntryFlags("user:1", "MESSAGE", "401"))
+        assertEquals(true to true, readSyncEntryFlags("user:1", "MESSAGE", "402"))
+        assertEquals(true to false, readSyncEntryFlags("user:1", "MESSAGE", "400"))
+
+        assertNotNull(repository.isWatchedSmsSender("Hiếu San"))
+        assertEquals(listOf("sms-same-name"), repository.getMessagesForSender("HIẾU SAN").map { it.id })
+        val summaries = repository.getWatchedSenderSummaries()
+        assertEquals(1, summaries.size)
+        assertEquals(AnalyzedSmsEntity.SOURCE_SMS, summaries.single()["source"])
+        assertEquals("HIẾU SAN", summaries.single()["canonicalSender"])
+
+        assertFalse(repository.deleteMessagesForSender("ZALO:HIẾU SAN"))
+        assertFalse(repository.deleteMessagesForSender("   "))
+    }
+
+    private fun readSyncEntryFlags(accountKey: String, kind: String, itemKey: String): Pair<Boolean, Boolean>? {
+        return database.openHelper.readableDatabase.query(
+            "SELECT pending, deleted FROM sync_entries WHERE accountKey = ? AND kind = ? AND itemKey = ?",
+            arrayOf(accountKey, kind, itemKey),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) null else (cursor.getInt(0) != 0) to (cursor.getInt(1) != 0)
+        }
     }
 }

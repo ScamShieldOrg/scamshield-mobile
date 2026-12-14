@@ -1,5 +1,6 @@
 package com.scamshield.scamshield_mobile.watcher.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -82,6 +83,12 @@ data class SmsWatcherSettingsEntity(
     val zaloEnabled: Boolean = false,
     val zaloWhitelistCsv: String = DEFAULT_ZALO_WHITELIST_CSV,
     val updatedAtMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0")
+    val autoUnwatchOnScam: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val notificationIntervalMinutes: Int = 0,
+    @ColumnInfo(defaultValue = "0")
+    val lastDigestAtMs: Long = 0L,
 ) {
     companion object {
         const val DEFAULT_ZALO_WHITELIST_CSV = "Gia dinh,Me"

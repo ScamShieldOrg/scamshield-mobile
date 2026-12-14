@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../app/android_permissions.dart';
 import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
+import '../shared/deferred_swipe_delete.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
 import '../shared/tab_content_reveal.dart';
@@ -21,6 +22,33 @@ import 'sms_watcher_settings_sheet.dart';
 enum _SmsChannelTab { sms, otherApps }
 
 enum _SmsTabIndicator { none, analyzing, newSafe, newScam }
+
+enum _SmsSwipeActionKind { deleteHistory, unwatch }
+
+@immutable
+class _PendingSmsSwipeAction {
+  const _PendingSmsSwipeAction({
+    required this.canonicalSender,
+    required this.kind,
+    this.maxReceivedAtMs,
+  });
+
+  final String canonicalSender;
+  final _SmsSwipeActionKind kind;
+  final int? maxReceivedAtMs;
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        other is _PendingSmsSwipeAction &&
+            other.canonicalSender == canonicalSender &&
+            other.kind == kind &&
+            other.maxReceivedAtMs == maxReceivedAtMs;
+  }
+
+  @override
+  int get hashCode => Object.hash(canonicalSender, kind, maxReceivedAtMs);
+}
 
 class SmsAnalysisScreen extends StatefulWidget {
   const SmsAnalysisScreen({
@@ -52,7 +80,10 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   static final Map<_SmsChannelTab, int> _lastSeenTimestampByTab = {};
 
   final _searchController = TextEditingController();
+  final Map<String, int> _dismissKeyGenBySender = <String, int>{};
 
+  late final DeferredSwipeDeleteController<_PendingSmsSwipeAction>
+  _swipeController;
   late AndroidPermissionController _permissionController;
   AndroidPermissionController? _ownedPermissionController;
   bool _didAutoRequestOnEntry = false;
@@ -73,6 +104,32 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _attachPermissionController();
+    _swipeController = DeferredSwipeDeleteController<_PendingSmsSwipeAction>(
+      onStateChanged: () {
+        if (mounted) {
+          setState(() {});
+        }
+      },
+      onCommitDelete: (action) => action.kind == _SmsSwipeActionKind.unwatch
+          ? widget.gateway.removeWatchedSender(action.canonicalSender)
+          : widget.gateway.deleteMessagesForSender(
+              action.canonicalSender,
+              maxReceivedAtMs: action.maxReceivedAtMs,
+            ),
+      onCommitted: () async {
+        if (!mounted) return;
+        await _refresh(showLoader: false);
+      },
+      onCommitFailed: () {
+        if (!mounted) return;
+        _swipeController.showFeedbackSnackBar(
+          ScaffoldMessenger.maybeOf(context),
+          const SnackBar(
+            content: Text('Không thể hoàn tất thao tác. Vui lòng thử lại.'),
+          ),
+        );
+      },
+    );
 
     String? configuredApiBase;
     try {
@@ -132,7 +189,10 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _swipeController.flushPending();
+    } else if (state == AppLifecycleState.resumed) {
       _permissionController.refresh();
       _refresh(showLoader: false);
     }
@@ -141,6 +201,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _swipeController.dispose();
     _permissionController.removeListener(_onPermissionChanged);
     _ownedPermissionController?.dispose();
     _eventSub?.cancel();
@@ -235,9 +296,12 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
 
   void _maybeAutoOpenAddSheet() {
     final current = _snapshot;
+    if (current == null) return;
+    if (current.watchedSenders.isNotEmpty) {
+      _didAutoOpenAddSheet = true;
+      return;
+    }
     if (_activeTab != _SmsChannelTab.sms ||
-        current == null ||
-        current.watchedSenders.isNotEmpty ||
         _didAutoOpenAddSheet ||
         _addSheetOpen ||
         !mounted) {
@@ -251,14 +315,38 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     });
   }
 
+  SmsAnalysisSnapshot _projectedSnapshot(SmsAnalysisSnapshot base) {
+    final projected = <WatchedSmsSenderSummary>[];
+    for (final sender in base.watchedSenders) {
+      final next = _projectSender(sender);
+      if (next != null) {
+        projected.add(next);
+      }
+    }
+    return SmsAnalysisSnapshot(
+      smsEnabled: base.smsEnabled,
+      zaloEnabled: base.zaloEnabled,
+      zaloWhitelist: base.zaloWhitelist,
+      apiBaseUrl: base.apiBaseUrl,
+      smsPermissionGranted: base.smsPermissionGranted,
+      notificationPermissionGranted: base.notificationPermissionGranted,
+      notificationListenerEnabled: base.notificationListenerEnabled,
+      contactsPermissionGranted: base.contactsPermissionGranted,
+      watchedSenders: List<WatchedSmsSenderSummary>.unmodifiable(projected),
+      autoUnwatchOnScam: base.autoUnwatchOnScam,
+      notificationInterval: base.notificationInterval,
+    );
+  }
+
   Future<void> _openAddWatchedSenderSheet() async {
     if (_addSheetOpen) return;
+    _swipeController.flushPending(hideSnackBar: true);
     final current = _snapshot ?? const SmsAnalysisSnapshot.empty();
     _addSheetOpen = true;
     try {
       await showAddWatchedSmsSenderSheet(
         context,
-        initialSnapshot: current,
+        initialSnapshot: _projectedSnapshot(current),
         gateway: widget.gateway,
         permissionController: _permissionController,
         onChanged: () => _refresh(showLoader: false),
@@ -269,10 +357,13 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   }
 
   void _openSettingsSheet() {
-    final current = _snapshot ?? const SmsAnalysisSnapshot.empty();
+    final current = _snapshot;
+    if (current == null) return;
+    _swipeController.flushPending(hideSnackBar: true);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       showDragHandle: true,
       builder: (_) => SmsWatcherSettingsSheet(
         initialSnapshot: current,
@@ -284,6 +375,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   }
 
   Future<void> _openSenderThread(WatchedSmsSenderSummary sender) async {
+    _swipeController.flushPending(hideSnackBar: true);
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SmsSenderThreadScreen(
@@ -300,70 +392,105 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     }
   }
 
-  Future<bool> _confirmAndRemoveSender(WatchedSmsSenderSummary sender) async {
-    final isZalo = sender.isZalo;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        final colors = Theme.of(dialogContext).colorScheme;
-        return AlertDialog(
-          title: Text(
-            isZalo ? 'Xóa lịch sử Zalo này?' : 'Bỏ theo dõi đầu số này?',
-          ),
-          content: Text(
-            isZalo
-                ? 'Nếu đang đồng bộ tin nhắn, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. Xóa lịch sử Zalo từ ${sender.displaySender}.'
-                : 'ScamShield sẽ dừng tự động phân tích tin nhắn mới và giữ lịch sử phân tích của ${sender.displaySender}.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: colors.error,
-                foregroundColor: colors.onError,
-              ),
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(isZalo ? 'Xóa' : 'Bỏ theo dõi'),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirmed != true || !mounted) return false;
-    final removed = await widget.gateway.removeWatchedSender(
-      sender.canonicalSender,
-    );
-    if (!mounted) return false;
-    if (removed) {
-      await _refresh(showLoader: false);
-      if (!mounted) return true;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              isZalo
-                  ? 'Đã xóa lịch sử Zalo từ ${sender.displaySender}.'
-                  : 'Đã bỏ theo dõi ${sender.displaySender}.',
-            ),
-          ),
-        );
+  WatchedSmsSenderSummary? _projectSender(WatchedSmsSenderSummary sender) {
+    var current = sender;
+    for (final action in _swipeController.hiddenItems) {
+      if (action.canonicalSender != sender.canonicalSender) continue;
+      if (action.kind == _SmsSwipeActionKind.deleteHistory &&
+          action.maxReceivedAtMs != null &&
+          sender.latestReceivedAtMs > action.maxReceivedAtMs!) {
+        continue;
+      }
+      current = switch (action.kind) {
+        _SmsSwipeActionKind.unwatch => current.copyWithUnwatched(),
+        _SmsSwipeActionKind.deleteHistory => current.copyWithClearedHistory(),
+      };
     }
-    return removed && isZalo;
+    if (current.isZalo && !current.hasMessages) {
+      return null;
+    }
+    if (!current.isZalo && !current.isWatched && !current.hasMessages) {
+      return null;
+    }
+    return current;
+  }
+
+  DismissDirection _swipeDirectionFor(WatchedSmsSenderSummary sender) {
+    final canDeleteHistory = sender.isZalo || sender.hasMessages;
+    final canUnwatch = !sender.isZalo && sender.isWatched;
+    if (canDeleteHistory && canUnwatch) {
+      return DismissDirection.horizontal;
+    }
+    if (canDeleteHistory) {
+      return DismissDirection.endToStart;
+    }
+    if (canUnwatch) {
+      return DismissDirection.startToEnd;
+    }
+    return DismissDirection.none;
+  }
+
+  _SmsSwipeActionKind _swipeActionKindForDirection(DismissDirection direction) {
+    return direction == DismissDirection.startToEnd
+        ? _SmsSwipeActionKind.unwatch
+        : _SmsSwipeActionKind.deleteHistory;
+  }
+
+  bool _willRemoveRowAfterSwipe(
+    WatchedSmsSenderSummary sender,
+    _SmsSwipeActionKind kind,
+  ) {
+    final projectedAfter = switch (kind) {
+      _SmsSwipeActionKind.unwatch => sender.copyWithUnwatched(),
+      _SmsSwipeActionKind.deleteHistory => sender.copyWithClearedHistory(),
+    };
+    final staysInTab = projectedAfter.isZalo
+        ? projectedAfter.hasMessages
+        : (projectedAfter.isWatched || projectedAfter.hasMessages);
+    return !staysInTab || !projectedAfter.matchesSearch(_searchQuery);
+  }
+
+  void _scheduleSwipeAction(
+    WatchedSmsSenderSummary sender,
+    _SmsSwipeActionKind kind,
+  ) {
+    final message = switch (kind) {
+      _SmsSwipeActionKind.unwatch => 'Đã bỏ theo dõi ${sender.displaySender}.',
+      _SmsSwipeActionKind.deleteHistory =>
+        sender.isZalo
+            ? 'Đã xóa lịch sử Zalo từ ${sender.displaySender}.'
+            : 'Đã xóa lịch sử phân tích của ${sender.displaySender}.',
+    };
+    _swipeController.schedule(
+      item: _PendingSmsSwipeAction(
+        canonicalSender: sender.canonicalSender,
+        kind: kind,
+        maxReceivedAtMs:
+            kind == _SmsSwipeActionKind.deleteHistory &&
+                sender.latestReceivedAtMs > 0
+            ? sender.latestReceivedAtMs
+            : null,
+      ),
+      message: message,
+      messenger: ScaffoldMessenger.maybeOf(context),
+    );
   }
 
   List<WatchedSmsSenderSummary> get _channelSenders {
     final senders =
         _snapshot?.watchedSenders ?? const <WatchedSmsSenderSummary>[];
-    return senders
-        .where(
-          (sender) =>
-              _activeTab == _SmsChannelTab.sms ? !sender.isZalo : sender.isZalo,
-        )
-        .toList(growable: false);
+    final visible = <WatchedSmsSenderSummary>[];
+    for (final sender in senders) {
+      final matchesTab = _activeTab == _SmsChannelTab.sms
+          ? !sender.isZalo
+          : sender.isZalo;
+      if (!matchesTab) continue;
+      final projected = _projectSender(sender);
+      if (projected != null) {
+        visible.add(projected);
+      }
+    }
+    return visible;
   }
 
   List<WatchedSmsSenderSummary> get _filteredSenders {
@@ -513,7 +640,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                   IconButton.filledTonal(
                     key: const Key('sms_analysis_settings_button'),
                     tooltip: 'Cài đặt phân tích tin nhắn',
-                    onPressed: _openSettingsSheet,
+                    onPressed: _snapshot == null ? null : _openSettingsSheet,
                     icon: const Icon(Icons.settings_outlined, size: 21),
                   ),
                 ],
@@ -586,27 +713,134 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                                   ),
                                   itemBuilder: (context, index) {
                                     final sender = senders[index];
+                                    final direction = _swipeDirectionFor(
+                                      sender,
+                                    );
+                                    Widget buildUnwatchBg() => Container(
+                                      key: Key(
+                                        'sms_swipe_unwatch_bg_${sender.canonicalSender}',
+                                      ),
+                                      color: isDark
+                                          ? const Color(0xFF233B62)
+                                          : AppTheme.navyMid,
+                                      alignment: Alignment.centerLeft,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 20,
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.notifications_off_outlined,
+                                            color: Colors.white,
+                                            size: 20,
+                                          ),
+                                          SizedBox(width: 8),
+                                          Text(
+                                            'Bỏ theo dõi',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    Widget buildDeleteBg() => Container(
+                                      key: Key(
+                                        'sms_swipe_delete_bg_${sender.canonicalSender}',
+                                      ),
+                                      color: AppTheme.error,
+                                      alignment: Alignment.centerRight,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 20,
+                                      ),
+                                      child: const Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            'Xóa lịch sử',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                          SizedBox(width: 8),
+                                          Icon(
+                                            Icons.delete_outline_rounded,
+                                            color: Colors.white,
+                                            size: 20,
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                    final Widget primaryBackground;
+                                    final Widget? secondaryBackground;
+                                    switch (direction) {
+                                      case DismissDirection.horizontal:
+                                        primaryBackground = buildUnwatchBg();
+                                        secondaryBackground = buildDeleteBg();
+                                      case DismissDirection.endToStart:
+                                        primaryBackground = buildDeleteBg();
+                                        secondaryBackground = null;
+                                      case DismissDirection.startToEnd:
+                                        primaryBackground = buildUnwatchBg();
+                                        secondaryBackground = null;
+                                      default:
+                                        primaryBackground =
+                                            const SizedBox.shrink();
+                                        secondaryBackground = null;
+                                    }
+                                    final dismissGen =
+                                        _dismissKeyGenBySender[sender
+                                            .canonicalSender] ??
+                                        0;
+                                    final dismissKey = ValueKey(
+                                      dismissGen == 0
+                                          ? 'watched_sender_dismiss_${sender.canonicalSender}'
+                                          : 'watched_sender_dismiss_${sender.canonicalSender}_$dismissGen',
+                                    );
                                     return Dismissible(
-                                      key: ValueKey(
-                                        'watched_sender_dismiss_${sender.canonicalSender}',
-                                      ),
-                                      direction:
-                                          sender.isWatched || sender.isZalo
-                                          ? DismissDirection.endToStart
-                                          : DismissDirection.none,
-                                      confirmDismiss: (_) =>
-                                          _confirmAndRemoveSender(sender),
-                                      background: Container(
-                                        color: AppTheme.error,
-                                        alignment: Alignment.centerRight,
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 22,
-                                        ),
-                                        child: const Icon(
-                                          Icons.notifications_off_outlined,
-                                          color: Colors.white,
-                                        ),
-                                      ),
+                                      key: dismissKey,
+                                      direction: direction,
+                                      confirmDismiss: (swipeDir) async {
+                                        final kind =
+                                            _swipeActionKindForDirection(
+                                              swipeDir,
+                                            );
+                                        if (_willRemoveRowAfterSwipe(
+                                          sender,
+                                          kind,
+                                        )) {
+                                          return true;
+                                        }
+                                        _scheduleSwipeAction(sender, kind);
+                                        return false;
+                                      },
+                                      onDismissed: (swipeDir) {
+                                        final kind =
+                                            _swipeActionKindForDirection(
+                                              swipeDir,
+                                            );
+                                        _scheduleSwipeAction(sender, kind);
+                                        final stillPresent = _filteredSenders
+                                            .any(
+                                              (entry) =>
+                                                  entry.canonicalSender ==
+                                                  sender.canonicalSender,
+                                            );
+                                        if (stillPresent && mounted) {
+                                          setState(() {
+                                            _dismissKeyGenBySender[sender
+                                                    .canonicalSender] =
+                                                dismissGen + 1;
+                                          });
+                                        }
+                                      },
+                                      background: primaryBackground,
+                                      secondaryBackground: secondaryBackground,
                                       child: _WatchedSmsSenderRow(
                                         sender: sender,
                                         onTap: () => _openSenderThread(sender),
@@ -851,6 +1085,7 @@ class _WatchedSmsSenderRow extends StatelessWidget {
     final isDark = theme.brightness == Brightness.dark;
     final latestBadge = sender.latestBadge;
     final isScam = latestBadge == SmsUiBadge.scamRisk;
+    final showUnwatchedBadge = !sender.isWatched && !sender.isZalo;
     final latestAt = sender.latestReceivedAt;
     final timeLabel = latestAt != null ? formatSmsListTime(latestAt) : '';
     final previewText = sender.latestBodyPreview.isNotEmpty
@@ -904,11 +1139,6 @@ class _WatchedSmsSenderRow extends StatelessWidget {
                                 ),
                               ),
                             ),
-                            if (!sender.isWatched && !sender.isZalo)
-                              const Icon(
-                                Icons.notifications_off_outlined,
-                                size: 16,
-                              ),
                             if (sender.isZalo) ...[
                               const SizedBox(width: 6),
                               Container(
@@ -969,7 +1199,9 @@ class _WatchedSmsSenderRow extends StatelessWidget {
                       color: colors.onSurfaceVariant,
                     ),
                   ),
-                  if (latestBadge != null || sender.messageCount > 0) ...[
+                  if (latestBadge != null ||
+                      sender.messageCount > 0 ||
+                      showUnwatchedBadge) ...[
                     const SizedBox(height: 7),
                     Wrap(
                       spacing: 6,
@@ -1003,6 +1235,41 @@ class _WatchedSmsSenderRow extends StatelessWidget {
                                   FontFeature.tabularFigures(),
                                 ],
                               ),
+                            ),
+                          ),
+                        if (showUnwatchedBadge)
+                          Container(
+                            key: Key(
+                              'watched_sender_unwatched_badge_${sender.canonicalSender}',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? const Color(0xFF1F2B42)
+                                  : AppTheme.muted,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.notifications_off_outlined,
+                                  size: 12.5,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Đã bỏ theo dõi',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                       ],

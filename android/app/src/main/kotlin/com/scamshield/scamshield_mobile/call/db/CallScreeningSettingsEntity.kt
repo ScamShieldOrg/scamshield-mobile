@@ -1,5 +1,6 @@
 package com.scamshield.scamshield_mobile.call.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -10,6 +11,8 @@ data class CallScreeningSettingsEntity(
     val enabled: Boolean = true,
     val analyzedHistoryTtlDays: Int = DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
     val updatedAtMs: Long = 0L,
+    @ColumnInfo(defaultValue = "0")
+    val autoBlockOnScam: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_ANALYZED_HISTORY_TTL_DAYS = 10

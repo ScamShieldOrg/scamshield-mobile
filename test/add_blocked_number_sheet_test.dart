@@ -131,6 +131,7 @@ class _FakeAddBlockedGateway implements CallAnalysisGateway {
     required bool autoSyncEnabled,
     required String apiBaseUrl,
     int? historyTtlDays,
+    bool? autoBlockOnScam,
   }) async {}
 
   @override
@@ -252,7 +253,8 @@ class _FakeAddBlockedGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> requestContactsPermissionIfNeeded() async => false;
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async =>
+      false;
 
   @override
   Future<AudioPlaybackState> playAudio({

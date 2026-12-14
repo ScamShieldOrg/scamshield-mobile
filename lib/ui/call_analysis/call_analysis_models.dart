@@ -885,6 +885,7 @@ class CallAnalysisSnapshot {
     this.callScreeningEnabled = true,
     this.contactsPermissionGranted = false,
     this.historyTtlDays = kDefaultAnalyzedCallTtlDays,
+    this.autoBlockOnScam = false,
     required this.analyzedCalls,
     required this.playbackState,
     required this.blacklistedNumbers,
@@ -907,6 +908,7 @@ class CallAnalysisSnapshot {
   final bool callScreeningEnabled;
   final bool contactsPermissionGranted;
   final int historyTtlDays;
+  final bool autoBlockOnScam;
   final List<AnalyzedCallItem> analyzedCalls;
   final AudioPlaybackState playbackState;
   final List<String> blacklistedNumbers;
@@ -1021,6 +1023,7 @@ class CallAnalysisSnapshot {
       callScreeningEnabled: map['callScreeningEnabled'] != false,
       contactsPermissionGranted: map['contactsPermissionGranted'] == true,
       historyTtlDays: historyTtlDays,
+      autoBlockOnScam: map['autoBlockOnScam'] == true,
       analyzedCalls: calls,
       playbackState: playback,
       blacklistedNumbers: blacklist,

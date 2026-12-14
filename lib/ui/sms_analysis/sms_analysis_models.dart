@@ -32,6 +32,31 @@ enum SmsAnalysisStatus {
 
 enum SmsUiBadge { scamRisk, safe, unanalyzed, analyzing }
 
+enum SmsNotificationInterval {
+  all(0, 'Tất cả'),
+  oneHour(60, '1 giờ'),
+  fourHours(240, '4 giờ'),
+  eightHours(480, '8 giờ'),
+  oneDay(1440, '1 ngày');
+
+  const SmsNotificationInterval(this.minutes, this.label);
+
+  final int minutes;
+  final String label;
+
+  bool get isDigest => minutes > 0;
+
+  static SmsNotificationInterval fromMinutes(Object? raw) {
+    final value = raw is num
+        ? raw.toInt()
+        : int.tryParse(raw?.toString() ?? '');
+    for (final entry in values) {
+      if (entry.minutes == value) return entry;
+    }
+    return SmsNotificationInterval.all;
+  }
+}
+
 enum SmsErrorType {
   none,
   network,
@@ -361,6 +386,36 @@ class WatchedSmsSenderSummary {
       ? DateTime.fromMillisecondsSinceEpoch(latestReceivedAtMs)
       : null;
 
+  WatchedSmsSenderSummary copyWithUnwatched() {
+    return WatchedSmsSenderSummary(
+      isWatched: false,
+      source: source,
+      canonicalSender: canonicalSender,
+      rawSender: rawSender,
+      contactName: contactName,
+      addedAtMs: addedAtMs,
+      messageCount: messageCount,
+      scamCount: scamCount,
+      latestMessageId: latestMessageId,
+      latestBodyPreview: latestBodyPreview,
+      latestReceivedAtMs: latestReceivedAtMs,
+      latestStatus: latestStatus,
+      latestVerdict: latestVerdict,
+      hasAnalyzing: hasAnalyzing,
+    );
+  }
+
+  WatchedSmsSenderSummary copyWithClearedHistory() {
+    return WatchedSmsSenderSummary(
+      isWatched: isWatched,
+      source: source,
+      canonicalSender: canonicalSender,
+      rawSender: rawSender,
+      contactName: contactName,
+      addedAtMs: addedAtMs,
+    );
+  }
+
   bool matchesSearch(String query) {
     final trimmed = query.trim().toLowerCase();
     if (trimmed.isEmpty) return true;
@@ -528,6 +583,8 @@ class AnalyzedSmsItem {
   }
 
   SmsUiBadge get uiBadge => resolveSmsUiBadge(status: status, verdict: verdict);
+
+  bool get isZalo => source == 'ZALO';
 
   bool get isAnalyzing => status == SmsAnalysisStatus.analyzing;
 
@@ -730,6 +787,8 @@ class SmsAnalysisSnapshot {
     this.notificationListenerEnabled = false,
     this.contactsPermissionGranted = false,
     this.watchedSenders = const [],
+    this.autoUnwatchOnScam = false,
+    this.notificationInterval = SmsNotificationInterval.all,
   });
 
   const SmsAnalysisSnapshot.empty()
@@ -741,7 +800,9 @@ class SmsAnalysisSnapshot {
       notificationPermissionGranted = false,
       notificationListenerEnabled = false,
       contactsPermissionGranted = false,
-      watchedSenders = const [];
+      watchedSenders = const [],
+      autoUnwatchOnScam = false,
+      notificationInterval = SmsNotificationInterval.all;
 
   final bool smsEnabled;
   final bool zaloEnabled;
@@ -752,6 +813,8 @@ class SmsAnalysisSnapshot {
   final bool notificationListenerEnabled;
   final bool contactsPermissionGranted;
   final List<WatchedSmsSenderSummary> watchedSenders;
+  final bool autoUnwatchOnScam;
+  final SmsNotificationInterval notificationInterval;
 
   bool get hasRequiredSmsPermissions =>
       smsPermissionGranted && notificationPermissionGranted;
@@ -804,6 +867,10 @@ class SmsAnalysisSnapshot {
       notificationListenerEnabled: map['notificationListenerEnabled'] == true,
       contactsPermissionGranted: map['contactsPermissionGranted'] == true,
       watchedSenders: watchedSenders,
+      autoUnwatchOnScam: map['autoUnwatchOnScam'] == true,
+      notificationInterval: SmsNotificationInterval.fromMinutes(
+        map['notificationIntervalMinutes'],
+      ),
     );
   }
 }
