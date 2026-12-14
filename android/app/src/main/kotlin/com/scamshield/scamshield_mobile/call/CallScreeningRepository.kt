@@ -141,9 +141,24 @@ class CallScreeningRepository internal constructor(
 
                     if (targetKey != null) {
                         if (!nextScreeningClaimed) {
-                            dao.copyBlockedNumbers(unassigned, targetKey)
+                            val numbers = dao.getBlockedRows(unassigned).map { it.copy(accountKey = targetKey) }
+                            dao.insertBlockedNumbersIgnore(numbers).forEachIndexed { index, rowId ->
+                                if (rowId != -1L) {
+                                    val number = numbers[index]
+                                    Outbox.seedClaim(database, targetKey, "BLOCK", number.canonicalNumber, number.updatedAtMs)
+                                }
+                            }
                             dao.deleteAllBlockedNumbers(unassigned)
-                            dao.copySettings(unassigned, targetKey)
+                            val settings = dao.getSettings(unassigned)?.copy(accountKey = targetKey)
+                            if (settings != null && dao.insertSettingsIgnore(settings) != -1L) {
+                                if (!settings.enabled) {
+                                    Outbox.seedClaim(database, targetKey, "SETTINGS", "calls", settings.updatedAtMs, "0")
+                                }
+                                if (settings.analyzedHistoryTtlDays != CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS) {
+                                    Outbox.seedClaim(database, targetKey, "TTL", "days", settings.updatedAtMs,
+                                        settings.analyzedHistoryTtlDays.toString())
+                                }
+                            }
                             dao.deleteSettings(unassigned)
                             dao.reassignLogs(unassigned, targetKey)
                             dao.trimBlockedLogs(targetKey, MAX_BLOCKED_LOGS)
@@ -735,6 +750,12 @@ class CallScreeningRepository internal constructor(
         val key = normalizeAccountKey(accountKey) ?: return false
         database.runInTransaction {
             dao.getAnalyzedCalls(key, MAX_ANALYZED_CALLS).forEach { queueRemoval(key,it) }
+            // Local retention may have trimmed calls that still exist on the server.
+            if (Outbox.enabled(database.openHelper.readableDatabase, key, "CALL")) {
+                dao.survivingCallEntries(key).forEach { entry ->
+                    Outbox.write(database, key, "CALL", entry.itemKey, deleted = true, localId = entry.localId)
+                }
+            }
             dao.clearAnalyzedCalls(key)
             dao.clearProcessedKeys(key)
         }

@@ -47,6 +47,15 @@ class SyncMigration(from: Int, private val calls: Boolean) : Migration(from, fro
 
 // All writes below use the same Room transaction as the corresponding domain change.
 object Outbox {
+    // A legacy claim must not override a newer user operation or tombstone.
+    fun seedClaim(db: RoomDatabase, owner: String, kind: String, key: String, updatedAt: Long, value: String? = null) {
+        if (!owner.startsWith("user:") || key.isBlank()) return
+        db.openHelper.writableDatabase.execSQL("""INSERT OR IGNORE INTO sync_entries
+            (accountKey,kind,itemKey,itemValue,changedAt,operationId,pending,deleted,revision)
+            VALUES (?,?,?,?,?,?,1,0,0)""",
+            arrayOf<Any?>(owner, kind, key, value, updatedAt.coerceAtLeast(1L), UUID.randomUUID().toString()))
+    }
+
     fun write(db: RoomDatabase, owner: String, kind: String, key: String, value: String? = null,
               deleted: Boolean = false, occurred: Long? = null, localId: String? = null) {
         if (key.isBlank() || !owner.startsWith("user:")) return

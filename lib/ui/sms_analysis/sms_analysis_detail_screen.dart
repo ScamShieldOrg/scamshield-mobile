@@ -106,7 +106,7 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
   }
 
   Future<void> _retryAnalysis() async {
-    if (_retrying) return;
+    if (_retrying || !_record.canRetry) return;
     setState(() => _retrying = true);
     try {
       final started = await widget.gateway.retrySmsAnalysis(_record.id);
@@ -711,7 +711,9 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
               ? 'Lỗi kết nối đường truyền'
               : 'Tin nhắn chưa được phân tích')
         : 'Tin nhắn chưa có kết quả phân tích';
-    final detail = _record.isFailed
+    final detail = !_record.canRetry
+        ? 'Không thể phân tích lại vì thiết bị này không có nội dung tin nhắn gốc.'
+        : _record.isFailed
         ? _record.displayErrorMessage
         : 'Hệ thống chưa đủ dữ liệu kết luận cho tin nhắn này. Bạn có thể bấm Phân tích lại để kiểm tra.';
 
@@ -731,17 +733,23 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
           ),
           const SizedBox(height: 4),
           Text(detail, style: TextStyle(fontSize: 13, color: secondaryInk)),
-          const SizedBox(height: 12),
-          FilledButton.icon(
-            key: const Key('sms_detail_retry_button'),
-            onPressed: _retrying ? null : _retryAnalysis,
-            style: FilledButton.styleFrom(
-              backgroundColor: isDark ? const Color(0xFF9ACCFF) : AppTheme.navy,
-              foregroundColor: isDark ? const Color(0xFF0B2545) : Colors.white,
+          if (_record.canRetry) ...[
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              key: const Key('sms_detail_retry_button'),
+              onPressed: _retrying ? null : _retryAnalysis,
+              style: FilledButton.styleFrom(
+                backgroundColor: isDark
+                    ? const Color(0xFF9ACCFF)
+                    : AppTheme.navy,
+                foregroundColor: isDark
+                    ? const Color(0xFF0B2545)
+                    : Colors.white,
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: Text(_retrying ? 'Đang gửi lại...' : 'Phân tích lại'),
             ),
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-            label: Text(_retrying ? 'Đang gửi lại...' : 'Phân tích lại'),
-          ),
+          ],
         ],
       ),
     );

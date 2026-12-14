@@ -20,14 +20,14 @@ import 'call_recording_picker_sheet.dart';
 
 Future<bool> _confirmCallRemoval(BuildContext context) async {
   final sync = context.read<ProtectionSyncModel?>();
-  if (sync?.options?.contains('CALL') != true) return true;
-  final owner = sync!.owner;
+  if (sync == null || sync.options?.contains('CALL') == false) return true;
+  final owner = sync.owner;
   final accepted = await showDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
       title: const Text('Xóa kết quả phân tích cuộc gọi?'),
       content: const Text(
-        'Kết quả sẽ bị xóa trên thiết bị này, cloud và các thiết bị khác khi đồng bộ. File ghi âm và bản chép lời trên máy chủ vẫn được giữ.',
+        'Kết quả sẽ bị xóa trên thiết bị này. Nếu đang đồng bộ cuộc gọi, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. File ghi âm và bản chép lời trên máy chủ vẫn được giữ.',
       ),
       actions: [
         TextButton(

@@ -1,6 +1,10 @@
 package com.scamshield.scamshield_mobile.sync
 
 import android.content.Context
+import com.scamshield.scamshield_mobile.call.db.CallScreeningDatabase
+import com.scamshield.scamshield_mobile.call.db.BlockedNumberEntity
+import com.scamshield.scamshield_mobile.call.db.CallScreeningSettingsEntity
+import com.scamshield.scamshield_mobile.watcher.ScamCheckBackgroundClient
 import androidx.test.core.app.ApplicationProvider
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.watcher.SmsAnalysisRepository
@@ -57,6 +61,14 @@ class ProtectionBridgeTest {
             val sms = SmsAnalysisRepository.getInstance(context)
             val bridge = ProtectionBridge(context)
             val owner = "user:77"
+            val db = CallScreeningDatabase.getInstance(context)
+            val dao = db.callScreeningDao()
+            val legacy = CallScreeningDatabase.UNASSIGNED_ACCOUNT_KEY
+            calls.setActiveAccount(null)
+            dao.upsertBlockedNumber(BlockedNumberEntity(legacy,"123","123",10,20))
+            dao.upsertBlockedNumber(BlockedNumberEntity(legacy,"456","456",10,20))
+            dao.upsertBlockedNumber(BlockedNumberEntity(owner,"456","456",30,40))
+            dao.upsertSettings(CallScreeningSettingsEntity(legacy, enabled=false, analyzedHistoryTtlDays=8))
             assertTrue(calls.setActiveAccount(owner))
             assertTrue(sms.setActiveAccount(owner))
             val account = mapOf("owner" to owner)
@@ -65,6 +77,18 @@ class ProtectionBridgeTest {
             fun pending(group: String) =
                 bridge.handle("pending", account + ("group" to group)) as List<*>
             assertEquals(emptyList<String>(),bridge.handle("options",account))
+            configure("BLOCK","SETTINGS","CALL")
+            val claimed = pending("BLOCK").single() as Map<*,*>
+            assertEquals("123", claimed["key"])
+            assertEquals(20L, claimed["changedAt"])
+            assertEquals("0", (pending("SETTINGS").single() as Map<*,*>)["value"])
+            assertEquals("8", (pending("TTL").single() as Map<*,*>)["value"])
+            // Only the sync entry survives local trimming.
+            Outbox.write(db, owner, "CALL", "trimmed", localId="gone")
+            Outbox.write(db, "user:78", "CALL", "other")
+            assertTrue(calls.clearAnalyzedCalls(owner))
+            assertEquals(true, (pending("CALL").single() as Map<*,*>)["deleted"])
+            assertEquals("other", dao.survivingCallEntries("user:78").single().itemKey)
             sms.addWatchedSenders(listOf(WatchedSenderInput("0987654321")))
             assertThrows(IllegalArgumentException::class.java) { pending("WATCH") }
             bridge.handle("configure",account + mapOf("groups" to listOf("WATCH","MESSAGE"),"historyTtlDays" to 7))
@@ -89,7 +113,10 @@ class ProtectionBridgeTest {
                 bridge.handle("apply",account + mapOf("group" to "MESSAGE","items" to items,"cursor" to 3))
             }
             assertEquals(2,sms.getWatchedSenderSummaries().size)
-            assertEquals("",sms.getMessagesForSender("0987654321").single().body)
+            val restored = sms.getMessagesForSender("0987654321").single()
+            assertEquals("", restored.body)
+            ScamCheckBackgroundClient.retryAnalysisBlocking(context, restored.id)
+            assertEquals(restored, sms.getMessageById(restored.id))
             assertNull(sms.isWatchedSmsSender("0987654321"))
             assertTrue(sms.removeWatchedSender("ZALO:0987654321"))
             assertEquals("2",(pending("MESSAGE").single() as Map<*,*>)["key"])

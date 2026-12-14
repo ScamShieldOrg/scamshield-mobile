@@ -539,7 +539,7 @@ class AnalyzedSmsItem {
 
   bool get isUnanalyzed => uiBadge == SmsUiBadge.unanalyzed;
 
-  bool get canRetry => isUnanalyzed;
+  bool get canRetry => isUnanalyzed && body.trim().isNotEmpty;
 
   bool get hasContactName => contactName.trim().isNotEmpty;
 

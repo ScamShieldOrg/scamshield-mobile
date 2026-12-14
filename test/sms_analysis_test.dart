@@ -541,6 +541,32 @@ DisputeRepository _stubDisputeRepository() {
 }
 
 void main() {
+  testWidgets('restored UNKNOWN result explains why retry is unavailable', (
+    tester,
+  ) async {
+    const item = AnalyzedSmsItem(
+      id: 'cloud:MESSAGE:9',
+      canonicalSender: 'BANK',
+      rawSender: 'BANK',
+      body: '',
+      receivedAtMs: 123,
+      status: SmsAnalysisStatus.completed,
+      verdict: 'UNKNOWN',
+    );
+    final gateway = _FakeSmsAnalysisGateway(messages: [item]);
+    addTearDown(gateway.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SmsAnalysisDetailScreen(initialRecord: item, gateway: gateway),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sms_detail_retry_button')), findsNothing);
+    expect(
+      find.textContaining('không có nội dung tin nhắn gốc'),
+      findsOneWidget,
+    );
+  });
   const registeredUser = AuthUser(
     id: 7,
     username: 'member@test.vn',
@@ -2438,10 +2464,7 @@ void main() {
           find.byKey(const Key('recent_sms_unwatch_button_0987654321')),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('giữ lịch sử phân tích'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
         await tester.tap(find.text('Hủy'));
         await tester.pumpAndSettle();
 
@@ -2454,10 +2477,7 @@ void main() {
           find.byKey(const Key('add_watched_sms_submit_button')),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('giữ lịch sử phân tích'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
         await tester.tap(find.text('Hủy'));
         await tester.pumpAndSettle();
 
@@ -2471,10 +2491,7 @@ void main() {
           const Offset(-500, 0),
         );
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('giữ lịch sử phân tích'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
         await tester.tap(find.text('Hủy'));
         await tester.pumpAndSettle();
 
@@ -2485,10 +2502,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('sms_thread_unwatch_button')));
         await tester.pumpAndSettle();
-        expect(
-          find.textContaining('giữ lịch sử phân tích'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('giữ lịch sử phân tích'), findsOneWidget);
       },
     );
   });

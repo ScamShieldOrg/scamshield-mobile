@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/app.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
+import 'package:scamshield_mobile/app/protection_sync_model.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
 import 'package:scamshield_mobile/data/models/auth_session.dart';
 import 'package:scamshield_mobile/data/models/auth_user.dart';
@@ -543,7 +544,49 @@ AnalyzedCallItem _sampleItem({
   );
 }
 
+class _SyncOptions extends Fake
+    with ChangeNotifier
+    implements ProtectionSyncModel {
+  @override
+  Set<String>? options;
+  @override
+  String? owner = 'user:7';
+}
+
 void main() {
+  testWidgets('unknown sync requires confirmation, disabled CALL skips it', (
+    tester,
+  ) async {
+    final sync = _SyncOptions();
+    final gateway = _FakeCallAnalysisGateway(
+      initialCalls: [
+        _sampleItem(
+          id: '2',
+          number: '0912345678',
+          status: CallAnalysisStatus.completed,
+          verdict: CallVerdict.lowRisk,
+        ),
+      ],
+    );
+    addTearDown(gateway.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider<ProtectionSyncModel>.value(
+        value: sync,
+        child: MaterialApp(home: CallAnalysisScreen(gateway: gateway)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final row = find.byKey(const ValueKey('call_row_2'));
+    await tester.drag(row, const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hủy'));
+    await tester.pumpAndSettle();
+    expect(gateway.lastDeletedId, isNull);
+    sync.options = {'ASKED'};
+    await tester.drag(row, const Offset(-500, 0));
+    await tester.pumpAndSettle();
+    expect(gateway.lastDeletedId, '2');
+  });
   test('parses A/B dialogue turns and formats Vietnamese phone & durations', () {
     final turns = parseDialogueTurns(
       'A: Alo, tôi là cán bộ công an.\nB: Có chuyện gì vậy anh?\nA: Đọc mã OTP để xác minh.',

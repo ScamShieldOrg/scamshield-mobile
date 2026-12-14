@@ -85,6 +85,7 @@ object ScamCheckBackgroundClient {
         val repository = SmsAnalysisRepository.getInstance(appContext)
         val activeAccountKey = repository.getActiveAccountKey() ?: return
         val existing = repository.getMessageById(recordId, activeAccountKey) ?: return
+        if (existing.body.isBlank()) return
         val analyzing = existing.copy(
             status = AnalyzedSmsEntity.STATUS_ANALYZING,
             errorType = "",
