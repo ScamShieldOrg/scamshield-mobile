@@ -1,5 +1,11 @@
 package com.scamshield.scamshield_mobile.callerid
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Canvas
@@ -20,10 +26,15 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.animation.AccelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -39,18 +50,53 @@ object CallerIdOverlayManager {
     private const val BLACKLIST_START_COLOR = 0xFFB91C1C.toInt()
     private const val BLACKLIST_END_COLOR = 0xFF7F1D1D.toInt()
     private const val BLACKLIST_PILL_COLOR = 0xFFEF4444.toInt()
+    private const val BLACKLIST_PULSE_RING_COLOR = 0xCCFCA5A5.toInt()
     private const val WHITELIST_START_COLOR = 0xFF1E3A8A.toInt()
     private const val WHITELIST_END_COLOR = 0xFF0F172A.toInt()
     private const val WHITELIST_PILL_COLOR = 0xFF2563EB.toInt()
+    private const val WHITELIST_PULSE_RING_COLOR = 0xAA93C5FD.toInt()
     private const val TRANSLUCENT_WHITE_15 = 0x26FFFFFF
     private const val TRANSLUCENT_WHITE_20 = 0x33FFFFFF
     private const val TRANSLUCENT_WHITE_30 = 0x4DFFFFFF
     private const val MUTED_TEXT_COLOR = 0xFFE2E8F0.toInt()
+    private const val ENTRANCE_OFFSET_DP = 28
+    private const val EXIT_OFFSET_DP = 20
+    private const val ENTRANCE_ALPHA_DURATION_MS = 220L
+    private const val ENTRANCE_MOTION_DURATION_MS = 320L
+    private const val SHIELD_SHAKE_DURATION_MS = 380L
+    private const val SHIELD_SHAKE_DELAY_MS = 180L
+    private const val BLACKLIST_PULSE_DURATION_MS = 1400L
+    private const val BLACKLIST_PULSE_DELAY_MS = 260L
+    private const val WHITELIST_PULSE_DURATION_MS = 550L
+    private const val WHITELIST_PILL_DURATION_MS = 420L
+    private const val WHITELIST_ACCENT_DELAY_MS = 200L
+    private const val EXIT_DURATION_MS = 180L
+
+    internal data class OverlayViewParts(
+        val rootView: View,
+        val cardView: View,
+        val iconBadge: View,
+        val pulseRingView: View,
+        val pillView: View,
+    )
+
+    private class ActiveOverlayHandle(
+        val parts: OverlayViewParts,
+        val runningAnimators: MutableList<Animator> = mutableListOf(),
+        var isDismissing: Boolean = false,
+        val isRemoved: AtomicBoolean = AtomicBoolean(false),
+    )
+
+    internal var animatorsEnabledProvider: () -> Boolean = { ValueAnimator.areAnimatorsEnabled() }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val overlayGeneration = AtomicLong(0L)
-    private var activeOverlayView: View? = null
+    private var activeOverlay: ActiveOverlayHandle? = null
     private var pendingAutoDismissRunnable: Runnable? = null
+
+    internal fun resetForTesting() {
+        animatorsEnabledProvider = { ValueAnimator.areAnimatorsEnabled() }
+    }
 
     fun canDrawOverlays(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -84,7 +130,7 @@ object CallerIdOverlayManager {
                 ?: return@runOnMain
 
             val params = createLayoutParams(appContext)
-            val rootView = buildOverlayView(
+            val parts = buildOverlayParts(
                 context = appContext,
                 content = content,
                 windowManager = windowManager,
@@ -95,14 +141,23 @@ object CallerIdOverlayManager {
             if (overlayGeneration.get() != generation || !shouldShow()) {
                 return@runOnMain
             }
-            removeActiveViewOnMain(windowManager)
+            removeActiveViewImmediatelyOnMain(windowManager)
+            prepareEntranceState(appContext, parts)
             try {
-                windowManager.addView(rootView, params)
-                activeOverlayView = rootView
+                windowManager.addView(parts.rootView, params)
+                val handle = ActiveOverlayHandle(parts = parts)
+                activeOverlay = handle
+                handle.runningAnimators.addAll(
+                    startEntranceAnimations(
+                        context = appContext,
+                        parts = parts,
+                        isBlacklist = content.isBlacklist,
+                    ),
+                )
                 scheduleAutoDismissOnMain(appContext, generation)
             } catch (error: Exception) {
                 Log.w(TAG, "OVERLAY_ADD_FAILED: ${error.message}")
-                activeOverlayView = null
+                activeOverlay = null
             }
         }
         return true
@@ -115,7 +170,11 @@ object CallerIdOverlayManager {
             cancelPendingAutoDismissOnMain()
             val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                 ?: return@runOnMain
-            removeActiveViewOnMain(windowManager)
+            dismissActiveViewOnMain(
+                context = appContext,
+                windowManager = windowManager,
+                animated = animatorsEnabledProvider(),
+            )
         }
     }
 
@@ -134,16 +193,84 @@ object CallerIdOverlayManager {
             }
             val windowManager = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
                 ?: return@Runnable
-            removeActiveViewOnMain(windowManager)
+            dismissActiveViewOnMain(
+                context = appContext,
+                windowManager = windowManager,
+                animated = animatorsEnabledProvider(),
+            )
         }
         pendingAutoDismissRunnable = runnable
         mainHandler.postDelayed(runnable, AUTO_DISMISS_DELAY_MS)
     }
 
-    private fun removeActiveViewOnMain(windowManager: WindowManager) {
+    private fun dismissActiveViewOnMain(
+        context: Context,
+        windowManager: WindowManager,
+        animated: Boolean,
+    ) {
         cancelPendingAutoDismissOnMain()
-        val view = activeOverlayView ?: return
-        activeOverlayView = null
+        val handle = activeOverlay ?: return
+        if (handle.isDismissing) {
+            return
+        }
+        handle.isDismissing = true
+        cancelAnimators(handle.runningAnimators)
+        disableViewTree(handle.parts.cardView)
+        handle.parts.cardView.setOnTouchListener(null)
+
+        val exitAnimator = startExitAnimation(
+            context = context,
+            parts = handle.parts,
+            animated = animated,
+        ) {
+            removeViewSafe(windowManager, handle)
+            if (activeOverlay === handle) {
+                activeOverlay = null
+            }
+        }
+        if (exitAnimator != null) {
+            handle.runningAnimators.add(exitAnimator)
+        }
+    }
+
+    private fun removeActiveViewImmediatelyOnMain(windowManager: WindowManager) {
+        cancelPendingAutoDismissOnMain()
+        val handle = activeOverlay ?: return
+        activeOverlay = null
+        handle.isDismissing = true
+        cancelAnimators(handle.runningAnimators)
+        removeViewSafe(windowManager, handle)
+    }
+
+    private fun cancelAnimators(animators: MutableList<Animator>) {
+        if (animators.isEmpty()) {
+            return
+        }
+        val snapshot = animators.toList()
+        animators.clear()
+        snapshot.forEach { animator ->
+            animator.removeAllListeners()
+            animator.cancel()
+        }
+    }
+
+    private fun disableViewTree(view: View) {
+        view.isEnabled = false
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                disableViewTree(view.getChildAt(index))
+            }
+        }
+    }
+
+    private fun removeViewSafe(windowManager: WindowManager, handle: ActiveOverlayHandle) {
+        if (!handle.isRemoved.compareAndSet(false, true)) {
+            return
+        }
+        removeViewSafe(windowManager, handle.parts.rootView)
+    }
+
+    private fun removeViewSafe(windowManager: WindowManager, view: View) {
         try {
             windowManager.removeViewImmediate(view)
         } catch (error: Exception) {
@@ -153,6 +280,152 @@ object CallerIdOverlayManager {
                 Log.w(TAG, "OVERLAY_REMOVE_FAILED: ${error.message}")
             }
         }
+    }
+
+    private fun prepareEntranceState(context: Context, parts: OverlayViewParts) {
+        if (animatorsEnabledProvider()) {
+            parts.cardView.alpha = 0f
+            parts.cardView.translationY = -dp(context, ENTRANCE_OFFSET_DP).toFloat()
+            parts.cardView.scaleX = 0.92f
+            parts.cardView.scaleY = 0.92f
+        } else {
+            parts.cardView.alpha = 1f
+            parts.cardView.translationY = 0f
+            parts.cardView.scaleX = 1f
+            parts.cardView.scaleY = 1f
+        }
+    }
+
+    internal fun startEntranceAnimations(
+        context: Context,
+        parts: OverlayViewParts,
+        isBlacklist: Boolean,
+    ): List<Animator> {
+        prepareEntranceState(context, parts)
+        if (!animatorsEnabledProvider()) {
+            return emptyList()
+        }
+
+        val entranceOffsetPx = -dp(context, ENTRANCE_OFFSET_DP).toFloat()
+        val cardEntrance = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(parts.cardView, View.ALPHA, 0f, 1f).apply {
+                    duration = ENTRANCE_ALPHA_DURATION_MS
+                    interpolator = DecelerateInterpolator()
+                },
+                ObjectAnimator.ofFloat(parts.cardView, View.TRANSLATION_Y, entranceOffsetPx, 0f).apply {
+                    duration = ENTRANCE_MOTION_DURATION_MS
+                    interpolator = DecelerateInterpolator(1.6f)
+                },
+                ObjectAnimator.ofFloat(parts.cardView, View.SCALE_X, 0.92f, 1f).apply {
+                    duration = ENTRANCE_MOTION_DURATION_MS
+                    interpolator = OvershootInterpolator(1.05f)
+                },
+                ObjectAnimator.ofFloat(parts.cardView, View.SCALE_Y, 0.92f, 1f).apply {
+                    duration = ENTRANCE_MOTION_DURATION_MS
+                    interpolator = OvershootInterpolator(1.05f)
+                },
+            )
+        }
+
+        val animators = mutableListOf<Animator>(cardEntrance)
+        if (isBlacklist) {
+            val shieldShake = ObjectAnimator.ofFloat(
+                parts.iconBadge,
+                View.ROTATION,
+                0f,
+                -10f,
+                10f,
+                -6f,
+                6f,
+                0f,
+            ).apply {
+                duration = SHIELD_SHAKE_DURATION_MS
+                startDelay = SHIELD_SHAKE_DELAY_MS
+            }
+            val pulseRing = ObjectAnimator.ofPropertyValuesHolder(
+                parts.pulseRingView,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 0.95f, 1.55f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 0.95f, 1.55f),
+                PropertyValuesHolder.ofFloat(View.ALPHA, 0.65f, 0f),
+            ).apply {
+                duration = BLACKLIST_PULSE_DURATION_MS
+                startDelay = BLACKLIST_PULSE_DELAY_MS
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.RESTART
+                interpolator = DecelerateInterpolator()
+            }
+            animators.add(shieldShake)
+            animators.add(pulseRing)
+        } else {
+            val glowRing = ObjectAnimator.ofPropertyValuesHolder(
+                parts.pulseRingView,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.50f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.50f),
+                PropertyValuesHolder.ofFloat(View.ALPHA, 0.55f, 0f),
+            ).apply {
+                duration = WHITELIST_PULSE_DURATION_MS
+                startDelay = WHITELIST_ACCENT_DELAY_MS
+                interpolator = DecelerateInterpolator()
+            }
+            val pillHighlight = ObjectAnimator.ofPropertyValuesHolder(
+                parts.pillView,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.04f, 1.0f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.04f, 1.0f),
+            ).apply {
+                duration = WHITELIST_PILL_DURATION_MS
+                startDelay = WHITELIST_ACCENT_DELAY_MS
+                interpolator = DecelerateInterpolator()
+            }
+            animators.add(glowRing)
+            animators.add(pillHighlight)
+        }
+
+        animators.forEach { it.start() }
+        return animators
+    }
+
+    internal fun startExitAnimation(
+        context: Context,
+        parts: OverlayViewParts,
+        animated: Boolean = animatorsEnabledProvider(),
+        onFinished: () -> Unit,
+    ): Animator? {
+        val finished = AtomicBoolean(false)
+        fun notifyFinished() {
+            if (finished.compareAndSet(false, true)) {
+                onFinished()
+            }
+        }
+        if (!animated) {
+            notifyFinished()
+            return null
+        }
+
+        val exitOffsetPx = -dp(context, EXIT_OFFSET_DP).toFloat()
+        val exitSet = AnimatorSet().apply {
+            duration = EXIT_DURATION_MS
+            interpolator = AccelerateInterpolator()
+            playTogether(
+                ObjectAnimator.ofFloat(parts.cardView, View.ALPHA, parts.cardView.alpha, 0f),
+                ObjectAnimator.ofFloat(parts.cardView, View.TRANSLATION_Y, parts.cardView.translationY, exitOffsetPx),
+                ObjectAnimator.ofFloat(parts.cardView, View.SCALE_X, parts.cardView.scaleX, 0.95f),
+                ObjectAnimator.ofFloat(parts.cardView, View.SCALE_Y, parts.cardView.scaleY, 0.95f),
+            )
+            addListener(
+                object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        notifyFinished()
+                    }
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        notifyFinished()
+                    }
+                },
+            )
+        }
+        exitSet.start()
+        return exitSet
     }
 
     internal fun resolveInitialOverlayY(
@@ -233,6 +506,24 @@ object CallerIdOverlayManager {
         onBlockClick: () -> Unit,
         onDismissClick: () -> Unit,
     ): View {
+        return buildOverlayParts(
+            context = context,
+            content = content,
+            windowManager = windowManager,
+            params = params,
+            onBlockClick = onBlockClick,
+            onDismissClick = onDismissClick,
+        ).rootView
+    }
+
+    internal fun buildOverlayParts(
+        context: Context,
+        content: CallerIdDisplayContent,
+        windowManager: WindowManager,
+        params: WindowManager.LayoutParams,
+        onBlockClick: () -> Unit,
+        onDismissClick: () -> Unit,
+    ): OverlayViewParts {
         val horizontalMargin = dp(context, 16)
         val verticalPadding = dp(context, 6)
         val root = FrameLayout(context).apply {
@@ -244,6 +535,7 @@ object CallerIdOverlayManager {
         val startColor = if (content.isBlacklist) BLACKLIST_START_COLOR else WHITELIST_START_COLOR
         val endColor = if (content.isBlacklist) BLACKLIST_END_COLOR else WHITELIST_END_COLOR
         val pillColor = if (content.isBlacklist) BLACKLIST_PILL_COLOR else WHITELIST_PILL_COLOR
+        val pulseRingColor = if (content.isBlacklist) BLACKLIST_PULSE_RING_COLOR else WHITELIST_PULSE_RING_COLOR
 
         val cardBackground = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
@@ -258,6 +550,7 @@ object CallerIdOverlayManager {
             gravity = Gravity.CENTER_HORIZONTAL
             background = cardBackground
             elevation = dp(context, 12).toFloat()
+            clipChildren = false
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             val horizontalPad = dp(context, 20)
             val verticalPad = dp(context, 16)
@@ -271,6 +564,8 @@ object CallerIdOverlayManager {
         val brandHeaderRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -279,14 +574,29 @@ object CallerIdOverlayManager {
             }
         }
 
+        val badgeContainerSize = dp(context, 36)
         val badgeSize = dp(context, 24)
+        val iconContainer = FrameLayout(context).apply {
+            clipChildren = false
+            clipToPadding = false
+            layoutParams = LinearLayout.LayoutParams(badgeContainerSize, badgeContainerSize)
+        }
+        val pulseRingView = View(context).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(context, 2), pulseRingColor)
+            }
+            alpha = 0f
+            layoutParams = FrameLayout.LayoutParams(badgeSize, badgeSize, Gravity.CENTER)
+        }
         val iconBadge = FrameLayout(context).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(TRANSLUCENT_WHITE_15)
                 setStroke(dp(context, 1), TRANSLUCENT_WHITE_30)
             }
-            layoutParams = LinearLayout.LayoutParams(badgeSize, badgeSize)
+            layoutParams = FrameLayout.LayoutParams(badgeSize, badgeSize, Gravity.CENTER)
         }
         val shieldIconSize = dp(context, 14)
         iconBadge.addView(
@@ -298,6 +608,8 @@ object CallerIdOverlayManager {
                 )
             },
         )
+        iconContainer.addView(pulseRingView)
+        iconContainer.addView(iconBadge)
 
         val brandLabel = TextView(context).apply {
             text = "ScamShield"
@@ -309,11 +621,11 @@ object CallerIdOverlayManager {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginStart = dp(context, 7)
+                marginStart = dp(context, 2)
             }
         }
 
-        brandHeaderRow.addView(iconBadge)
+        brandHeaderRow.addView(iconContainer)
         brandHeaderRow.addView(brandLabel)
         card.addView(brandHeaderRow)
 
@@ -491,7 +803,13 @@ object CallerIdOverlayManager {
         )
 
         root.addView(card)
-        return root
+        return OverlayViewParts(
+            rootView = root,
+            cardView = card,
+            iconBadge = iconBadge,
+            pulseRingView = pulseRingView,
+            pillView = pillView,
+        )
     }
 
     private fun attachVerticalDragListener(
