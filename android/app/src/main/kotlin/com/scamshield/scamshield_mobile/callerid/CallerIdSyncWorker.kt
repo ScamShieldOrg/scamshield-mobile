@@ -1,0 +1,100 @@
+package com.scamshield.scamshield_mobile.callerid
+
+import android.content.Context
+import android.util.Log
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import java.util.concurrent.TimeUnit
+
+class CallerIdSyncWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : Worker(appContext, params) {
+
+    override fun doWork(): Result {
+        val ctx = applicationContext
+        if (!CallerIdDirectoryStore.isEnabled(ctx)) {
+            return Result.success()
+        }
+        val apiBaseUrl = CallerIdDirectoryStore.resolveApiBaseUrl(ctx)
+        if (apiBaseUrl.isBlank()) {
+            return Result.success()
+        }
+        return try {
+            val snapshot = CallerIdDirectoryClient.fetchDirectory(apiBaseUrl)
+            if (snapshot != null) {
+                CallerIdDirectoryStore.saveDirectory(ctx, snapshot)
+                Log.i(
+                    TAG,
+                    "SYNC_OK blacklist=${snapshot.blacklistByCanonical.size} whitelist=${snapshot.whitelistByCanonical.size}",
+                )
+                Result.success()
+            } else {
+                Log.w(TAG, "SYNC_EMPTY_OR_FAILED attempt=$runAttemptCount")
+                if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "SYNC_ERROR: ${error.message}")
+            if (runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
+        }
+    }
+
+    companion object {
+        private const val TAG = "ScamShieldCallerId"
+        const val PERIODIC_WORK_NAME = "scamshield_caller_id_periodic_sync"
+        const val IMMEDIATE_WORK_NAME = "scamshield_caller_id_immediate_sync"
+        private const val SYNC_INTERVAL_HOURS = 6L
+        private const val MAX_RETRY_ATTEMPTS = 3
+
+        fun schedulePeriodicSync(context: Context) {
+            val workManager = resolveWorkManager(context) ?: return
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = PeriodicWorkRequestBuilder<CallerIdSyncWorker>(
+                SYNC_INTERVAL_HOURS,
+                TimeUnit.HOURS,
+            )
+                .setConstraints(constraints)
+                .addTag(PERIODIC_WORK_NAME)
+                .build()
+            workManager.enqueueUniquePeriodicWork(
+                PERIODIC_WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request,
+            )
+        }
+
+        fun enqueueImmediateSync(context: Context) {
+            val workManager = resolveWorkManager(context) ?: return
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = OneTimeWorkRequestBuilder<CallerIdSyncWorker>()
+                .setConstraints(constraints)
+                .addTag(IMMEDIATE_WORK_NAME)
+                .build()
+            workManager.enqueueUniqueWork(
+                IMMEDIATE_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                request,
+            )
+        }
+
+        private fun resolveWorkManager(context: Context): WorkManager? {
+            return try {
+                WorkManager.getInstance(context.applicationContext)
+            } catch (error: IllegalStateException) {
+                Log.w(TAG, "WORK_MANAGER_UNAVAILABLE: ${error.message}")
+                null
+            }
+        }
+    }
+}

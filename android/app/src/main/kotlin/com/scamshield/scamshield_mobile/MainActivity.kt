@@ -18,6 +18,8 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.scamshield.scamshield_mobile.call.CallScreeningRepository
 import com.scamshield.scamshield_mobile.call.RecentCallLogReader
+import com.scamshield.scamshield_mobile.callerid.CallerIdDirectoryStore
+import com.scamshield.scamshield_mobile.callerid.CallerIdSyncWorker
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.permissions.AndroidPermissionCoordinator
 import com.scamshield.scamshield_mobile.permissions.PermissionGrantState
@@ -316,6 +318,10 @@ class MainActivity : FlutterActivity() {
                         result.success(permissionCoordinator.openNotificationListenerSettings())
                     }
 
+                    "openOverlaySettings" -> {
+                        result.success(permissionCoordinator.openOverlaySettings())
+                    }
+
                     "openAppSettings" -> {
                         result.success(permissionCoordinator.openAppSettings())
                     }
@@ -417,6 +423,7 @@ class MainActivity : FlutterActivity() {
                         val redirectionRoleAvailable = permissionCoordinator.isCallRedirectionRoleAvailable()
                         val redirectionRoleHeld = permissionCoordinator.hasCallRedirectionRole()
                         val contactsGranted = permissionCoordinator.hasContactsPermission()
+                        val overlayGranted = permissionCoordinator.hasOverlayPermission()
                         val playbackState = AudioPlaybackPlayer.getState()
                         val appCtx = applicationContext
                         runCallScreeningIo(result) {
@@ -452,6 +459,8 @@ class MainActivity : FlutterActivity() {
                                 "callRedirectionRoleAvailable" to redirectionRoleAvailable,
                                 "callRedirectionRoleHeld" to redirectionRoleHeld,
                                 "callScreeningEnabled" to screeningConfig.enabled,
+                                "callerIdEnabled" to CallerIdDirectoryStore.isEnabled(appCtx),
+                                "overlayPermissionGranted" to overlayGranted,
                                 "contactsPermissionGranted" to contactsGranted,
                                 "analyzedCalls" to analyzedCalls,
                                 "playbackState" to playbackState,
@@ -542,9 +551,20 @@ class MainActivity : FlutterActivity() {
                         val apiBaseUrl = args?.get("apiBaseUrl") as? String ?: ""
                         val historyTtlDays = (args?.get("historyTtlDays") as? Number)?.toInt()
                         val autoBlockOnScam = args?.get("autoBlockOnScam") as? Boolean
+                        val callerIdEnabled = args?.get("callerIdEnabled") as? Boolean
                         val appCtx = applicationContext
                         runCallScreeningIo(result, fallbackOnError = { false }) {
                             PostCallConfigStore.save(appCtx, enabled, apiBaseUrl)
+                            if (apiBaseUrl.isNotBlank()) {
+                                CallerIdDirectoryStore.setApiBaseUrl(appCtx, apiBaseUrl)
+                            }
+                            if (callerIdEnabled != null) {
+                                CallerIdDirectoryStore.setEnabled(appCtx, callerIdEnabled)
+                                if (callerIdEnabled) {
+                                    CallerIdSyncWorker.schedulePeriodicSync(appCtx)
+                                    CallerIdSyncWorker.enqueueImmediateSync(appCtx)
+                                }
+                            }
                             var ok = true
                             if (historyTtlDays != null) {
                                 val saved = callScreeningRepository.setAnalyzedHistoryTtlDays(historyTtlDays)
@@ -614,6 +634,7 @@ class MainActivity : FlutterActivity() {
                             if (!apiBaseUrl.isNullOrBlank()) {
                                 PostCallConfigStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
                                 WatcherStore.saveDefaultApiBaseUrl(appCtx, apiBaseUrl)
+                                CallerIdDirectoryStore.setApiBaseUrl(appCtx, apiBaseUrl)
                             }
                             true
                         }
@@ -801,6 +822,27 @@ class MainActivity : FlutterActivity() {
 
                     "openCallScreeningSettings" -> {
                         result.success(permissionCoordinator.openCallScreeningSettings())
+                    }
+
+                    "openOverlaySettings" -> {
+                        result.success(permissionCoordinator.openOverlaySettings())
+                    }
+
+                    "configureCallerId" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val apiBaseUrl = args?.get("apiBaseUrl") as? String
+                        val triggerSync = args?.get("triggerSync") as? Boolean ?: true
+                        val appCtx = applicationContext
+                        runCallScreeningIo(result, fallbackOnError = { false }) {
+                            if (!apiBaseUrl.isNullOrBlank()) {
+                                CallerIdDirectoryStore.setApiBaseUrl(appCtx, apiBaseUrl)
+                            }
+                            CallerIdSyncWorker.schedulePeriodicSync(appCtx)
+                            if (triggerSync && CallerIdDirectoryStore.isEnabled(appCtx)) {
+                                CallerIdSyncWorker.enqueueImmediateSync(appCtx)
+                            }
+                            true
+                        }
                     }
 
                     "requestContactsPermissionIfNeeded" -> {

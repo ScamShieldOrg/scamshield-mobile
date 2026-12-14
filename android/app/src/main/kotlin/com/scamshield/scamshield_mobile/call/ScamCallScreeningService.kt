@@ -3,6 +3,7 @@ package com.scamshield.scamshield_mobile.call
 import android.telecom.Call
 import android.telecom.CallScreeningService
 import android.util.Log
+import com.scamshield.scamshield_mobile.callerid.CallerIdCoordinator
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
@@ -47,6 +48,14 @@ class ScamCallScreeningService : CallScreeningService() {
                     CallResponse.Builder().build()
                 }
                 respondToCall(callDetails, response)
+                when (decision) {
+                    is CallScreenDecision.Allow -> {
+                        CallerIdCoordinator.onIncomingCall(applicationContext, rawNumber)
+                    }
+                    is CallScreenDecision.Block -> {
+                        CallerIdCoordinator.onCallNoLongerRinging(applicationContext)
+                    }
+                }
             },
             appendLog = { entry ->
                 Log.i(

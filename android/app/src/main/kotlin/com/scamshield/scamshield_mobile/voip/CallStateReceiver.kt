@@ -6,6 +6,7 @@ import android.content.Intent
 import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.work.WorkManager
+import com.scamshield.scamshield_mobile.callerid.CallerIdCoordinator
 import java.util.concurrent.Executors
 
 class CallStateReceiver : BroadcastReceiver() {
@@ -28,6 +29,16 @@ class CallStateReceiver : BroadcastReceiver() {
         }
 
         val appContext = context.applicationContext
+        when (normalizedState) {
+            "RINGING" -> {
+                if (!incomingNumber.isNullOrBlank()) {
+                    CallerIdCoordinator.onIncomingCall(appContext, incomingNumber)
+                }
+            }
+            "OFFHOOK", "IDLE" -> {
+                CallerIdCoordinator.onCallNoLongerRinging(appContext)
+            }
+        }
         when (
             val transition = CallHistoryStore.stateMachine.onStateChanged(
                 state = normalizedState,

@@ -44,6 +44,7 @@ class AndroidPermissionCoordinator(private val activity: Activity) {
             "audio" to audioState(sdkInt).wireValue,
             "callScreeningRole" to callScreeningRoleState(sdkInt).wireValue,
             "callRedirectionRole" to callRedirectionRoleState(sdkInt).wireValue,
+            "overlay" to overlayPermissionState(sdkInt).wireValue,
         )
     }
 
@@ -102,6 +103,32 @@ class AndroidPermissionCoordinator(private val activity: Activity) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             try {
                 activity.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                return true
+            } catch (_: Exception) {
+            }
+        }
+        return openAppSettings()
+    }
+
+    fun overlayPermissionState(sdkInt: Int = Build.VERSION.SDK_INT): PermissionGrantState {
+        if (sdkInt < Build.VERSION_CODES.M) return PermissionGrantState.GRANTED
+        return if (Settings.canDrawOverlays(activity)) {
+            PermissionGrantState.GRANTED
+        } else {
+            PermissionGrantState.DENIED
+        }
+    }
+
+    fun hasOverlayPermission(): Boolean = overlayPermissionState() == PermissionGrantState.GRANTED
+
+    fun openOverlaySettings(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${activity.packageName}"),
+                )
+                activity.startActivity(intent)
                 return true
             } catch (_: Exception) {
             }
