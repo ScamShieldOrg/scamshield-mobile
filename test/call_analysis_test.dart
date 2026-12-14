@@ -64,6 +64,9 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     this.clearBlockedHistoryResult = true,
     this.lastScanStatus = 'OK',
     this.autoBlockOnScam = false,
+    this.callerIdEnabled = true,
+    this.overlayPermissionGranted = false,
+    this.openOverlaySettingsResult = true,
   }) : _calls = List<AnalyzedCallItem>.from(initialCalls),
        _blacklist = List<String>.from(blacklist),
        _blockedCallLogs = List<BlockedCallLogEntry>.from(blockedCallLogs),
@@ -105,11 +108,17 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   String lastScanStatus;
   bool autoSyncEnabled = true;
   bool autoBlockOnScam;
+  bool callerIdEnabled;
+  bool overlayPermissionGranted;
+  bool openOverlaySettingsResult;
   int historyTtlDays = kDefaultAnalyzedCallTtlDays;
   int roleRequestCount = 0;
   int redirectionRoleRequestCount = 0;
   final List<String> roleRequestOrder = [];
   int openSettingsCount = 0;
+  int openOverlaySettingsCount = 0;
+  final List<({String apiBaseUrl, bool triggerSync})> configureCallerIdCalls =
+      [];
   int contactsRequestCount = 0;
   final List<bool> contactsRequestForceArgs = [];
   int clearBlockedHistoryCount = 0;
@@ -122,6 +131,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
       String apiBaseUrl,
       int? historyTtlDays,
       bool? autoBlockOnScam,
+      bool? callerIdEnabled,
     })
   >
   saveConfigCalls = [];
@@ -207,6 +217,8 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
       contactsPermissionGranted: contactsPermissionGranted,
       historyTtlDays: historyTtlDays,
       autoBlockOnScam: autoBlockOnScam,
+      callerIdEnabled: callerIdEnabled,
+      overlayPermissionGranted: overlayPermissionGranted,
       analyzedCalls: List<AnalyzedCallItem>.unmodifiable(_calls),
       playbackState: _playback,
       blacklistedNumbers: List<String>.unmodifiable(_blacklist),
@@ -223,12 +235,14 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     required String apiBaseUrl,
     int? historyTtlDays,
     bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   }) async {
     saveConfigCalls.add((
       autoSyncEnabled: autoSyncEnabled,
       apiBaseUrl: apiBaseUrl,
       historyTtlDays: historyTtlDays,
       autoBlockOnScam: autoBlockOnScam,
+      callerIdEnabled: callerIdEnabled,
     ));
     this.autoSyncEnabled = autoSyncEnabled;
     if (historyTtlDays != null) {
@@ -236,6 +250,9 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     }
     if (autoBlockOnScam != null) {
       this.autoBlockOnScam = autoBlockOnScam;
+    }
+    if (callerIdEnabled != null) {
+      this.callerIdEnabled = callerIdEnabled;
     }
   }
 
@@ -425,6 +442,24 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   @override
   Future<bool> openCallScreeningSettings() async {
     openSettingsCount += 1;
+    return true;
+  }
+
+  @override
+  Future<bool> openOverlaySettings() async {
+    openOverlaySettingsCount += 1;
+    return openOverlaySettingsResult;
+  }
+
+  @override
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  }) async {
+    configureCallerIdCalls.add((
+      apiBaseUrl: apiBaseUrl,
+      triggerSync: triggerSync,
+    ));
     return true;
   }
 
@@ -4380,6 +4415,8 @@ void main() {
       );
       expect(grantContactsButton, findsOneWidget);
       gateway.grantContactsOnRequest = true;
+      await tester.ensureVisible(grantContactsButton);
+      await tester.pumpAndSettle();
       await tester.tap(grantContactsButton);
       await tester.pumpAndSettle();
 
@@ -4682,6 +4719,299 @@ void main() {
       expect(disabledGateway.callScreeningEnabled, isTrue);
     },
   );
+
+  test(
+    'CallAnalysisSnapshot parses callerIdEnabled and overlayPermissionGranted and MethodChannelCallAnalysisGateway invokes Caller ID methods',
+    () async {
+      final defaults = CallAnalysisSnapshot.fromMap(const {});
+      expect(defaults.callerIdEnabled, isTrue);
+      expect(defaults.overlayPermissionGranted, isFalse);
+
+      final explicit = CallAnalysisSnapshot.fromMap(const {
+        'callerIdEnabled': false,
+        'overlayPermissionGranted': true,
+      });
+      expect(explicit.callerIdEnabled, isFalse);
+      expect(explicit.overlayPermissionGranted, isTrue);
+
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('scamshield/voip_shield');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final recordedCalls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        recordedCalls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      const gateway = MethodChannelCallAnalysisGateway();
+      await gateway.saveConfig(
+        autoSyncEnabled: true,
+        apiBaseUrl: 'http://127.0.0.1:8090',
+        callerIdEnabled: false,
+      );
+      expect(await gateway.openOverlaySettings(), isTrue);
+      expect(
+        await gateway.configureCallerId(
+          apiBaseUrl: ' https://api.scamshield.vn/api ',
+          triggerSync: true,
+        ),
+        isTrue,
+      );
+      expect(
+        await gateway.configureCallerId(apiBaseUrl: '   ', triggerSync: true),
+        isFalse,
+      );
+
+      expect(recordedCalls, hasLength(3));
+      expect(recordedCalls[0].method, 'saveConfig');
+      expect(recordedCalls[0].arguments, {
+        'autoSyncEnabled': true,
+        'apiBaseUrl': 'http://127.0.0.1:8090',
+        'callerIdEnabled': false,
+      });
+      expect(recordedCalls[1].method, 'openOverlaySettings');
+      expect(recordedCalls[2].method, 'configureCallerId');
+      expect(recordedCalls[2].arguments, {
+        'apiBaseUrl': 'https://api.scamshield.vn/api',
+        'triggerSync': true,
+      });
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(code: 'native_error');
+      });
+      expect(await gateway.openOverlaySettings(), isFalse);
+      expect(
+        await gateway.configureCallerId(
+          apiBaseUrl: 'https://api.scamshield.vn/api',
+        ),
+        isFalse,
+      );
+
+      messenger.setMockMethodCallHandler(channel, null);
+      expect(await gateway.openOverlaySettings(), isFalse);
+      expect(
+        await gateway.configureCallerId(
+          apiBaseUrl: 'https://api.scamshield.vn/api',
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisSettingsSheet toggles Caller ID switch and shows overlay permission warning until granted',
+    (tester) async {
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        callerIdEnabled: true,
+        overlayPermissionGranted: false,
+        openOverlaySettingsResult: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+
+      final callerIdSwitchFinder = find.byKey(
+        const Key('call_settings_caller_id_switch'),
+      );
+      expect(callerIdSwitchFinder, findsOneWidget);
+      expect(find.text('Nhận diện cuộc gọi đến (Caller ID)'), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(callerIdSwitchFinder).value, isTrue);
+      expect(find.text('Hiển thị nổi: Thiếu'), findsOneWidget);
+      expect(
+        find.byKey(const Key('call_settings_missing_overlay_warning')),
+        findsOneWidget,
+      );
+
+      final grantOverlayButton = find.byKey(
+        const Key('call_settings_grant_overlay_button'),
+      );
+      expect(grantOverlayButton, findsOneWidget);
+      expect(find.text('Cấp quyền hiển thị nổi'), findsOneWidget);
+
+      await tester.ensureVisible(grantOverlayButton);
+      await tester.tap(grantOverlayButton);
+      await tester.pumpAndSettle();
+
+      expect(gateway.openOverlaySettingsCount, 1);
+      expect(
+        find.text(
+          'Không thể mở cài đặt Hiển thị trên ứng dụng khác trên thiết bị này.',
+        ),
+        findsOneWidget,
+      );
+
+      gateway.openOverlaySettingsResult = true;
+      await tester.ensureVisible(grantOverlayButton);
+      await tester.tap(grantOverlayButton);
+      await tester.pumpAndSettle();
+      expect(gateway.openOverlaySettingsCount, 2);
+
+      gateway.overlayPermissionGranted = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('call_settings_missing_overlay_warning')),
+        findsNothing,
+      );
+      expect(grantOverlayButton, findsNothing);
+      expect(find.text('Hiển thị nổi: OK'), findsOneWidget);
+
+      await tester.ensureVisible(callerIdSwitchFinder);
+      await tester.tap(callerIdSwitchFinder);
+      await tester.pumpAndSettle();
+
+      expect(gateway.saveConfigCalls, hasLength(1));
+      expect(gateway.saveConfigCalls.single.callerIdEnabled, isFalse);
+      expect(
+        tester.widget<SwitchListTile>(callerIdSwitchFinder).value,
+        isFalse,
+      );
+      expect(
+        find.text('Đã tắt nhận diện cuộc gọi đến (Caller ID).'),
+        findsOneWidget,
+      );
+
+      gateway.overlayPermissionGranted = false;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('call_settings_missing_overlay_warning')),
+        findsNothing,
+      );
+
+      await tester.ensureVisible(callerIdSwitchFinder);
+      await tester.tap(callerIdSwitchFinder);
+      await tester.pumpAndSettle();
+
+      expect(gateway.saveConfigCalls, hasLength(2));
+      expect(gateway.saveConfigCalls.last.callerIdEnabled, isTrue);
+      expect(tester.widget<SwitchListTile>(callerIdSwitchFinder).value, isTrue);
+      expect(
+        find.byKey(const Key('call_settings_missing_overlay_warning')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisSettingsSheet prefers supported AndroidPermissionController overlay state over snapshot fallback',
+    (tester) async {
+      final permGateway = _PickerFakePermissionGateway(
+        const AndroidPermissionSnapshot(
+          supported: true,
+          termsAccepted: true,
+          notifications: AndroidPermissionState.granted,
+          sms: AndroidPermissionState.granted,
+          notificationListener: AndroidPermissionState.granted,
+          phoneState: AndroidPermissionState.granted,
+          callLog: AndroidPermissionState.granted,
+          audio: AndroidPermissionState.granted,
+          callScreeningRole: AndroidPermissionState.granted,
+          overlay: AndroidPermissionState.granted,
+        ),
+      );
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        callerIdEnabled: true,
+        overlayPermissionGranted: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(
+            gateway: gateway,
+            permissionGateway: permGateway,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hiển thị nổi: OK'), findsOneWidget);
+      expect(
+        find.byKey(const Key('call_settings_missing_overlay_warning')),
+        findsNothing,
+      );
+
+      permGateway.snapshot = permGateway.snapshot.copyWith(
+        overlay: AndroidPermissionState.denied,
+      );
+      gateway.overlayPermissionGranted = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hiển thị nổi: Thiếu'), findsOneWidget);
+      expect(
+        find.byKey(const Key('call_settings_missing_overlay_warning')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'ScamShieldApp configures native Caller ID on startup for both guests and authenticated users',
+    (tester) async {
+      final guestGateway = _FakeCallAnalysisGateway(initialCalls: const []);
+      addTearDown(guestGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          restoreSessionOnStart: false,
+          callAnalysisGateway: guestGateway,
+        ),
+      );
+      await tester.pump();
+
+      expect(guestGateway.configureCallerIdCalls, hasLength(1));
+      expect(guestGateway.configureCallerIdCalls.single.apiBaseUrl, isNotEmpty);
+      expect(guestGateway.configureCallerIdCalls.single.triggerSync, isTrue);
+
+      final restoreCompleter = Completer<AuthSession?>();
+      final authGateway = _FakeCallAnalysisGateway(initialCalls: const []);
+      addTearDown(authGateway.dispose);
+
+      await tester.pumpWidget(
+        ScamShieldApp(
+          authRepository: _DelayedAuthRepository(restoreCompleter),
+          userQuotaRepository: _StubUserQuotaRepository(),
+          restoreSessionOnStart: true,
+          callAnalysisGateway: authGateway,
+        ),
+      );
+      await tester.pump();
+
+      expect(authGateway.configureCallerIdCalls, hasLength(1));
+      expect(authGateway.configureCallerIdCalls.single.apiBaseUrl, isNotEmpty);
+      expect(authGateway.configureCallerIdCalls.single.triggerSync, isTrue);
+
+      restoreCompleter.complete(
+        const AuthSession(
+          accessToken: 'jwt-caller-id',
+          user: AuthUser(id: 9, username: 'bob', role: 'REGISTERED_USER'),
+          rememberMe: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(authGateway.configureCallerIdCalls, hasLength(1));
+    },
+  );
 }
 
 class _PickerFakePermissionGateway implements AndroidPermissionGateway {
@@ -4712,6 +5042,9 @@ class _PickerFakePermissionGateway implements AndroidPermissionGateway {
 
   @override
   Future<bool> openNotificationListenerSettings() async => true;
+
+  @override
+  Future<bool> openOverlaySettings() async => true;
 
   @override
   Future<bool> openAppSettings() async => true;

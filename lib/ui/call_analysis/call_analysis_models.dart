@@ -886,6 +886,8 @@ class CallAnalysisSnapshot {
     this.contactsPermissionGranted = false,
     this.historyTtlDays = kDefaultAnalyzedCallTtlDays,
     this.autoBlockOnScam = false,
+    this.callerIdEnabled = true,
+    this.overlayPermissionGranted = false,
     required this.analyzedCalls,
     required this.playbackState,
     required this.blacklistedNumbers,
@@ -909,6 +911,8 @@ class CallAnalysisSnapshot {
   final bool contactsPermissionGranted;
   final int historyTtlDays;
   final bool autoBlockOnScam;
+  final bool callerIdEnabled;
+  final bool overlayPermissionGranted;
   final List<AnalyzedCallItem> analyzedCalls;
   final AudioPlaybackState playbackState;
   final List<String> blacklistedNumbers;
@@ -1024,6 +1028,8 @@ class CallAnalysisSnapshot {
       contactsPermissionGranted: map['contactsPermissionGranted'] == true,
       historyTtlDays: historyTtlDays,
       autoBlockOnScam: map['autoBlockOnScam'] == true,
+      callerIdEnabled: map['callerIdEnabled'] != false,
+      overlayPermissionGranted: map['overlayPermissionGranted'] == true,
       analyzedCalls: calls,
       playbackState: playback,
       blacklistedNumbers: blacklist,

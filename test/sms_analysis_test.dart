@@ -86,6 +86,9 @@ class _FakePermissionGateway implements AndroidPermissionGateway {
   }
 
   @override
+  Future<bool> openOverlaySettings() async => true;
+
+  @override
   Future<bool> openAppSettings() async {
     openAppSettingsCalls += 1;
     return true;
@@ -449,6 +452,7 @@ class _StubCallGateway implements CallAnalysisGateway {
     required String apiBaseUrl,
     int? historyTtlDays,
     bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   }) async {}
 
   @override
@@ -522,6 +526,15 @@ class _StubCallGateway implements CallAnalysisGateway {
 
   @override
   Future<bool> openCallScreeningSettings() async => true;
+
+  @override
+  Future<bool> openOverlaySettings() async => true;
+
+  @override
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  }) async => true;
 
   @override
   Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async =>

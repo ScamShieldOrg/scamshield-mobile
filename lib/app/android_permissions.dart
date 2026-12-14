@@ -48,6 +48,7 @@ class AndroidPermissionSnapshot {
     required this.audio,
     required this.callScreeningRole,
     this.callRedirectionRole = AndroidPermissionState.unavailable,
+    this.overlay = AndroidPermissionState.unavailable,
     this.openedSettings = false,
     this.busy = false,
   });
@@ -74,6 +75,7 @@ class AndroidPermissionSnapshot {
   final AndroidPermissionState audio;
   final AndroidPermissionState callScreeningRole;
   final AndroidPermissionState callRedirectionRole;
+  final AndroidPermissionState overlay;
   final bool openedSettings;
   final bool busy;
 
@@ -127,6 +129,7 @@ class AndroidPermissionSnapshot {
     AndroidPermissionState? audio,
     AndroidPermissionState? callScreeningRole,
     AndroidPermissionState? callRedirectionRole,
+    AndroidPermissionState? overlay,
     bool? openedSettings,
     bool? busy,
   }) {
@@ -141,6 +144,7 @@ class AndroidPermissionSnapshot {
       audio: audio ?? this.audio,
       callScreeningRole: callScreeningRole ?? this.callScreeningRole,
       callRedirectionRole: callRedirectionRole ?? this.callRedirectionRole,
+      overlay: overlay ?? this.overlay,
       openedSettings: openedSettings ?? this.openedSettings,
       busy: busy ?? this.busy,
     );
@@ -167,6 +171,9 @@ class AndroidPermissionSnapshot {
       callRedirectionRole: map.containsKey('callRedirectionRole')
           ? AndroidPermissionState.fromWire(map['callRedirectionRole'])
           : AndroidPermissionState.unavailable,
+      overlay: map['overlay'] != null
+          ? AndroidPermissionState.fromWire(map['overlay'])
+          : AndroidPermissionState.unavailable,
       openedSettings: map['openedSettings'] == true,
       busy: map['busy'] == true,
     );
@@ -183,6 +190,8 @@ abstract class AndroidPermissionGateway {
   Future<AndroidPermissionSnapshot> requestCallScreeningRole();
 
   Future<bool> openNotificationListenerSettings();
+
+  Future<bool> openOverlaySettings();
 
   Future<bool> openAppSettings();
 }
@@ -247,6 +256,18 @@ class MethodChannelAndroidPermissionGateway
           )) ==
           true;
     } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> openOverlaySettings() async {
+    if (!_canUseChannel) return false;
+    try {
+      return (await _channel.invokeMethod<bool>('openOverlaySettings')) == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
       return false;
     }
   }
@@ -403,5 +424,9 @@ class AndroidPermissionController extends ChangeNotifier {
 
   Future<bool> openNotificationListenerSettings() {
     return gateway.openNotificationListenerSettings();
+  }
+
+  Future<bool> openOverlaySettings() {
+    return gateway.openOverlaySettings();
   }
 }

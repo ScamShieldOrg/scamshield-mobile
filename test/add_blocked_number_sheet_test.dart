@@ -48,6 +48,9 @@ class _FakePermissionGateway implements AndroidPermissionGateway {
   Future<bool> openNotificationListenerSettings() async => true;
 
   @override
+  Future<bool> openOverlaySettings() async => true;
+
+  @override
   Future<bool> openAppSettings() async => true;
 }
 
@@ -132,6 +135,7 @@ class _FakeAddBlockedGateway implements CallAnalysisGateway {
     required String apiBaseUrl,
     int? historyTtlDays,
     bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   }) async {}
 
   @override
@@ -251,6 +255,15 @@ class _FakeAddBlockedGateway implements CallAnalysisGateway {
     openSettingsCount += 1;
     return true;
   }
+
+  @override
+  Future<bool> openOverlaySettings() async => true;
+
+  @override
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  }) async => true;
 
   @override
   Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async =>

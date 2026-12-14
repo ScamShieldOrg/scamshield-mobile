@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/protection_sync_model.dart';
 import 'package:scamshield_mobile/ui/shared/protection_options.dart';
@@ -201,6 +202,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     _subscribeCallEvents();
     _subscribeSmsEvents();
     _subscribeShareCheckEvents();
+    unawaited(_configureNativeCallerId());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _consumePendingShare();
       _consumePendingOpenCall();
@@ -218,6 +220,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       _lastSyncedApiBase = null;
       _callEventSub?.cancel();
       _subscribeCallEvents();
+      unawaited(_configureNativeCallerId());
       _syncNativeCallAuth(_authState);
     }
     if (oldWidget.smsAnalysisGateway != widget.smsAnalysisGateway) {
@@ -791,6 +794,28 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       return ok;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<void> _configureNativeCallerId() async {
+    String configuredApiBase;
+    try {
+      configuredApiBase = ApiConfig.baseUrl;
+    } on FormatException {
+      return;
+    } catch (_) {
+      return;
+    }
+    try {
+      await widget.callAnalysisGateway.configureCallerId(
+        apiBaseUrl: configuredApiBase,
+      );
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    } catch (_) {
+      return;
     }
   }
 

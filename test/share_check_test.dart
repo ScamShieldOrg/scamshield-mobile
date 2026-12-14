@@ -62,6 +62,9 @@ class _FakePermissionGateway implements AndroidPermissionGateway {
   Future<bool> openNotificationListenerSettings() async => true;
 
   @override
+  Future<bool> openOverlaySettings() async => true;
+
+  @override
   Future<bool> openAppSettings() async => true;
 }
 
