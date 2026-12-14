@@ -273,7 +273,12 @@ object ScamCheckBackgroundClient {
             var autoUnwatched = false
             if (completed.source == AnalyzedSmsEntity.SOURCE_SMS && isScam && settings.autoUnwatchOnScam) {
                 autoUnwatched = repository.removeWatchedSender(completed.canonicalSender, completed.accountKey)
-                Log.i(TAG, "AUTO_UNWATCHED sender=${completed.canonicalSender} removed=$autoUnwatched")
+                val maskedSender = if (completed.canonicalSender.length <= 3) {
+                    "***"
+                } else {
+                    "***${completed.canonicalSender.takeLast(3)}"
+                }
+                Log.i(TAG, "AUTO_UNWATCHED sender=$maskedSender removed=$autoUnwatched")
             }
             val stillWatched = completed.source == AnalyzedSmsEntity.SOURCE_SMS &&
                 !autoUnwatched &&
@@ -299,6 +304,7 @@ object ScamCheckBackgroundClient {
                     recordId = completed.id,
                     canonicalSender = if (stillWatched) completed.canonicalSender else null,
                     autoUnwatched = autoUnwatched,
+                    accountKey = completed.accountKey,
                 )
             }
         } catch (error: Exception) {
@@ -491,6 +497,7 @@ object ScamCheckBackgroundClient {
                             recordId = completed.id,
                             canonicalSender = completed.canonicalSender,
                             autoUnwatched = false,
+                            accountKey = completed.accountKey,
                         )
                     }
                 }

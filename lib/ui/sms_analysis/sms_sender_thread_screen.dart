@@ -32,6 +32,7 @@ class SmsSenderThreadScreen extends StatefulWidget {
 class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
     with WidgetsBindingObserver {
   List<AnalyzedSmsItem> _messages = const [];
+  late bool _isWatched = widget.sender.isWatched;
   bool _loading = true;
   bool _unwatching = false;
   bool _openingNativeBlock = false;
@@ -84,6 +85,18 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
       final fetched = await widget.gateway.getMessagesForSender(
         widget.sender.canonicalSender,
       );
+      bool? refreshedIsWatched;
+      if (!widget.sender.isZalo) {
+        try {
+          final status = await widget.gateway.getStatus();
+          final matched = status.watchedSenders
+              .where((s) => s.canonicalSender == widget.sender.canonicalSender)
+              .firstOrNull;
+          if (matched != null) {
+            refreshedIsWatched = matched.isWatched;
+          }
+        } catch (_) {}
+      }
       if (!mounted) return;
       final sorted = List<AnalyzedSmsItem>.from(fetched)
         ..sort((a, b) {
@@ -93,6 +106,9 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
         });
       setState(() {
         _messages = List<AnalyzedSmsItem>.unmodifiable(sorted);
+        if (refreshedIsWatched != null) {
+          _isWatched = refreshedIsWatched;
+        }
         _loading = false;
       });
       _syncAnalyzingPoll();
@@ -122,34 +138,14 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
 
   Future<void> _openNativeSmsBlock() async {
     if (_openingNativeBlock) return;
-    final target = widget.sender.rawSender.trim().isNotEmpty
-        ? widget.sender.rawSender.trim()
-        : widget.sender.canonicalSender.trim();
-    if (target.isEmpty) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text(kSmsNativeBlockUnavailableMessage)),
-        );
-      return;
-    }
-    setState(() => _openingNativeBlock = true);
-    var opened = false;
-    try {
-      opened = await widget.gateway.openNativeSmsBlock(target);
-    } catch (_) {
-      opened = false;
-    } finally {
-      if (mounted) {
-        setState(() => _openingNativeBlock = false);
-      }
-    }
-    if (!mounted || opened) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text(kSmsNativeBlockUnavailableMessage)),
-      );
+    await openNativeSmsBlockWithFeedback(
+      context: context,
+      gateway: widget.gateway,
+      rawSender: widget.sender.rawSender,
+      canonicalSender: widget.sender.canonicalSender,
+      setBusy: (busy) => setState(() => _openingNativeBlock = busy),
+      isMounted: () => mounted,
+    );
   }
 
   Future<void> _confirmUnwatch() async {
@@ -311,7 +307,7 @@ class _SmsSenderThreadScreenState extends State<SmsSenderThreadScreen>
           ],
         ),
         actions: [
-          if (widget.sender.isWatched || isZalo)
+          if (_isWatched || isZalo)
             IconButton(
               key: const Key('sms_thread_unwatch_button'),
               tooltip: isZalo ? 'Xóa lịch sử Zalo' : 'Bỏ theo dõi đầu số này',

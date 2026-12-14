@@ -2,7 +2,10 @@ package com.scamshield.scamshield_mobile.watcher
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
@@ -393,6 +396,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
 
             // 1. Unwatched sender is ignored (no DB rows, no HTTP calls)
@@ -533,6 +544,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
 
             // Low-risk Zalo message persists to DB and posts safe notification with deep-link recordId
@@ -776,6 +795,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
 
             // 1. Success path: STATUS_ANALYZING persisted before HTTP response, then STATUS_COMPLETED
@@ -909,6 +936,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
             ScamCheckBackgroundClient.processIncomingBlocking(
                 appContext = context,
@@ -1064,7 +1099,7 @@ class SmsAnalysisRepositoryTest {
         assertEquals(60, preserved.notificationIntervalMinutes)
         assertEquals(2_000_000L, preserved.lastDigestAtMs)
 
-        // Transition 60 -> 240 resets lastDigestAtMs = now
+        // Transition 60 -> 240 preserves lastDigestAtMs so suppressed messages are not dropped
         nowMs.set(2_100_000L)
         assertTrue(
             repository.saveSettings(
@@ -1075,7 +1110,7 @@ class SmsAnalysisRepositoryTest {
             ),
         )
         assertEquals(240, repository.loadSettings().notificationIntervalMinutes)
-        assertEquals(2_100_000L, repository.loadSettings().lastDigestAtMs)
+        assertEquals(2_000_000L, repository.loadSettings().lastDigestAtMs)
 
         // Unknown interval clamps to ALL (0) and resets lastDigestAtMs to 0
         nowMs.set(2_200_000L)
@@ -1150,6 +1185,77 @@ class SmsAnalysisRepositoryTest {
     }
 
     @Test
+    fun deleteMessagesForSenderHonorsMaxReceivedAtMsBoundaryForSmsAndZalo() {
+        assertTrue(repository.addWatchedSenders(listOf(WatchedSenderInput("0987654321"))).isNotEmpty())
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-old",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                source = AnalyzedSmsEntity.SOURCE_SMS,
+                body = "Old message",
+                receivedAtMs = 1_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 1_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "sms-new-during-undo",
+                canonicalSender = "0987654321",
+                rawSender = "0987654321",
+                source = AnalyzedSmsEntity.SOURCE_SMS,
+                body = "Arrived during 10s undo window",
+                receivedAtMs = 2_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 2_000L,
+            ),
+        )
+
+        assertTrue(repository.deleteMessagesForSender("0987654321", maxReceivedAtMs = 1_000L))
+        assertNotNull(repository.isWatchedSmsSender("0987654321"))
+        val remainingSms = repository.getMessagesForSender("0987654321")
+        assertEquals(listOf("sms-new-during-undo"), remainingSms.map { it.id })
+
+        // Same boundary check for Zalo sender
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-old",
+                canonicalSender = "ZALO:NGUOI LA",
+                rawSender = "Nguoi la",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "Old zalo",
+                receivedAtMs = 3_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 3_000L,
+            ),
+        )
+        repository.upsertAnalyzedSms(
+            AnalyzedSmsEntity(
+                accountKey = "user:1",
+                id = "zalo-new",
+                canonicalSender = "ZALO:NGUOI LA",
+                rawSender = "Nguoi la",
+                source = AnalyzedSmsEntity.SOURCE_ZALO,
+                body = "New zalo",
+                receivedAtMs = 4_000L,
+                status = AnalyzedSmsEntity.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+                updatedAtMs = 4_000L,
+            ),
+        )
+        assertTrue(repository.deleteMessagesForSender("ZALO:NGUOI LA", maxReceivedAtMs = 3_000L))
+        val remainingZalo = repository.getMessagesForSender("ZALO:NGUOI LA")
+        assertEquals(listOf("zalo-new"), remainingZalo.map { it.id })
+    }
+
+    @Test
     fun backgroundClientAutoUnwatchesSmsAndSilencesNotificationsDuringDigestInterval() {
         WatcherStore.saveAuthToken(context, "jwt-user-1", accountKey = "user:1")
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
@@ -1172,6 +1278,14 @@ class SmsAnalysisRepositoryTest {
         }
         server.start()
         try {
+            val smsComponent = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+            val shadowPm = shadowOf(context.packageManager)
+            shadowPm.addActivityIfNotPresent(smsComponent)
+            val smsFilter = IntentFilter(Intent.ACTION_SENDTO).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                addDataScheme("smsto")
+            }
+            shadowPm.addIntentFilterForActivity(smsComponent, smsFilter)
             WatcherStore.saveDefaultApiBaseUrl(context, "http://127.0.0.1:${server.address.port}")
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 

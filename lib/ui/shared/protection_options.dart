@@ -106,14 +106,12 @@ Future<void> showProtectionOptions(
                       ),
                     ),
                     const SizedBox(width: 8),
-                    IgnorePointer(
-                      ignoring: saving,
-                      child: CallHistoryTtlPicker(
-                        value: days,
-                        minValue: kMinAnalyzedCallTtlDays,
-                        maxValue: kMaxAnalyzedCallTtlDays,
-                        onChanged: (value) => refresh(() => days = value),
-                      ),
+                    CallHistoryTtlPicker(
+                      value: days,
+                      minValue: kMinAnalyzedCallTtlDays,
+                      maxValue: kMaxAnalyzedCallTtlDays,
+                      enabled: !saving,
+                      onChanged: (value) => refresh(() => days = value),
                     ),
                   ],
                 ),

@@ -44,6 +44,14 @@ class CallBlockReadinessTest {
                 hasContactsPermission = false,
             ),
         )
+        assertEquals(
+            CallBlockReadiness.UNAVAILABLE,
+            CallBlockReadiness.evaluate(
+                hasScreeningRole = false,
+                hasContactsPermission = true,
+                roleAvailable = false,
+            ),
+        )
     }
 
     @Test
@@ -53,6 +61,9 @@ class CallBlockReadinessTest {
         val shadowRoleManager = shadowOf(roleManager)
         val shadowApp = shadowOf(context)
 
+        assertEquals(CallBlockReadiness.UNAVAILABLE, CallBlockReadiness.check(context))
+
+        shadowRoleManager.addAvailableRole(RoleManager.ROLE_CALL_SCREENING)
         assertEquals(CallBlockReadiness.MISSING_SCREENING_ROLE, CallBlockReadiness.check(context))
 
         shadowApp.grantPermissions(Manifest.permission.READ_CONTACTS)
@@ -67,13 +78,13 @@ class CallBlockReadinessTest {
 
     @Test
     @Config(sdk = [28])
-    fun checkSkipsRoleManagerBelowApi29() {
+    fun checkReportsUnavailableBelowApi29EvenWithContactsGranted() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val shadowApp = shadowOf(context)
 
-        assertEquals(CallBlockReadiness.MISSING_CONTACTS_PERMISSION, CallBlockReadiness.check(context))
+        assertEquals(CallBlockReadiness.UNAVAILABLE, CallBlockReadiness.check(context))
 
         shadowApp.grantPermissions(Manifest.permission.READ_CONTACTS)
-        assertEquals(CallBlockReadiness.READY, CallBlockReadiness.check(context))
+        assertEquals(CallBlockReadiness.UNAVAILABLE, CallBlockReadiness.check(context))
     }
 }

@@ -33,6 +33,7 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
   late final TextEditingController _whitelistController;
   bool _zaloWhitelistExpanded = false;
   bool _saving = false;
+  String? _errorMessage;
 
   @override
   void initState() {
@@ -61,25 +62,31 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
   }
 
   Future<void> _openNotificationListenerSettings() async {
-    final opened = await widget.permissionController.gateway
-        .openNotificationListenerSettings();
+    if (_errorMessage != null) {
+      setState(() => _errorMessage = null);
+    }
+    var opened = false;
+    try {
+      opened = await widget.permissionController.gateway
+          .openNotificationListenerSettings();
+    } catch (_) {
+      opened = false;
+    }
     if (!mounted) return;
     if (!opened) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Không thể mở Cài đặt truy cập thông báo trên thiết bị này.',
-            ),
-          ),
-        );
+      setState(() {
+        _errorMessage =
+            'Không thể mở Cài đặt truy cập thông báo trên thiết bị này.';
+      });
     }
   }
 
   Future<void> _saveSettings() async {
     if (_saving) return;
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _errorMessage = null;
+    });
     try {
       final saved = await widget.gateway.saveSettings(
         smsEnabled: _smsEnabled,
@@ -90,36 +97,26 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
       );
       if (!mounted) return;
       if (!saved) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Không thể lưu cài đặt phân tích tin nhắn. Vui lòng thử lại.',
-              ),
-            ),
-          );
+        setState(() {
+          _errorMessage =
+              'Không thể lưu cài đặt phân tích tin nhắn. Vui lòng thử lại.';
+        });
         return;
       }
       await widget.onChanged();
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
         ..showSnackBar(
           const SnackBar(content: Text('Đã lưu cài đặt phân tích tin nhắn.')),
         );
       Navigator.of(context).pop();
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Không thể lưu cài đặt phân tích tin nhắn. Vui lòng thử lại.',
-            ),
-          ),
-        );
+      setState(() {
+        _errorMessage =
+            'Không thể lưu cài đặt phân tích tin nhắn. Vui lòng thử lại.';
+      });
     } finally {
       if (mounted) {
         setState(() => _saving = false);
@@ -150,6 +147,7 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
         final listenerOk = usePermSnapshot
             ? permSnapshot.notificationListener.isGranted
             : widget.initialSnapshot.notificationListenerEnabled;
+        final whitelistCount = _parseWhitelist().length;
 
         return Padding(
           padding: EdgeInsets.fromLTRB(18, 0, 18, 22 + bottomInset),
@@ -358,8 +356,8 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                         _MessagingAppRow(
                           icon: Icons.chat_bubble_outline_rounded,
                           title: 'Zalo',
-                          subtitle: _parseWhitelist().isNotEmpty
-                              ? 'Đang bỏ qua ${_parseWhitelist().length} mục'
+                          subtitle: whitelistCount > 0
+                              ? 'Đang bỏ qua $whitelistCount mục'
                               : 'Cảnh báo tin nhắn Zalo đáng ngờ',
                           enabled: true,
                           isDark: isDark,
@@ -469,6 +467,53 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                     ),
                   ),
                 ),
+                if (_errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const Key('sms_settings_error_banner'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF3E181E)
+                          : AppTheme.errorSurface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark
+                            ? const Color(0xFF6B2A30)
+                            : AppTheme.errorBorder,
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 18,
+                          color: isDark
+                              ? const Color(0xFFFCA5A5)
+                              : AppTheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _errorMessage!,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.35,
+                              fontWeight: FontWeight.w600,
+                              color: isDark
+                                  ? const Color(0xFFFEE2E2)
+                                  : AppTheme.error,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 16),
                 FilledButton(
                   key: const Key('sms_settings_save_button'),

@@ -253,14 +253,41 @@ class ProtectionBridgeTest {
             val syncedSms = sms.loadSettings(owner)
             assertFalse(syncedSms.autoUnwatchOnScam)
             assertEquals(480, syncedSms.notificationIntervalMinutes)
-            assertTrue(syncedSms.lastDigestAtMs > 0L)
+            val digestAnchorBeforeSwitch = syncedSms.lastDigestAtMs
+            assertTrue(digestAnchorBeforeSwitch > 0L)
             assertTrue(syncedSms.smsEnabled)
             assertFalse(syncedSms.zaloEnabled)
+
+            // Switching digest -> another digest interval via cloud sync preserves lastDigestAtMs
+            val switchDigestItem = listOf(
+                mapOf(
+                    "revision" to 23L,
+                    "change" to mapOf(
+                        "group" to "SETTINGS",
+                        "key" to "smsNotifyInterval",
+                        "value" to "60",
+                        "changedAt" to now + 500L,
+                        "deleted" to false,
+                        "operationId" to UUID.randomUUID().toString(),
+                    ),
+                ),
+            )
+            bridge.handle(
+                "apply",
+                account + mapOf(
+                    "group" to "SETTINGS",
+                    "items" to switchDigestItem,
+                    "cursor" to 23L,
+                ),
+            )
+            val switchedSms = sms.loadSettings(owner)
+            assertEquals(60, switchedSms.notificationIntervalMinutes)
+            assertEquals(digestAnchorBeforeSwitch, switchedSms.lastDigestAtMs)
 
             // Remote invalid interval clamps safely to ALL (0)
             val resetItem = listOf(
                 mapOf(
-                    "revision" to 23L,
+                    "revision" to 24L,
                     "change" to mapOf(
                         "group" to "SETTINGS",
                         "key" to "smsNotifyInterval",
@@ -276,7 +303,7 @@ class ProtectionBridgeTest {
                 account + mapOf(
                     "group" to "SETTINGS",
                     "items" to resetItem,
-                    "cursor" to 23L,
+                    "cursor" to 24L,
                 ),
             )
             val clampedSms = sms.loadSettings(owner)

@@ -97,17 +97,35 @@ object ShareIntentExtractor {
         return null
     }
 
+    private const val OWN_PACKAGE_PREFIX = "com.scamshield.scamshield_mobile"
+
+    fun isSafeSharedImageUri(uri: Uri, ownPackageName: String = OWN_PACKAGE_PREFIX): Boolean {
+        val scheme = uri.scheme?.trim()?.lowercase(Locale.ROOT) ?: return false
+        if (scheme != "content") {
+            return false
+        }
+        val authority = uri.authority?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (authority.isEmpty()) {
+            return false
+        }
+        val ownLower = ownPackageName.trim().lowercase(Locale.ROOT)
+        if (ownLower.isNotEmpty() && (authority == ownLower || authority.startsWith("$ownLower."))) {
+            return false
+        }
+        return true
+    }
+
     private fun extractStreamUri(intent: Intent): Uri? {
         val extraStream = runCatching {
             IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         }.getOrNull()
-        if (extraStream != null) {
+        if (extraStream != null && isSafeSharedImageUri(extraStream)) {
             return extraStream
         }
         val clip = runCatching { intent.clipData }.getOrNull() ?: return null
         for (index in 0 until clip.itemCount) {
             val uri = runCatching { clip.getItemAt(index)?.uri }.getOrNull()
-            if (uri != null) {
+            if (uri != null && isSafeSharedImageUri(uri)) {
                 return uri
             }
         }

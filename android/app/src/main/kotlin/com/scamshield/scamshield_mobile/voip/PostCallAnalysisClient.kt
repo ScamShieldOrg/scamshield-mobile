@@ -77,6 +77,8 @@ object PostCallNotificationFormatter {
                             "Đã thêm vào danh sách chặn. Mở ScamShield để bật quyền Chặn cuộc gọi."
                         CallBlockReadiness.MISSING_CONTACTS_PERMISSION ->
                             "Đã thêm vào danh sách chặn. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu."
+                        CallBlockReadiness.UNAVAILABLE ->
+                            "Đã thêm vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi."
                     }
                 } else {
                     "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết."
@@ -798,13 +800,20 @@ object PostCallAnalysisClient {
         var autoBlocked = false
         var blockReadiness = CallBlockReadiness.READY
         if (isScam && validPhone != null && !alreadyBlocked && repository.isAutoBlockOnScamEnabled(accountKey)) {
-            autoBlocked = repository.setNumberBlocked(validPhone, blocked = true, enableScreening = true) == true
+            autoBlocked = repository.setNumberBlocked(
+                rawNumber = validPhone,
+                blocked = true,
+                enableScreening = true,
+                accountKey = accountKey,
+            ) == true
             if (autoBlocked) {
                 alreadyBlocked = true
                 blockReadiness = readinessProvider(appContext)
-                Log.i(TAG, "AUTO_BLOCKED number=$validPhone readiness=$blockReadiness")
+                val maskedPhone = if (validPhone.length <= 3) "***" else "***${validPhone.takeLast(3)}"
+                Log.i(TAG, "AUTO_BLOCKED number=$maskedPhone readiness=$blockReadiness")
             }
         }
+        if (repository.getActiveAccountKey() != accountKey) return
         ScamShieldNotificationPublisher.postPostCallResult(
             context = appContext,
             recordId = completed.id,
@@ -815,6 +824,7 @@ object PostCallAnalysisClient {
             ),
             callNumber = validPhone,
             alreadyBlocked = alreadyBlocked,
+            accountKey = accountKey,
         )
     }
 

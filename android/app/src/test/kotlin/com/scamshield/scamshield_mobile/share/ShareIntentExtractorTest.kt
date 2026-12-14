@@ -6,17 +6,22 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.os.Bundle
 import android.text.SpannableString
 import androidx.test.core.app.ApplicationProvider
 import com.scamshield.scamshield_mobile.MainActivity
+import io.flutter.plugin.common.EventChannel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.Executors
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -207,5 +212,118 @@ class ShareIntentExtractorTest {
         )
         assertEquals(ActivityInfo.LAUNCH_SINGLE_TASK, activityInfo.launchMode)
         assertEquals(context.packageName, activityInfo.taskAffinity)
+    }
+
+    @Test
+    fun rejectsUnsafeNonContentAndOwnPackageImageUris() {
+        val fileUri = Uri.parse("file:///data/user/0/com.scamshield.scamshield_mobile/files/secret.png")
+        val resourceUri = Uri.parse("android.resource://com.scamshield.scamshield_mobile/drawable/ic_launcher")
+        val ownProviderUri = Uri.parse("content://com.scamshield.scamshield_mobile.fileprovider/cache/tmp.png")
+        val externalContentUri = Uri.parse("content://com.zalo.provider/screenshots/msg_2.png")
+
+        assertFalse(ShareIntentExtractor.isSafeSharedImageUri(fileUri))
+        assertFalse(ShareIntentExtractor.isSafeSharedImageUri(resourceUri))
+        assertFalse(ShareIntentExtractor.isSafeSharedImageUri(ownProviderUri))
+        assertTrue(ShareIntentExtractor.isSafeSharedImageUri(externalContentUri))
+
+        for (badUri in listOf(fileUri, resourceUri, ownProviderUri)) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, badUri)
+            }
+            assertNull(ShareIntentExtractor.extract(intent))
+        }
+    }
+
+    @Test
+    fun shareCheckBridgeHandsOffPendingEventsSupersedesStaleOcrAndRestoresInitialState() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pendingOcrCallbacks = mutableListOf<Pair<() -> Boolean, (String, String?, String?) -> Unit>>()
+        val bridge = ShareCheckBridge(
+            appContext = context,
+            isHostDestroyed = { false },
+            ocrExecutor = Executors.newSingleThreadExecutor(),
+            imageOcrRunner = { _, _, _, isStillCurrent, emit ->
+                pendingOcrCallbacks.add(isStillCurrent to emit)
+            },
+        )
+        try {
+            // Cold-start text share stored as pending until consumed or sink attached
+            val firstIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "Link la https://scam.vn")
+            }
+            bridge.handleInitialIntent(firstIntent)
+            val pending = bridge.consumePendingShare()
+            assertNotNull(pending)
+            assertEquals("ready", pending!!["status"])
+            assertEquals("Link la https://scam.vn", pending["text"])
+            assertNull(bridge.consumePendingShare())
+
+            // Save & restore prevents replaying initial intent after recreation
+            val saved = Bundle()
+            bridge.saveState(saved)
+            val restoredBridge = ShareCheckBridge(
+                appContext = context,
+                isHostDestroyed = { false },
+            )
+            try {
+                restoredBridge.restoreState(saved)
+                restoredBridge.handleInitialIntent(
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "Should not replay")
+                    },
+                )
+                assertNull(restoredBridge.consumePendingShare())
+            } finally {
+                restoredBridge.dispose()
+            }
+
+            // Live sink receives loading -> superseded by newer text share -> stale OCR completion dropped
+            val received = mutableListOf<Map<*, *>>()
+            val sink = object : EventChannel.EventSink {
+                override fun success(event: Any?) {
+                    received.add(event as Map<*, *>)
+                }
+                override fun error(errorCode: String?, errorMessage: String?, errorDetails: Any?) {}
+                override fun endOfStream() {}
+            }
+            bridge.attachEventSink(sink)
+
+            val imageIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, Uri.parse("content://com.zalo.provider/img1.png"))
+            }
+            bridge.handleNewIntent(imageIntent)
+            ShadowLooper.idleMainLooper()
+            assertEquals(1, received.size)
+            assertEquals("loading", received[0]["status"])
+
+            // Wait briefly for single-thread executor to capture callback
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (pendingOcrCallbacks.isEmpty() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            assertEquals(1, pendingOcrCallbacks.size)
+
+            // Newer text share arrives before OCR completes
+            val newerTextIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "Newer text wins")
+            }
+            bridge.handleNewIntent(newerTextIntent)
+            ShadowLooper.idleMainLooper()
+            assertEquals(2, received.size)
+            assertEquals("Newer text wins", received[1]["text"])
+
+            // Stale OCR completes late -> must be ignored
+            assertFalse(pendingOcrCallbacks[0].first())
+            pendingOcrCallbacks[0].second("ready", "Stale OCR result", null)
+            ShadowLooper.idleMainLooper()
+            assertEquals(2, received.size)
+        } finally {
+            bridge.dispose()
+        }
     }
 }

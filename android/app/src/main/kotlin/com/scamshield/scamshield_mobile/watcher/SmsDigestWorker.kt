@@ -1,6 +1,7 @@
 package com.scamshield.scamshield_mobile.watcher
 
 import android.content.Context
+import android.util.Log
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
@@ -11,14 +12,26 @@ class SmsDigestWorker(
 ) : Worker(appContext, params) {
 
     override fun doWork(): Result {
-        runDigestBlocking(
-            appContext = applicationContext,
-            repository = SmsAnalysisRepository.getInstance(applicationContext),
-        )
-        return Result.success()
+        return try {
+            runDigestBlocking(
+                appContext = applicationContext,
+                repository = SmsAnalysisRepository.getInstance(applicationContext),
+            )
+            Result.success()
+        } catch (error: Exception) {
+            Log.w(TAG, "SMS_DIGEST_WORK_FAILED: ${error.message}")
+            if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                Result.retry()
+            } else {
+                Result.failure()
+            }
+        }
     }
 
     companion object {
+        private const val TAG = "ScamShieldSmsDigest"
+        private const val MAX_RETRY_ATTEMPTS = 3
+
         internal fun runDigestBlocking(
             appContext: Context,
             repository: SmsAnalysisRepository,
@@ -29,7 +42,11 @@ class SmsDigestWorker(
             postDigest: (Context, SmsNotificationInterval, Int, Int, Int) -> Unit =
                 ScamShieldNotificationPublisher::postSmsDigest,
         ) {
-            val activeAccountKey = repository.getActiveAccountKey() ?: return
+            val activeAccountKey = repository.getActiveAccountKey()
+            if (activeAccountKey == null) {
+                cancelSchedule(appContext)
+                return
+            }
             val settings = repository.loadSettings(activeAccountKey)
             val interval = SmsNotificationInterval.fromMinutes(settings.notificationIntervalMinutes)
             if (!interval.isDigest) {
@@ -41,14 +58,23 @@ class SmsDigestWorker(
             } else {
                 nowMs - interval.minutes.toLong() * 60_000L
             }
-            val completed = repository.getCompletedMessagesSince(sinceMs, activeAccountKey)
-            repository.updateLastDigestAtMs(nowMs, activeAccountKey)
-            if (completed.isEmpty()) {
+            val completed = repository.claimCompletedMessagesForDigest(
+                sinceMs = sinceMs,
+                untilMs = nowMs,
+                accountKey = activeAccountKey,
+            ) ?: return
+            val notifiable = completed.filter {
+                MessageFilter.isHighRiskVerdict(it.verdict) || MessageFilter.isSafeVerdict(it.verdict)
+            }
+            if (notifiable.isEmpty()) {
                 return
             }
-            val scamCount = completed.count { MessageFilter.isHighRiskVerdict(it.verdict) }
-            val safeCount = completed.count { MessageFilter.isSafeVerdict(it.verdict) }
-            postDigest(appContext, interval, completed.size, scamCount, safeCount)
+            if (repository.getActiveAccountKey() != activeAccountKey) {
+                return
+            }
+            val scamCount = notifiable.count { MessageFilter.isHighRiskVerdict(it.verdict) }
+            val safeCount = notifiable.count { MessageFilter.isSafeVerdict(it.verdict) }
+            postDigest(appContext, interval, notifiable.size, scamCount, safeCount)
         }
     }
 }

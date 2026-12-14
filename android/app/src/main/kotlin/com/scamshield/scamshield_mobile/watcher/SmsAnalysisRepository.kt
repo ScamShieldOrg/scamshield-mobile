@@ -153,11 +153,12 @@ class SmsAnalysisRepository internal constructor(
                     SmsNotificationInterval.fromMinutes(oldInterval)
                 }
                 val nextInterval = nextIntervalEnum.minutes
-                val nextLastDigestAtMs = if (nextInterval != oldInterval) {
-                    if (nextIntervalEnum.isDigest) now else 0L
-                } else {
-                    old?.lastDigestAtMs ?: 0L
-                }
+                val nextLastDigestAtMs = SmsNotificationInterval.resolveNextLastDigestAtMs(
+                    oldIntervalMinutes = old?.notificationIntervalMinutes,
+                    newIntervalMinutes = nextInterval,
+                    oldLastDigestAtMs = old?.lastDigestAtMs ?: 0L,
+                    nowMs = now,
+                )
                 if (oldSmsEnabled != smsEnabled) {
                     Outbox.write(database, key, "SETTINGS", "sms", if (smsEnabled) "1" else "0")
                 }
@@ -197,6 +198,42 @@ class SmsAnalysisRepository internal constructor(
     ): List<AnalyzedSmsEntity> {
         val key = normalizeAccountKey(accountKey) ?: return emptyList()
         return dao.getCompletedMessagesSince(key, sinceMs)
+    }
+
+    fun claimCompletedMessagesForDigest(
+        sinceMs: Long,
+        untilMs: Long,
+        accountKey: String,
+    ): List<AnalyzedSmsEntity>? {
+        return try {
+            val key = normalizeAccountKey(accountKey) ?: return null
+            val now = clock()
+            var claimed: List<AnalyzedSmsEntity>? = null
+            database.runInTransaction {
+                if (dao.getDeviceState()?.activeAccountKey != key) {
+                    return@runInTransaction
+                }
+                val messages = dao.getCompletedMessagesInWindow(key, sinceMs, untilMs)
+                val existing = dao.getSettings(key)
+                val nextWatermark = maxOf(existing?.lastDigestAtMs ?: 0L, untilMs)
+                if (existing == null) {
+                    dao.upsertSettings(
+                        SmsWatcherSettingsEntity(
+                            accountKey = key,
+                            updatedAtMs = now,
+                            lastDigestAtMs = nextWatermark,
+                        ),
+                    )
+                } else {
+                    dao.updateLastDigestAtMs(key, nextWatermark)
+                }
+                claimed = messages
+            }
+            claimed
+        } catch (error: Exception) {
+            Log.w(TAG, "CLAIM_DIGEST_MESSAGES_FAILED: ${error.message}")
+            null
+        }
     }
 
     fun updateLastDigestAtMs(
@@ -327,6 +364,7 @@ class SmsAnalysisRepository internal constructor(
     fun deleteMessagesForSender(
         canonicalSender: String,
         accountKey: String? = getActiveAccountKey(),
+        maxReceivedAtMs: Long? = null,
     ): Boolean {
         val canonical = MessageFilter.normalizeSender(canonicalSender)
             .ifEmpty { canonicalSender.trim() }
@@ -336,10 +374,13 @@ class SmsAnalysisRepository internal constructor(
             var deleted = false
             database.runInTransaction {
                 if (canonical.startsWith("ZALO:", ignoreCase = true)) {
-                    deleted = deleteZaloSenderInTransaction(key, canonical)
+                    deleted = deleteZaloSenderInTransaction(key, canonical, maxReceivedAtMs)
                 } else {
                     val smsMessages = dao.getMessagesForSender(key, canonical)
-                        .filter { it.source != AnalyzedSmsEntity.SOURCE_ZALO }
+                        .filter { msg ->
+                            msg.source != AnalyzedSmsEntity.SOURCE_ZALO &&
+                                (maxReceivedAtMs == null || msg.receivedAtMs <= maxReceivedAtMs)
+                        }
                     var deletedCount = 0
                     for (msg in smsMessages) {
                         queueDeletion(key, msg)
@@ -358,19 +399,42 @@ class SmsAnalysisRepository internal constructor(
         }
     }
 
-    private fun deleteZaloSenderInTransaction(key: String, canonical: String): Boolean {
-        dao.getMessagesForSender(key, canonical).forEach { queueDeletion(key, it) }
-        val deletedPrefixed = dao.deleteMessagesForSender(key, canonical)
-        val deletedWatched = dao.deleteWatchedSender(key, canonical)
+    private fun deleteZaloSenderInTransaction(
+        key: String,
+        canonical: String,
+        maxReceivedAtMs: Long? = null,
+    ): Boolean {
+        val prefixedMessages = dao.getMessagesForSender(key, canonical)
+        val prefixedToDelete = if (maxReceivedAtMs == null) {
+            prefixedMessages
+        } else {
+            prefixedMessages.filter { it.receivedAtMs <= maxReceivedAtMs }
+        }
+        var deletedPrefixed = 0
+        for (msg in prefixedToDelete) {
+            queueDeletion(key, msg)
+            deletedPrefixed += dao.deleteMessageById(key, msg.id)
+        }
         val legacyCanonical = canonical.substring(5).trim()
         var deletedLegacy = 0
+        var hasRemainingLegacy = false
         if (legacyCanonical.isNotEmpty()) {
             val legacyZalo = dao.getMessagesForSender(key, legacyCanonical)
                 .filter { it.source == AnalyzedSmsEntity.SOURCE_ZALO }
             for (msg in legacyZalo) {
-                queueDeletion(key, msg)
-                deletedLegacy += dao.deleteMessageById(key, msg.id)
+                if (maxReceivedAtMs == null || msg.receivedAtMs <= maxReceivedAtMs) {
+                    queueDeletion(key, msg)
+                    deletedLegacy += dao.deleteMessageById(key, msg.id)
+                } else {
+                    hasRemainingLegacy = true
+                }
             }
+        }
+        val hasRemainingPrefixed = prefixedMessages.size > prefixedToDelete.size
+        val deletedWatched = if (!hasRemainingPrefixed && !hasRemainingLegacy) {
+            dao.deleteWatchedSender(key, canonical)
+        } else {
+            0
         }
         return deletedPrefixed > 0 || deletedLegacy > 0 || deletedWatched > 0
     }

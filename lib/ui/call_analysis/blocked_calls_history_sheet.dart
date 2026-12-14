@@ -13,7 +13,7 @@ import 'call_analysis_channel.dart';
 import 'call_analysis_models.dart';
 import 'call_block_dialog.dart';
 import 'call_blocking_view_model.dart';
-import 'deferred_swipe_delete.dart';
+import '../shared/deferred_swipe_delete.dart';
 
 enum _BlockedSheetTab { history, blacklist }
 
@@ -559,6 +559,16 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     }
     setState(() => _mutating = true);
     try {
+      if (_snapshot.callScreeningRoleHeld && !_snapshot.callScreeningEnabled) {
+        final firstNumber = _snapshot.blacklistedNumbers.firstOrNull?.trim();
+        if (firstNumber != null && firstNumber.isNotEmpty) {
+          try {
+            await widget.gateway.setNumberBlocked(firstNumber, blocked: true);
+          } catch (_) {}
+        }
+        await _reloadSnapshot(notifyParent: true);
+        return;
+      }
       var granted = false;
       try {
         granted = await widget.gateway.requestCallScreeningRole();
@@ -1089,6 +1099,13 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
     final bg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
     final border = isDark ? const Color(0xFF6B2A30) : AppTheme.errorBorder;
     final fg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
+    final roleAvailable = _snapshot.callScreeningRoleAvailable;
+    final screeningDisabledOnly =
+        !callScreeningActive &&
+        roleAvailable &&
+        _snapshot.callScreeningRoleHeld &&
+        !_snapshot.callScreeningEnabled;
+
     final bannerKey = callScreeningActive
         ? const Key('blacklist_missing_contacts_banner')
         : const Key('blacklist_missing_screening_banner');
@@ -1097,9 +1114,16 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
         : const Key('blacklist_grant_screening_button');
     final message = callScreeningActive
         ? 'Số đã lưu trong Danh bạ chỉ bị chặn khi ScamShield có quyền Danh bạ.'
+        : !roleAvailable
+        ? 'Thiết bị này chưa hỗ trợ dịch vụ chặn cuộc gọi tự động của Android.'
+        : screeningDisabledOnly
+        ? 'Tính năng chặn cuộc gọi đang tạm tắt trong ScamShield.'
         : 'ScamShield chưa có quyền Chặn cuộc gọi nên chưa thể tự động chặn.';
+    final showButton = callScreeningActive || roleAvailable;
     final buttonLabel = callScreeningActive
         ? 'Cấp quyền Danh bạ'
+        : screeningDisabledOnly
+        ? 'Bật lại chặn cuộc gọi'
         : 'Bật quyền chặn';
     final icon = callScreeningActive
         ? Icons.contacts_outlined
@@ -1136,25 +1160,27 @@ class _BlockedCallsHistorySheetState extends State<BlockedCallsHistorySheet>
                     message,
                     style: TextStyle(fontSize: 11.5, height: 1.3, color: fg),
                   ),
-                  const SizedBox(height: 2),
-                  TextButton(
-                    key: buttonKey,
-                    onPressed: onPressed,
-                    style: TextButton.styleFrom(
-                      foregroundColor: fg,
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                    ),
-                    child: Text(
-                      buttonLabel,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
+                  if (showButton) ...[
+                    const SizedBox(height: 2),
+                    TextButton(
+                      key: buttonKey,
+                      onPressed: onPressed,
+                      style: TextButton.styleFrom(
+                        foregroundColor: fg,
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                      ),
+                      child: Text(
+                        buttonLabel,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

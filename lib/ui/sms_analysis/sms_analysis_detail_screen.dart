@@ -144,34 +144,14 @@ class _SmsAnalysisDetailScreenState extends State<SmsAnalysisDetailScreen>
 
   Future<void> _openNativeSmsBlock() async {
     if (_openingNativeBlock) return;
-    final target = _record.rawSender.trim().isNotEmpty
-        ? _record.rawSender.trim()
-        : _record.canonicalSender.trim();
-    if (target.isEmpty) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text(kSmsNativeBlockUnavailableMessage)),
-        );
-      return;
-    }
-    setState(() => _openingNativeBlock = true);
-    var opened = false;
-    try {
-      opened = await widget.gateway.openNativeSmsBlock(target);
-    } catch (_) {
-      opened = false;
-    } finally {
-      if (mounted) {
-        setState(() => _openingNativeBlock = false);
-      }
-    }
-    if (!mounted || opened) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text(kSmsNativeBlockUnavailableMessage)),
-      );
+    await openNativeSmsBlockWithFeedback(
+      context: context,
+      gateway: widget.gateway,
+      rawSender: _record.rawSender,
+      canonicalSender: _record.canonicalSender,
+      setBusy: (busy) => setState(() => _openingNativeBlock = busy),
+      isMounted: () => mounted,
+    );
   }
 
   Future<void> _copyBody() async {

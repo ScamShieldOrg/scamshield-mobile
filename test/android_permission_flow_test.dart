@@ -367,7 +367,10 @@ class _FakeSmsGateway implements SmsAnalysisGateway {
   Future<bool> removeWatchedSender(String canonicalSender) async => true;
 
   @override
-  Future<bool> deleteMessagesForSender(String canonicalSender) async => true;
+  Future<bool> deleteMessagesForSender(
+    String canonicalSender, {
+    int? maxReceivedAtMs,
+  }) async => true;
 
   @override
   Future<bool> saveSettings({

@@ -3,9 +3,7 @@ package com.scamshield.scamshield_mobile
 import com.scamshield.scamshield_mobile.sync.ProtectionBridge
 import android.Manifest
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -23,8 +21,7 @@ import com.scamshield.scamshield_mobile.call.RecentCallLogReader
 import com.scamshield.scamshield_mobile.notifications.ScamShieldNotificationPublisher
 import com.scamshield.scamshield_mobile.permissions.AndroidPermissionCoordinator
 import com.scamshield.scamshield_mobile.permissions.PermissionGrantState
-import com.scamshield.scamshield_mobile.share.ShareIntentExtractor
-import com.scamshield.scamshield_mobile.share.SharedCheckPayload
+import com.scamshield.scamshield_mobile.share.ShareCheckBridge
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.AnalyzedCallStore
 import com.scamshield.scamshield_mobile.voip.AudioPlaybackPlayer
@@ -39,6 +36,7 @@ import com.scamshield.scamshield_mobile.watcher.RecentSmsSenderReader
 import com.scamshield.scamshield_mobile.watcher.ScamCheckBackgroundClient
 import com.scamshield.scamshield_mobile.watcher.SmsAnalysisRepository
 import com.scamshield.scamshield_mobile.watcher.SmsDigestScheduler
+import com.scamshield.scamshield_mobile.watcher.SmsNotificationInterval
 import com.scamshield.scamshield_mobile.watcher.WatchedSenderInput
 import com.scamshield.scamshield_mobile.watcher.WatcherStore
 import io.flutter.embedding.android.FlutterActivity
@@ -48,20 +46,24 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : FlutterActivity() {
     private val permissionCoordinator by lazy { AndroidPermissionCoordinator(this) }
     private val callScreeningRepository by lazy { CallScreeningRepository.getInstance(applicationContext) }
     private val smsAnalysisRepository by lazy { SmsAnalysisRepository.getInstance(applicationContext) }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val shareCheckBridge by lazy {
+        ShareCheckBridge(
+            appContext = applicationContext,
+            isHostDestroyed = { isDestroyed },
+            mainHandler = mainHandler,
+        )
+    }
     private val callScreeningIoExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "scamshield-call-screening-io").apply { isDaemon = true }
     }
     private val smsAnalysisIoExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "scamshield-sms-analysis-io").apply { isDaemon = true }
-    }
-    private val shareOcrExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "scamshield-share-ocr").apply { isDaemon = true }
     }
     private var callScreeningListenerRegistered = false
     private var smsAnalysisListenerRegistered = false
@@ -75,18 +77,12 @@ class MainActivity : FlutterActivity() {
     private var pendingContactsPermissionResult: MethodChannel.Result? = null
     private var callAnalysisEventSink: EventChannel.EventSink? = null
     private var smsAnalysisEventSink: EventChannel.EventSink? = null
-    private var shareCheckEventSink: EventChannel.EventSink? = null
     private data class PendingBlockedHistoryRequest(val number: String?)
 
     private var pendingOpenCallRecordId: String? = null
     private var pendingOpenSmsRecordId: String? = null
     private var pendingOpenSmsAnalysis: Boolean = false
     private var pendingOpenBlockedHistory: PendingBlockedHistoryRequest? = null
-    private var pendingShareEvent: Map<String, Any?>? = null
-    private val shareSequenceId = AtomicInteger(0)
-    private var initialIntentShareHandled = false
-    private var lastHandledShareIntent: Intent? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
     private var protectionChannel: MethodChannel? = null
     private val storeChangeListener: () -> Unit = {
         mainHandler.post {
@@ -108,13 +104,13 @@ class MainActivity : FlutterActivity() {
     private val contactsPermissionRequest = 4111
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        initialIntentShareHandled = savedInstanceState?.getBoolean(KEY_INITIAL_SHARE_HANDLED, false) == true
         super.onCreate(savedInstanceState)
+        shareCheckBridge.restoreState(savedInstanceState)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(KEY_INITIAL_SHARE_HANDLED, initialIntentShareHandled)
+        shareCheckBridge.saveState(outState)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -585,7 +581,10 @@ class MainActivity : FlutterActivity() {
                             val callUpdated = callScreeningRepository.setActiveAccount(accountKey)
                             val smsUpdated = smsAnalysisRepository.setActiveAccount(accountKey)
                             if (smsUpdated) {
-                                SmsDigestScheduler.syncScheduleForActiveAccount(appCtx)
+                                SmsDigestScheduler.syncScheduleForActiveAccount(
+                                    appCtx,
+                                    forceReset = previousSms != next,
+                                )
                             }
                             if (smsUpdated && next != null) {
                                 val activeIds = if (previousSms == next) {
@@ -997,8 +996,12 @@ class MainActivity : FlutterActivity() {
                         val canonicalSender = (args?.get("canonicalSender") as? String)?.trim()
                             ?: (args?.get("sender") as? String)?.trim()
                             ?: ""
+                        val maxReceivedAtMs = (args?.get("maxReceivedAtMs") as? Number)?.toLong()
                         runSmsAnalysisIo(result, fallbackOnError = { false }) {
-                            smsAnalysisRepository.deleteMessagesForSender(canonicalSender)
+                            smsAnalysisRepository.deleteMessagesForSender(
+                                canonicalSender = canonicalSender,
+                                maxReceivedAtMs = maxReceivedAtMs,
+                            )
                         }
                     }
 
@@ -1007,6 +1010,9 @@ class MainActivity : FlutterActivity() {
                         val appCtx = applicationContext
                         runSmsAnalysisIo(result, fallbackOnError = { false }) {
                             val current = smsAnalysisRepository.loadSettings()
+                            val previousInterval = SmsNotificationInterval
+                                .fromMinutes(current.notificationIntervalMinutes)
+                                .minutes
                             val smsEnabled = args?.get("smsEnabled") as? Boolean ?: current.smsEnabled
                             val zaloEnabled = args?.get("zaloEnabled") as? Boolean ?: current.zaloEnabled
                             val zaloWhitelist = (args?.get("zaloWhitelist") as? List<*>)
@@ -1015,6 +1021,11 @@ class MainActivity : FlutterActivity() {
                                 ?: current.zaloWhitelist
                             val autoUnwatchOnScam = args?.get("autoUnwatchOnScam") as? Boolean
                             val notificationIntervalMinutes = (args?.get("notificationIntervalMinutes") as? Number)?.toInt()
+                            val nextInterval = if (notificationIntervalMinutes != null) {
+                                SmsNotificationInterval.fromMinutes(notificationIntervalMinutes).minutes
+                            } else {
+                                previousInterval
+                            }
                             val saved = smsAnalysisRepository.saveSettings(
                                 smsEnabled = smsEnabled,
                                 zaloEnabled = zaloEnabled,
@@ -1022,9 +1033,12 @@ class MainActivity : FlutterActivity() {
                                 autoUnwatchOnScam = autoUnwatchOnScam,
                                 notificationIntervalMinutes = notificationIntervalMinutes,
                             )
-                            if (saved) {
-                                val updated = smsAnalysisRepository.loadSettings()
-                                SmsDigestScheduler.syncSchedule(appCtx, updated.notificationIntervalMinutes)
+                            if (saved && nextInterval != previousInterval) {
+                                SmsDigestScheduler.syncSchedule(
+                                    appCtx,
+                                    nextInterval,
+                                    forceReset = true,
+                                )
                             }
                             saved
                         }
@@ -1073,7 +1087,10 @@ class MainActivity : FlutterActivity() {
                             WatcherStore.clearAuthTokenIfAccountMismatch(appCtx, next)
                             val updated = smsAnalysisRepository.setActiveAccount(accountKey)
                             if (updated) {
-                                SmsDigestScheduler.syncScheduleForActiveAccount(appCtx)
+                                SmsDigestScheduler.syncScheduleForActiveAccount(
+                                    appCtx,
+                                    forceReset = previous != next,
+                                )
                             }
                             if (updated && next != null) {
                                 val activeIds = if (previous == next) {
@@ -1140,53 +1157,13 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHECK_EVENTS_CHANNEL)
-            .setStreamHandler(
-                object : EventChannel.StreamHandler {
-                    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
-                        shareCheckEventSink = events
-                        val pending = pendingShareEvent
-                        if (pending != null && events != null) {
-                            val pendingId = pending["id"] as? Int ?: 0
-                            pendingShareEvent = null
-                            mainHandler.post {
-                                if (isDestroyed || pendingId != shareSequenceId.get()) return@post
-                                if (shareCheckEventSink === events) {
-                                    events.success(pending)
-                                } else if (pendingShareEvent == null) {
-                                    pendingShareEvent = pending
-                                }
-                            }
-                        }
-                    }
-
-                    override fun onCancel(arguments: Any?) {
-                        shareCheckEventSink = null
-                    }
-                },
-            )
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHECK_CHANNEL)
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "consumePendingShare" -> {
-                        val pending = pendingShareEvent
-                        pendingShareEvent = null
-                        result.success(pending)
-                    }
-
-                    else -> result.notImplemented()
-                }
-            }
+        shareCheckBridge.register(flutterEngine.dartExecutor.binaryMessenger)
         handleNotificationIntent(intent)
-        if (!initialIntentShareHandled) {
-            initialIntentShareHandled = true
-            handleShareIntent(intent)
-        }
+        shareCheckBridge.handleInitialIntent(intent)
     }
 
     override fun onDestroy() {
-        shareCheckEventSink = null
-        pendingShareEvent = null
+        shareCheckBridge.dispose()
         protectionChannel = null
         networkCallback?.let { callback ->
             networkCallback = null
@@ -1203,7 +1180,6 @@ class MainActivity : FlutterActivity() {
         }
         callScreeningIoExecutor.shutdown()
         smsAnalysisIoExecutor.shutdown()
-        shareOcrExecutor.shutdown()
         AudioPlaybackPlayer.onStateChanged = null
         AudioPlaybackPlayer.stop()
         pendingPermissionResult = null
@@ -1247,9 +1223,8 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        initialIntentShareHandled = true
         handleNotificationIntent(intent)
-        handleShareIntent(intent)
+        shareCheckBridge.handleNewIntent(intent)
     }
 
     private fun <T> runCallScreeningIo(
@@ -1372,7 +1347,10 @@ class MainActivity : FlutterActivity() {
         callRedirectionRoleResult != null || permissionRedirectionRoleResult != null
 
     private fun handleNotificationIntent(intent: Intent?) {
-        val recordId = intent?.getStringExtra(PostCallAnalysisClient.EXTRA_OPEN_CALL_RECORD_ID)
+        if (intent == null || (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) {
+            return
+        }
+        val recordId = intent.getStringExtra(PostCallAnalysisClient.EXTRA_OPEN_CALL_RECORD_ID)
             ?.trim()
             .orEmpty()
         if (recordId.isNotEmpty()) {
@@ -1384,7 +1362,7 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        val smsRecordId = intent?.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID)
+        val smsRecordId = intent.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_RECORD_ID)
             ?.trim()
             .orEmpty()
         if (smsRecordId.isNotEmpty()) {
@@ -1396,7 +1374,7 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if (intent?.getBooleanExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_ANALYSIS, false) == true) {
+        if (intent.getBooleanExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_SMS_ANALYSIS, false)) {
             if (smsAnalysisEventSink != null) {
                 pendingOpenSmsAnalysis = false
                 mainHandler.post { smsAnalysisEventSink?.success("open_sms_analysis") }
@@ -1405,7 +1383,7 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if (intent?.getBooleanExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_BLOCKED_HISTORY, false) == true) {
+        if (intent.getBooleanExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_BLOCKED_HISTORY, false)) {
             val number = intent.getStringExtra(ScamShieldNotificationPublisher.EXTRA_OPEN_BLOCKED_NUMBER)
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -1418,235 +1396,6 @@ class MainActivity : FlutterActivity() {
                 pendingOpenBlockedHistory = PendingBlockedHistoryRequest(number)
             }
         }
-    }
-
-    private fun handleShareIntent(intent: Intent?) {
-        if (intent == null || lastHandledShareIntent === intent) return
-        if (!ShareIntentExtractor.isActionSendIntent(intent)) return
-        lastHandledShareIntent = intent
-        val seq = shareSequenceId.incrementAndGet()
-        when (val payload = ShareIntentExtractor.extract(intent)) {
-            is SharedCheckPayload.Text -> {
-                deliverShareCheckEvent(
-                    seq = seq,
-                    event = buildShareCheckEvent(
-                        id = seq,
-                        status = "ready",
-                        source = "text",
-                        text = payload.text,
-                    ),
-                )
-            }
-
-            is SharedCheckPayload.Image -> {
-                deliverShareCheckEvent(
-                    seq = seq,
-                    event = buildShareCheckEvent(
-                        id = seq,
-                        status = "loading",
-                        source = "image",
-                    ),
-                )
-                extractSharedImageTextAsync(
-                    seq = seq,
-                    uri = payload.uri,
-                    caption = payload.caption,
-                )
-            }
-
-            null -> {
-                val source = if (ShareIntentExtractor.isImageMimeType(intent)) "image" else "text"
-                deliverShareCheckEvent(
-                    seq = seq,
-                    event = buildShareCheckEvent(
-                        id = seq,
-                        status = "error",
-                        source = source,
-                        errorMessage = SHARE_EMPTY_ERROR,
-                    ),
-                )
-            }
-        }
-    }
-
-    private fun buildShareCheckEvent(
-        id: Int,
-        status: String,
-        source: String,
-        text: String? = null,
-        errorMessage: String? = null,
-    ): Map<String, Any?> = mapOf(
-        "id" to id,
-        "status" to status,
-        "source" to source,
-        "text" to text,
-        "errorMessage" to errorMessage,
-    )
-
-    private fun deliverShareCheckEvent(seq: Int, event: Map<String, Any?>) {
-        if (isDestroyed || seq != shareSequenceId.get()) return
-        val sink = shareCheckEventSink
-        if (sink != null) {
-            pendingShareEvent = null
-            mainHandler.post {
-                if (isDestroyed || seq != shareSequenceId.get()) return@post
-                if (shareCheckEventSink === sink) {
-                    sink.success(event)
-                } else if (pendingShareEvent == null) {
-                    pendingShareEvent = event
-                }
-            }
-        } else {
-            pendingShareEvent = event
-        }
-    }
-
-    private fun emitShareResultOnMain(
-        seq: Int,
-        status: String,
-        source: String,
-        text: String? = null,
-        errorMessage: String? = null,
-    ) {
-        val event = buildShareCheckEvent(
-            id = seq,
-            status = status,
-            source = source,
-            text = text,
-            errorMessage = errorMessage,
-        )
-        mainHandler.post {
-            deliverShareCheckEvent(seq = seq, event = event)
-        }
-    }
-
-    private fun extractSharedImageTextAsync(seq: Int, uri: Uri, caption: String?) {
-        val appCtx = applicationContext
-        try {
-            shareOcrExecutor.execute {
-                if (seq != shareSequenceId.get()) return@execute
-                var fallbackBitmap: Bitmap? = null
-                val inputImage = try {
-                    InputImage.fromFilePath(appCtx, uri)
-                } catch (_: Exception) {
-                    decodeDownsampledBitmapFromUri(appCtx, uri)?.let { bitmap ->
-                        fallbackBitmap = bitmap
-                        InputImage.fromBitmap(bitmap, 0)
-                    }
-                } catch (_: OutOfMemoryError) {
-                    decodeDownsampledBitmapFromUri(appCtx, uri)?.let { bitmap ->
-                        fallbackBitmap = bitmap
-                        InputImage.fromBitmap(bitmap, 0)
-                    }
-                }
-
-                if (inputImage == null) {
-                    fallbackBitmap?.recycle()
-                    emitShareResultOnMain(
-                        seq = seq,
-                        status = "error",
-                        source = "image",
-                        errorMessage = SHARE_IMAGE_READ_ERROR,
-                    )
-                    return@execute
-                }
-
-                if (seq != shareSequenceId.get()) {
-                    fallbackBitmap?.recycle()
-                    return@execute
-                }
-
-                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                try {
-                    recognizer.process(inputImage)
-                        .addOnSuccessListener { recognized ->
-                            val combined = ShareIntentExtractor.combineSharedImageText(
-                                caption = caption,
-                                ocrText = recognized.text,
-                            )
-                            if (combined != null) {
-                                emitShareResultOnMain(
-                                    seq = seq,
-                                    status = "ready",
-                                    source = "image",
-                                    text = combined,
-                                )
-                            } else {
-                                emitShareResultOnMain(
-                                    seq = seq,
-                                    status = "error",
-                                    source = "image",
-                                    errorMessage = SHARE_IMAGE_EMPTY_OCR_ERROR,
-                                )
-                            }
-                        }
-                        .addOnFailureListener { error ->
-                            Log.w("ScamShieldShare", "SHARE_OCR_FAILED: ${error.message}")
-                            emitShareResultOnMain(
-                                seq = seq,
-                                status = "error",
-                                source = "image",
-                                errorMessage = SHARE_IMAGE_READ_ERROR,
-                            )
-                        }
-                        .addOnCompleteListener {
-                            recognizer.close()
-                            fallbackBitmap?.recycle()
-                        }
-                } catch (error: Exception) {
-                    Log.w("ScamShieldShare", "SHARE_OCR_THROW: ${error.message}")
-                    recognizer.close()
-                    fallbackBitmap?.recycle()
-                    emitShareResultOnMain(
-                        seq = seq,
-                        status = "error",
-                        source = "image",
-                        errorMessage = SHARE_IMAGE_READ_ERROR,
-                    )
-                }
-            }
-        } catch (error: RejectedExecutionException) {
-            Log.w("ScamShieldShare", "SHARE_OCR_REJECTED: ${error.message}")
-            emitShareResultOnMain(
-                seq = seq,
-                status = "error",
-                source = "image",
-                errorMessage = SHARE_IMAGE_READ_ERROR,
-            )
-        }
-    }
-
-    private fun decodeDownsampledBitmapFromUri(context: Context, uri: Uri): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val decodedBounds = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, bounds)
-                true
-            } ?: false
-        }.getOrDefault(false)
-        if (!decodedBounds || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            return null
-        }
-
-        var sampleSize = 1
-        val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
-        while (longestSide.toLong() > 4096L * sampleSize) {
-            sampleSize *= 2
-        }
-
-        for (attempt in 0..1) {
-            val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            try {
-                return context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, options)
-                }
-            } catch (_: OutOfMemoryError) {
-                sampleSize *= 2
-            } catch (_: Exception) {
-                return null
-            }
-        }
-        return null
     }
 
     private fun scanEvidence(bytes: ByteArray, result: MethodChannel.Result) {
@@ -1753,14 +1502,5 @@ class MainActivity : FlutterActivity() {
                 runOnUiThread { result.error("file", "Không đọc được tệp hoặc tệp vượt quá 5 MB.", null) }
             }
         }.start()
-    }
-
-    companion object {
-        private const val SHARE_CHECK_CHANNEL = "scamshield/share_check"
-        private const val SHARE_CHECK_EVENTS_CHANNEL = "scamshield/share_check_events"
-        private const val KEY_INITIAL_SHARE_HANDLED = "scamshield_initial_share_handled"
-        private const val SHARE_EMPTY_ERROR = "Không tìm thấy nội dung để kiểm tra từ mục đã chia sẻ."
-        private const val SHARE_IMAGE_EMPTY_OCR_ERROR = "Không đọc được nội dung chữ từ ảnh đã chia sẻ."
-        private const val SHARE_IMAGE_READ_ERROR = "Không thể đọc ảnh đã chia sẻ. Vui lòng thử lại."
     }
 }

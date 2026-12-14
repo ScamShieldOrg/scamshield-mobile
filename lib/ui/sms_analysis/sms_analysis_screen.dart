@@ -7,7 +7,7 @@ import 'package:provider/provider.dart';
 import '../../app/android_permissions.dart';
 import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
-import '../call_analysis/deferred_swipe_delete.dart';
+import '../shared/deferred_swipe_delete.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
 import '../shared/tab_content_reveal.dart';
@@ -30,21 +30,24 @@ class _PendingSmsSwipeAction {
   const _PendingSmsSwipeAction({
     required this.canonicalSender,
     required this.kind,
+    this.maxReceivedAtMs,
   });
 
   final String canonicalSender;
   final _SmsSwipeActionKind kind;
+  final int? maxReceivedAtMs;
 
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is _PendingSmsSwipeAction &&
             other.canonicalSender == canonicalSender &&
-            other.kind == kind;
+            other.kind == kind &&
+            other.maxReceivedAtMs == maxReceivedAtMs;
   }
 
   @override
-  int get hashCode => Object.hash(canonicalSender, kind);
+  int get hashCode => Object.hash(canonicalSender, kind, maxReceivedAtMs);
 }
 
 class SmsAnalysisScreen extends StatefulWidget {
@@ -77,6 +80,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   static final Map<_SmsChannelTab, int> _lastSeenTimestampByTab = {};
 
   final _searchController = TextEditingController();
+  final Map<String, int> _dismissKeyGenBySender = <String, int>{};
 
   late final DeferredSwipeDeleteController<_PendingSmsSwipeAction>
   _swipeController;
@@ -108,8 +112,14 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
       },
       onCommitDelete: (action) => action.kind == _SmsSwipeActionKind.unwatch
           ? widget.gateway.removeWatchedSender(action.canonicalSender)
-          : widget.gateway.deleteMessagesForSender(action.canonicalSender),
-      onCommitted: () => _refresh(showLoader: false),
+          : widget.gateway.deleteMessagesForSender(
+              action.canonicalSender,
+              maxReceivedAtMs: action.maxReceivedAtMs,
+            ),
+      onCommitted: () async {
+        if (!mounted) return;
+        await _refresh(showLoader: false);
+      },
       onCommitFailed: () {
         if (!mounted) return;
         _swipeController.showFeedbackSnackBar(
@@ -347,10 +357,13 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   }
 
   void _openSettingsSheet() {
-    final current = _snapshot ?? const SmsAnalysisSnapshot.empty();
+    final current = _snapshot;
+    if (current == null) return;
+    _swipeController.flushPending(hideSnackBar: true);
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       showDragHandle: true,
       builder: (_) => SmsWatcherSettingsSheet(
         initialSnapshot: current,
@@ -383,6 +396,11 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
     var current = sender;
     for (final action in _swipeController.hiddenItems) {
       if (action.canonicalSender != sender.canonicalSender) continue;
+      if (action.kind == _SmsSwipeActionKind.deleteHistory &&
+          action.maxReceivedAtMs != null &&
+          sender.latestReceivedAtMs > action.maxReceivedAtMs!) {
+        continue;
+      }
       current = switch (action.kind) {
         _SmsSwipeActionKind.unwatch => current.copyWithUnwatched(),
         _SmsSwipeActionKind.deleteHistory => current.copyWithClearedHistory(),
@@ -447,6 +465,11 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
       item: _PendingSmsSwipeAction(
         canonicalSender: sender.canonicalSender,
         kind: kind,
+        maxReceivedAtMs:
+            kind == _SmsSwipeActionKind.deleteHistory &&
+                sender.latestReceivedAtMs > 0
+            ? sender.latestReceivedAtMs
+            : null,
       ),
       message: message,
       messenger: ScaffoldMessenger.maybeOf(context),
@@ -617,7 +640,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                   IconButton.filledTonal(
                     key: const Key('sms_analysis_settings_button'),
                     tooltip: 'Cài đặt phân tích tin nhắn',
-                    onPressed: _openSettingsSheet,
+                    onPressed: _snapshot == null ? null : _openSettingsSheet,
                     icon: const Icon(Icons.settings_outlined, size: 21),
                   ),
                 ],
@@ -693,7 +716,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                                     final direction = _swipeDirectionFor(
                                       sender,
                                     );
-                                    final unwatchBg = Container(
+                                    Widget buildUnwatchBg() => Container(
                                       key: Key(
                                         'sms_swipe_unwatch_bg_${sender.canonicalSender}',
                                       ),
@@ -724,7 +747,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                                         ],
                                       ),
                                     );
-                                    final deleteBg = Container(
+                                    Widget buildDeleteBg() => Container(
                                       key: Key(
                                         'sms_swipe_delete_bg_${sender.canonicalSender}',
                                       ),
@@ -757,23 +780,30 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                                     final Widget? secondaryBackground;
                                     switch (direction) {
                                       case DismissDirection.horizontal:
-                                        primaryBackground = unwatchBg;
-                                        secondaryBackground = deleteBg;
+                                        primaryBackground = buildUnwatchBg();
+                                        secondaryBackground = buildDeleteBg();
                                       case DismissDirection.endToStart:
-                                        primaryBackground = deleteBg;
+                                        primaryBackground = buildDeleteBg();
                                         secondaryBackground = null;
                                       case DismissDirection.startToEnd:
-                                        primaryBackground = unwatchBg;
+                                        primaryBackground = buildUnwatchBg();
                                         secondaryBackground = null;
                                       default:
                                         primaryBackground =
                                             const SizedBox.shrink();
                                         secondaryBackground = null;
                                     }
+                                    final dismissGen =
+                                        _dismissKeyGenBySender[sender
+                                            .canonicalSender] ??
+                                        0;
+                                    final dismissKey = ValueKey(
+                                      dismissGen == 0
+                                          ? 'watched_sender_dismiss_${sender.canonicalSender}'
+                                          : 'watched_sender_dismiss_${sender.canonicalSender}_$dismissGen',
+                                    );
                                     return Dismissible(
-                                      key: ValueKey(
-                                        'watched_sender_dismiss_${sender.canonicalSender}',
-                                      ),
+                                      key: dismissKey,
                                       direction: direction,
                                       confirmDismiss: (swipeDir) async {
                                         final kind =
@@ -795,6 +825,19 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                                               swipeDir,
                                             );
                                         _scheduleSwipeAction(sender, kind);
+                                        final stillPresent = _filteredSenders
+                                            .any(
+                                              (entry) =>
+                                                  entry.canonicalSender ==
+                                                  sender.canonicalSender,
+                                            );
+                                        if (stillPresent && mounted) {
+                                          setState(() {
+                                            _dismissKeyGenBySender[sender
+                                                    .canonicalSender] =
+                                                dismissGen + 1;
+                                          });
+                                        }
                                       },
                                       background: primaryBackground,
                                       secondaryBackground: secondaryBackground,

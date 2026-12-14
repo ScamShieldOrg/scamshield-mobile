@@ -2,8 +2,10 @@ package com.scamshield.scamshield_mobile.notifications
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import androidx.core.app.NotificationCompat
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -14,6 +16,7 @@ import com.scamshield.scamshield_mobile.voip.AnalyzedCallRecord
 import com.scamshield.scamshield_mobile.voip.PostCallAnalysisClient
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationContent
 import com.scamshield.scamshield_mobile.voip.PostCallNotificationFormatter
+import com.scamshield.scamshield_mobile.watcher.NativeSmsBlockIntents
 import com.scamshield.scamshield_mobile.watcher.SmsAnalysisRepository
 import com.scamshield.scamshield_mobile.watcher.SmsNotificationInterval
 import com.scamshield.scamshield_mobile.watcher.WatchedSenderInput
@@ -62,6 +65,8 @@ class ScamShieldNotificationPublisherTest {
             ScamShieldNotificationCoordinator::readActiveNotifications,
         notifyPoster: (NotificationManager, String?, Int, Notification) -> Unit =
             { mgr, tag, id, notification -> mgr.notify(tag, id, notification) },
+        smsThreadIntentResolver: (Context, String) -> Intent? =
+            NativeSmsBlockIntents::resolveSmsThreadIntent,
         nmsLagWindowMs: Long = ScamShieldNotificationCoordinator.DEFAULT_NMS_LAG_WINDOW_MS,
         nmsInitialEnqueueWindowMs: Long = ScamShieldNotificationCoordinator.DEFAULT_NMS_INITIAL_ENQUEUE_WINDOW_MS,
     ): ScamShieldNotificationCoordinator {
@@ -70,9 +75,21 @@ class ScamShieldNotificationPublisherTest {
             elapsedClockMs = { elapsedClock.get() },
             activeNotificationsProvider = activeNotificationsProvider,
             notifyPoster = notifyPoster,
+            smsThreadIntentResolver = smsThreadIntentResolver,
             nmsLagWindowMs = nmsLagWindowMs,
             nmsInitialEnqueueWindowMs = nmsInitialEnqueueWindowMs,
         )
+    }
+
+    private fun registerFakeSmsAppHandler() {
+        val component = ComponentName("com.fake.messages", "com.fake.messages.ComposeActivity")
+        val shadowPm = shadowOf(context.packageManager)
+        shadowPm.addActivityIfNotPresent(component)
+        val filter = IntentFilter(Intent.ACTION_SENDTO).apply {
+            addCategory(Intent.CATEGORY_DEFAULT)
+            addDataScheme("smsto")
+        }
+        shadowPm.addIntentFilterForActivity(component, filter)
     }
 
     private fun advanceClocks(deltaMs: Long) {
@@ -859,6 +876,7 @@ class ScamShieldNotificationPublisherTest {
 
     @Test
     fun smsScamNotificationIncludesUnwatchAndNativeBlockActionsWhileAutoUnwatchedZaloAndSafeOmitThem() {
+        registerFakeSmsAppHandler()
         val coordinator = newCoordinator()
 
         // 1. SMS scam (not auto-unwatched) -> "Bỏ theo dõi" + "Chặn số"
@@ -872,6 +890,7 @@ class ScamShieldNotificationPublisherTest {
             recordId = "sms-1",
             canonicalSender = "0782513469",
             autoUnwatched = false,
+            accountKey = "user:1",
         )
         val smsNotif = manager.activeNotifications.single { it.tag == "watcher_sms:sms-1" }.notification
         assertEquals(listOf("Bỏ theo dõi", "Chặn số"), smsNotif.actions?.map { it.title.toString() })
@@ -879,11 +898,27 @@ class ScamShieldNotificationPublisherTest {
         assertEquals(NotificationActionReceiver.ACTION_UNWATCH_SMS_SENDER, unwatchIntent.action)
         assertEquals("0782513469", unwatchIntent.getStringExtra(NotificationActionReceiver.EXTRA_CANONICAL_SENDER))
         assertEquals("0782 513 469", unwatchIntent.getStringExtra(NotificationActionReceiver.EXTRA_DISPLAY_SENDER))
+        assertEquals("user:1", unwatchIntent.getStringExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY))
         assertEquals("watcher_sms:sms-1", unwatchIntent.getStringExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG))
         val blockSmsIntent = shadowOf(smsNotif.actions!![1].actionIntent).savedIntent
-        assertEquals(Intent.ACTION_VIEW, blockSmsIntent.action)
+        assertEquals(Intent.ACTION_SENDTO, blockSmsIntent.action)
         assertEquals("smsto", blockSmsIntent.data?.scheme)
-        assertEquals("+84782513469", blockSmsIntent.data?.schemeSpecificPart)
+        assertEquals("+84782513469", blockSmsIntent.data?.encodedSchemeSpecificPart)
+
+        // 1b. Alphanumeric brandname scam -> omits broken smsto: "Chặn số" button, keeps "Bỏ theo dõi"
+        coordinator.postWatcherAlert(
+            context = context,
+            sourceName = "SMS",
+            sender = "BCD QUOCGIA",
+            verdict = "SCAM_RISK",
+            summary = "Lừa đảo",
+            body = "Bấm link nhận hỗ trợ",
+            recordId = "sms-brand",
+            canonicalSender = "BCD QUOCGIA",
+            autoUnwatched = false,
+        )
+        val brandNotif = manager.activeNotifications.single { it.tag == "watcher_sms:sms-brand" }.notification
+        assertEquals(listOf("Bỏ theo dõi"), brandNotif.actions?.map { it.title.toString() })
 
         // 2. SMS scam (auto-unwatched) -> only "Chặn số", text includes auto-unwatch message
         coordinator.postWatcherAlert(
@@ -1114,6 +1149,14 @@ class ScamShieldNotificationPublisherTest {
             ).body,
         )
         assertEquals(
+            "Đã thêm vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi.",
+            PostCallNotificationFormatter.format(
+                entry = scamRecord,
+                autoBlocked = true,
+                blockReadiness = CallBlockReadiness.UNAVAILABLE,
+            ).body,
+        )
+        assertEquals(
             "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
             PostCallNotificationFormatter.format(
                 entry = scamRecord,
@@ -1157,6 +1200,11 @@ class ScamShieldNotificationPublisherTest {
                     "0977333444",
                     "Đã chặn số 0977 333 444. Cấp quyền Danh bạ trong ScamShield để chặn cả số đã lưu.",
                 ),
+                Triple(
+                    CallBlockReadiness.UNAVAILABLE,
+                    "0966555444",
+                    "Đã lưu 0966 555 444 vào danh sách chặn. Thiết bị này chưa hỗ trợ tự động chặn cuộc gọi.",
+                ),
             )
 
             for ((readiness, phone, expectedToast) in cases) {
@@ -1164,6 +1212,7 @@ class ScamShieldNotificationPublisherTest {
                 val intent = Intent(context, NotificationActionReceiver::class.java).apply {
                     action = NotificationActionReceiver.ACTION_BLOCK_CALL_NUMBER
                     putExtra(NotificationActionReceiver.EXTRA_PHONE_NUMBER, phone)
+                    putExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY, "user:1")
                 }
                 receiver.onReceive(context, intent)
                 ShadowLooper.idleMainLooper()
@@ -1174,6 +1223,187 @@ class ScamShieldNotificationPublisherTest {
         } finally {
             NotificationActionReceiver.resetExecutorForTesting()
             CallScreeningRepository.setInstanceForTesting(null)
+            callDb.close()
+        }
+    }
+
+    @Test
+    fun notificationActionReceiverRejectsStaleCrossAccountActionsAndReportsAlreadyUnwatchedHonestly() {
+        val callDb = Room.inMemoryDatabaseBuilder(context, CallScreeningDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val smsDb = Room.inMemoryDatabaseBuilder(context, SmsAnalysisDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val callRepo = CallScreeningRepository(
+            context = context,
+            database = callDb,
+            legacyPrefsName = "test_notify_xacc_call_legacy",
+            legacyAnalyzedPrefsName = "test_notify_xacc_call_v3",
+            legacyAnalyzedV2PrefsName = "test_notify_xacc_call_v2",
+        )
+        val smsRepo = SmsAnalysisRepository(database = smsDb)
+        CallScreeningRepository.setInstanceForTesting(callRepo)
+        SmsAnalysisRepository.setInstanceForTesting(smsRepo)
+        NotificationActionReceiver.actionExecutor = Executor { runnable -> runnable.run() }
+
+        try {
+            assertTrue(callRepo.setActiveAccount("user:2"))
+            assertTrue(smsRepo.setActiveAccount("user:2"))
+            smsRepo.addWatchedSenders(listOf(WatchedSenderInput("0988777666")))
+
+            val receiver = NotificationActionReceiver()
+            // Stale notification from user:1 must NOT block on user:2
+            val staleCallIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_BLOCK_CALL_NUMBER
+                putExtra(NotificationActionReceiver.EXTRA_PHONE_NUMBER, "0947979716")
+                putExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY, "user:1")
+            }
+            receiver.onReceive(context, staleCallIntent)
+            ShadowLooper.idleMainLooper()
+            assertFalse(callRepo.isNumberBlocked("0947979716", "user:2"))
+            assertEquals(
+                "Phiên đăng nhập đã thay đổi. Vui lòng thực hiện trong ScamShield.",
+                ShadowToast.getTextOfLatestToast(),
+            )
+
+            // Stale SMS unwatch from user:1 must NOT unwatch on user:2
+            val staleSmsIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_UNWATCH_SMS_SENDER
+                putExtra(NotificationActionReceiver.EXTRA_CANONICAL_SENDER, "0988777666")
+                putExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY, "user:1")
+            }
+            receiver.onReceive(context, staleSmsIntent)
+            ShadowLooper.idleMainLooper()
+            assertNotNull(smsRepo.isWatchedSmsSender("0988777666", "user:2"))
+
+            // Unwatching an already-unwatched sender on active account reports honest toast
+            val alreadyUnwatchedIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_UNWATCH_SMS_SENDER
+                putExtra(NotificationActionReceiver.EXTRA_CANONICAL_SENDER, "0911222333")
+                putExtra(NotificationActionReceiver.EXTRA_DISPLAY_SENDER, "0911 222 333")
+                putExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY, "user:2")
+            }
+            receiver.onReceive(context, alreadyUnwatchedIntent)
+            ShadowLooper.idleMainLooper()
+            assertEquals("Đầu số 0911 222 333 đã được bỏ theo dõi.", ShadowToast.getTextOfLatestToast())
+        } finally {
+            NotificationActionReceiver.resetExecutorForTesting()
+            CallScreeningRepository.setInstanceForTesting(null)
+            SmsAnalysisRepository.setInstanceForTesting(null)
+            callDb.close()
+            smsDb.close()
+        }
+    }
+
+    @Test
+    fun cancelAndRefreshGroupSummaryExcludesCancelledChildEvenUnderSimulatedNmsLag() {
+        val postedSummaryCount = mutableListOf<Int>()
+        // Simulate NMS async cancel lag: activeNotificationsProvider keeps returning the cancelled child
+        val staleChild = ActiveNotificationSnapshot(
+            tag = "post_call:lag-1",
+            id = ScamShieldNotificationPublisher.ID_POST_CALL,
+            groupKey = ScamShieldNotificationPublisher.APP_GROUP_KEY,
+            isGroupSummary = false,
+            whenMs = wallClock.get(),
+            title = "Cảnh báo cuộc gọi lừa đảo",
+            text = "body",
+            summaryLine = "Cảnh báo cuộc gọi lừa đảo",
+            blockedCount = 0,
+            postSequence = 1L,
+        )
+        val coordinator = newCoordinator(
+            activeNotificationsProvider = { listOf(staleChild) },
+            notifyPoster = { mgr, tag, id, notif ->
+                if (id == ScamShieldNotificationPublisher.ID_GROUP_SUMMARY) {
+                    postedSummaryCount.add(id)
+                }
+                mgr.notify(tag, id, notif)
+            },
+        )
+
+        coordinator.cancelAndRefreshGroupSummary(
+            context = context,
+            tag = "post_call:lag-1",
+            notificationId = ScamShieldNotificationPublisher.ID_POST_CALL,
+        )
+
+        // Because the only child was excluded despite NMS lag, group summary must NOT be re-posted
+        assertTrue(postedSummaryCount.isEmpty())
+    }
+
+    @Test
+    fun postCallAutoBlockSkipsAlreadyBlockedInvalidNumbersAndAccountMismatch() {
+        val callDb = Room.inMemoryDatabaseBuilder(context, CallScreeningDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val callRepo = CallScreeningRepository(
+            context = context,
+            database = callDb,
+            legacyPrefsName = "test_postcall_autoblock_legacy",
+            legacyAnalyzedPrefsName = "test_postcall_autoblock_v3",
+            legacyAnalyzedV2PrefsName = "test_postcall_autoblock_v2",
+        )
+        try {
+            assertTrue(callRepo.setActiveAccount("user:1"))
+            assertTrue(callRepo.setAutoBlockOnScam(true, "user:1"))
+            assertEquals(true, callRepo.setNumberBlocked("0947979716", blocked = true, accountKey = "user:1"))
+
+            // 1. Already blocked scam call must NOT report "Đã tự động chặn" again
+            val alreadyBlockedRecord = AnalyzedCallRecord(
+                id = "call-already-blocked",
+                callNumber = "0947979716",
+                direction = AnalyzedCallRecord.DIRECTION_INCOMING,
+                answeredAtMs = 100_000L,
+                endedAtMs = 120_000L,
+                durationSec = 20L,
+                filename = "scam.m4a",
+                audioUri = "content://media/1",
+                status = AnalyzedCallRecord.STATUS_COMPLETED,
+                verdict = "SCAM_RISK",
+            )
+            PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+                appContext = context,
+                accountKey = "user:1",
+                completed = alreadyBlockedRecord,
+                repository = callRepo,
+                readinessProvider = { CallBlockReadiness.READY },
+            )
+            val alreadyBlockedNotif = manager.activeNotifications.single {
+                it.tag == "post_call:call-already-blocked"
+            }.notification
+            assertEquals(
+                "Đã phân tích xong cuộc gọi. Phát hiện nguy cơ lừa đảo. Chạm để xem chi tiết.",
+                alreadyBlockedNotif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+            )
+            assertTrue(alreadyBlockedNotif.actions.isNullOrEmpty())
+
+            // 2. Invalid/Unknown caller number does not auto-block or add block action
+            val unknownRecord = alreadyBlockedRecord.copy(id = "call-unknown-num", callNumber = "Unknown")
+            PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+                appContext = context,
+                accountKey = "user:1",
+                completed = unknownRecord,
+                repository = callRepo,
+                readinessProvider = { CallBlockReadiness.READY },
+            )
+            val unknownNotif = manager.activeNotifications.single {
+                it.tag == "post_call:call-unknown-num"
+            }.notification
+            assertTrue(unknownNotif.actions.isNullOrEmpty())
+
+            // 3. Account mismatch skips both auto-block and notification
+            val otherAccRecord = alreadyBlockedRecord.copy(id = "call-other-acc", callNumber = "0988777666")
+            PostCallAnalysisClient.handleCompletedCallNotificationAndAutoBlock(
+                appContext = context,
+                accountKey = "user:2",
+                completed = otherAccRecord,
+                repository = callRepo,
+                readinessProvider = { CallBlockReadiness.READY },
+            )
+            assertFalse(callRepo.isNumberBlocked("0988777666", "user:1"))
+            assertNull(manager.activeNotifications.firstOrNull { it.tag == "post_call:call-other-acc" })
+        } finally {
             callDb.close()
         }
     }

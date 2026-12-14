@@ -77,6 +77,15 @@ interface SmsAnalysisDao {
     )
     fun getCompletedMessagesSince(accountKey: String, sinceMs: Long): List<AnalyzedSmsEntity>
 
+    @Query(
+        "SELECT * FROM analyzed_sms_messages WHERE accountKey = :accountKey AND status = 'COMPLETED' AND updatedAtMs > :sinceMs AND updatedAtMs <= :untilMs ORDER BY updatedAtMs DESC, id DESC",
+    )
+    fun getCompletedMessagesInWindow(
+        accountKey: String,
+        sinceMs: Long,
+        untilMs: Long,
+    ): List<AnalyzedSmsEntity>
+
     @Query("UPDATE sms_watcher_settings SET lastDigestAtMs = :lastDigestAtMs WHERE accountKey = :accountKey")
     fun updateLastDigestAtMs(accountKey: String, lastDigestAtMs: Long): Int
 }

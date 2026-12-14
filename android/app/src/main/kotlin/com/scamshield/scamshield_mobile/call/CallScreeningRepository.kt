@@ -396,27 +396,28 @@ class CallScreeningRepository internal constructor(
         rawNumber: String,
         blocked: Boolean,
         enableScreening: Boolean = blocked,
+        accountKey: String? = null,
     ): Boolean? {
         val trimmed = rawNumber.trim()
         val canonical = CallNumberMatcher.normalize(trimmed)
         if (canonical.isEmpty()) return null
         return try {
             ensureInitialized()
-            val accountKey = getActiveAccountKey() ?: return null
+            val resolvedAccountKey = normalizeAccountKey(accountKey ?: getActiveAccountKey()) ?: return null
             val now = clock()
             database.runInTransaction {
-                val existingSettings = dao.getSettings(accountKey)
+                val existingSettings = dao.getSettings(resolvedAccountKey)
                 val currentEnabled = existingSettings?.enabled ?: true
-                if (enableScreening && !currentEnabled) Outbox.write(database,accountKey,"SETTINGS","calls","1")
+                if (enableScreening && !currentEnabled) Outbox.write(database, resolvedAccountKey, "SETTINGS", "calls", "1")
                 val ttlDays = CallScreeningSettingsEntity.clampHistoryTtlDays(
                     existingSettings?.analyzedHistoryTtlDays
                         ?: CallScreeningSettingsEntity.DEFAULT_ANALYZED_HISTORY_TTL_DAYS,
                 )
-                Outbox.write(database,accountKey,"BLOCK",canonical,deleted=!blocked)
+                Outbox.write(database, resolvedAccountKey, "BLOCK", canonical, deleted = !blocked)
                 if (blocked) {
                     dao.upsertBlockedNumber(
                         BlockedNumberEntity(
-                            accountKey = accountKey,
+                            accountKey = resolvedAccountKey,
                             canonicalNumber = canonical,
                             rawNumber = trimmed,
                             createdAtMs = now,
@@ -424,11 +425,11 @@ class CallScreeningRepository internal constructor(
                         ),
                     )
                 } else {
-                    dao.deleteBlockedNumber(accountKey, canonical)
+                    dao.deleteBlockedNumber(resolvedAccountKey, canonical)
                 }
                 dao.upsertSettings(
                     CallScreeningSettingsEntity(
-                        accountKey = accountKey,
+                        accountKey = resolvedAccountKey,
                         enabled = if (enableScreening) true else currentEnabled,
                         analyzedHistoryTtlDays = ttlDays,
                         updatedAtMs = now,

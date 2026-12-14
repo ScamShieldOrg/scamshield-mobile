@@ -293,6 +293,8 @@ internal class ScamShieldNotificationCoordinator(
         ::readActiveNotifications,
     private val notifyPoster: (NotificationManager, String?, Int, Notification) -> Unit =
         { manager, tag, id, notification -> manager.notify(tag, id, notification) },
+    private val smsThreadIntentResolver: (Context, String) -> Intent? =
+        NativeSmsBlockIntents::resolveSmsThreadIntent,
     private val nmsLagWindowMs: Long = DEFAULT_NMS_LAG_WINDOW_MS,
     private val nmsInitialEnqueueWindowMs: Long = DEFAULT_NMS_INITIAL_ENQUEUE_WINDOW_MS,
 ) {
@@ -419,6 +421,7 @@ internal class ScamShieldNotificationCoordinator(
         content: PostCallNotificationContent,
         callNumber: String? = null,
         alreadyBlocked: Boolean = false,
+        accountKey: String? = null,
     ) {
         synchronized(lock) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -467,10 +470,14 @@ internal class ScamShieldNotificationCoordinator(
                 .addExtras(extras)
 
             val trimmedPhone = callNumber?.trim().orEmpty()
+            val trimmedAccountKey = accountKey?.trim()?.takeIf { it.isNotEmpty() }
             if (content.isAlert && !alreadyBlocked && trimmedPhone.isNotEmpty()) {
                 val blockIntent = Intent(context, NotificationActionReceiver::class.java).apply {
                     action = NotificationActionReceiver.ACTION_BLOCK_CALL_NUMBER
                     putExtra(NotificationActionReceiver.EXTRA_PHONE_NUMBER, trimmedPhone)
+                    if (trimmedAccountKey != null) {
+                        putExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY, trimmedAccountKey)
+                    }
                     putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG, tag)
                     putExtra(
                         NotificationActionReceiver.EXTRA_NOTIFICATION_ID,
@@ -525,6 +532,7 @@ internal class ScamShieldNotificationCoordinator(
         recordId: String? = null,
         canonicalSender: String? = null,
         autoUnwatched: Boolean = false,
+        accountKey: String? = null,
     ) {
         synchronized(lock) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -596,6 +604,7 @@ internal class ScamShieldNotificationCoordinator(
                 .addExtras(extras)
 
             val isSms = sourceName.trim().equals("SMS", ignoreCase = true)
+            val trimmedAccountKey = accountKey?.trim()?.takeIf { it.isNotEmpty() }
             if (content.isAlert && isSms) {
                 val trimmedCanonical = canonicalSender?.trim().orEmpty()
                 if (!autoUnwatched && trimmedCanonical.isNotEmpty()) {
@@ -606,6 +615,9 @@ internal class ScamShieldNotificationCoordinator(
                             NotificationActionReceiver.EXTRA_DISPLAY_SENDER,
                             WatcherAlertNotificationFormatter.formatSender(sender).ifEmpty { sender.trim() },
                         )
+                        if (trimmedAccountKey != null) {
+                            putExtra(NotificationActionReceiver.EXTRA_ACCOUNT_KEY, trimmedAccountKey)
+                        }
                         putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_TAG, tag)
                         putExtra(
                             NotificationActionReceiver.EXTRA_NOTIFICATION_ID,
@@ -622,7 +634,7 @@ internal class ScamShieldNotificationCoordinator(
                         NotificationCompat.Action.Builder(0, "Bỏ theo dõi", unwatchPendingIntent).build(),
                     )
                 }
-                val blockIntent = NativeSmsBlockIntents.createSmsThreadIntent(sender)
+                val blockIntent = smsThreadIntentResolver(context, sender)
                 if (blockIntent != null) {
                     val blockPendingIntent = PendingIntent.getActivity(
                         context,
@@ -753,45 +765,80 @@ internal class ScamShieldNotificationCoordinator(
         }
     }
 
+    fun cancelAndRefreshGroupSummary(
+        context: Context,
+        tag: String?,
+        notificationId: Int,
+    ) {
+        synchronized(lock) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (notificationId != 0) {
+                manager.cancel(tag, notificationId)
+            }
+            refreshGroupSummaryLocked(
+                context = context,
+                manager = manager,
+                excludedTag = tag,
+                excludedId = if (notificationId != 0) notificationId else null,
+            )
+        }
+    }
+
     fun refreshGroupSummary(context: Context) {
         synchronized(lock) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val remainingChildren = activeNotificationsProvider(manager).filter {
-                it.groupKey == ScamShieldNotificationPublisher.APP_GROUP_KEY && !it.isGroupSummary
-            }
-            if (remainingChildren.isEmpty()) {
-                manager.cancel(null, ScamShieldNotificationPublisher.ID_GROUP_SUMMARY)
-                return
-            }
-            val nowWallMs = wallClockMs()
-            val newestChild = remainingChildren.maxWithOrNull(
-                compareBy<ActiveNotificationSnapshot> { it.whenMs }
-                    .thenBy { it.postSequence },
-            )
-            val channel = when (newestChild?.id) {
-                ScamShieldNotificationPublisher.ID_BLOCKED_CALL -> ScamShieldNotificationChannel.CALL_ALERTS
-                ScamShieldNotificationPublisher.ID_POST_CALL,
-                ScamShieldNotificationPublisher.ID_HISTORY_PRUNED,
-                -> ScamShieldNotificationChannel.POST_CALL_ALERTS
-                else -> ScamShieldNotificationChannel.WATCHER_ALERTS
-            }
-            ensureChannel(manager, channel)
-            val summaryNotification = buildGroupSummaryNotificationFromEntries(
+            refreshGroupSummaryLocked(
                 context = context,
-                channel = channel,
-                entries = remainingChildren,
-                nowWallMs = nowWallMs,
+                manager = manager,
+                excludedTag = null,
+                excludedId = null,
             )
-            try {
-                notifyPoster(
-                    manager,
-                    null,
-                    ScamShieldNotificationPublisher.ID_GROUP_SUMMARY,
-                    summaryNotification,
-                )
-            } catch (_: SecurityException) {
-                Log.w(TAG, "NOTIFICATION_PERMISSION_DENIED")
-            }
+        }
+    }
+
+    private fun refreshGroupSummaryLocked(
+        context: Context,
+        manager: NotificationManager,
+        excludedTag: String?,
+        excludedId: Int?,
+    ) {
+        val remainingChildren = activeNotificationsProvider(manager).filter {
+            it.groupKey == ScamShieldNotificationPublisher.APP_GROUP_KEY &&
+                !it.isGroupSummary &&
+                !(excludedId != null && it.id == excludedId && it.tag == excludedTag)
+        }
+        if (remainingChildren.isEmpty()) {
+            manager.cancel(null, ScamShieldNotificationPublisher.ID_GROUP_SUMMARY)
+            return
+        }
+        val nowWallMs = wallClockMs()
+        val newestChild = remainingChildren.maxWithOrNull(
+            compareBy<ActiveNotificationSnapshot> { it.whenMs }
+                .thenBy { it.postSequence },
+        )
+        val channel = when (newestChild?.id) {
+            ScamShieldNotificationPublisher.ID_BLOCKED_CALL -> ScamShieldNotificationChannel.CALL_ALERTS
+            ScamShieldNotificationPublisher.ID_POST_CALL,
+            ScamShieldNotificationPublisher.ID_HISTORY_PRUNED,
+            -> ScamShieldNotificationChannel.POST_CALL_ALERTS
+            else -> ScamShieldNotificationChannel.WATCHER_ALERTS
+        }
+        ensureChannel(manager, channel)
+        val summaryNotification = buildGroupSummaryNotificationFromEntries(
+            context = context,
+            channel = channel,
+            entries = remainingChildren,
+            nowWallMs = nowWallMs,
+        )
+        try {
+            notifyPoster(
+                manager,
+                null,
+                ScamShieldNotificationPublisher.ID_GROUP_SUMMARY,
+                summaryNotification,
+            )
+        } catch (_: SecurityException) {
+            Log.w(TAG, "NOTIFICATION_PERMISSION_DENIED")
         }
     }
 
@@ -1131,6 +1178,7 @@ object ScamShieldNotificationPublisher {
         content: PostCallNotificationContent,
         callNumber: String? = null,
         alreadyBlocked: Boolean = false,
+        accountKey: String? = null,
     ) {
         coordinator.postPostCallResult(
             context = context,
@@ -1138,6 +1186,7 @@ object ScamShieldNotificationPublisher {
             content = content,
             callNumber = callNumber,
             alreadyBlocked = alreadyBlocked,
+            accountKey = accountKey,
         )
     }
 
@@ -1151,6 +1200,7 @@ object ScamShieldNotificationPublisher {
         recordId: String? = null,
         canonicalSender: String? = null,
         autoUnwatched: Boolean = false,
+        accountKey: String? = null,
     ) {
         coordinator.postWatcherAlert(
             context = context,
@@ -1162,6 +1212,7 @@ object ScamShieldNotificationPublisher {
             recordId = recordId,
             canonicalSender = canonicalSender,
             autoUnwatched = autoUnwatched,
+            accountKey = accountKey,
         )
     }
 
@@ -1173,6 +1224,14 @@ object ScamShieldNotificationPublisher {
         safeCount: Int,
     ) {
         coordinator.postSmsDigest(context, interval, totalCount, scamCount, safeCount)
+    }
+
+    fun cancelAndRefreshGroupSummary(
+        context: Context,
+        tag: String?,
+        notificationId: Int,
+    ) {
+        coordinator.cancelAndRefreshGroupSummary(context, tag, notificationId)
     }
 
     fun refreshGroupSummary(context: Context) {

@@ -21,7 +21,10 @@ abstract class SmsAnalysisGateway {
 
   Future<bool> removeWatchedSender(String canonicalSender);
 
-  Future<bool> deleteMessagesForSender(String canonicalSender);
+  Future<bool> deleteMessagesForSender(
+    String canonicalSender, {
+    int? maxReceivedAtMs,
+  });
 
   Future<bool> saveSettings({
     required bool smsEnabled,
@@ -221,10 +224,14 @@ class MethodChannelSmsAnalysisGateway implements SmsAnalysisGateway {
   }
 
   @override
-  Future<bool> deleteMessagesForSender(String canonicalSender) async {
+  Future<bool> deleteMessagesForSender(
+    String canonicalSender, {
+    int? maxReceivedAtMs,
+  }) async {
     try {
       return (await _channel.invokeMethod<bool>('deleteMessagesForSender', {
             'canonicalSender': canonicalSender,
+            'maxReceivedAtMs': ?maxReceivedAtMs,
           })) ==
           true;
     } on MissingPluginException {

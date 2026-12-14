@@ -40,6 +40,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   String? _quotaError;
   String? _scanError;
   bool _busy = false;
+  bool _checking = false;
   bool _scanning = false;
   bool _openingFollowUp = false;
   bool _shareLoading = false;
@@ -124,10 +125,11 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
         }
       case SharedCheckReady(:final id, :final source, :final text):
         final sharedText = text.trim();
-        final wasScanning = _scanning;
-        if (wasScanning) {
+        final wasChecking = _checking || _scanning;
+        if (wasChecking) {
           _sessionVersion++;
           _busy = false;
+          _checking = false;
           _scanning = false;
         }
         _shareLoading = false;
@@ -140,7 +142,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
         );
         _shareController?.acknowledge(id);
         _inputChanged();
-        if (wasScanning) {
+        if (wasChecking) {
           _refreshQuota();
         }
         _showShareSnackBar(
@@ -275,6 +277,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
+      _checking = true;
       _result = null;
       _scanError = null;
     });
@@ -338,6 +341,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       if (_isCurrent(version)) {
         setState(() {
           _busy = false;
+          _checking = false;
           _scanning = false;
         });
       }

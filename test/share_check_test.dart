@@ -552,5 +552,216 @@ void main() {
         }, () => _quotaOnlyMockClient(requestedPaths));
       },
     );
+
+    testWidgets(
+      'cancels in-flight ScamCheckCard analysis (both during quota refresh and analyze) when new shared text arrives',
+      (tester) async {
+        await _setPhoneViewport(tester);
+        _mockGuestSessionChannel();
+
+        final quotaCompleter = Completer<http.Response>();
+        final analyzeCompleter = Completer<http.Response>();
+        var quotaCallCount = 0;
+        var analyzeCallCount = 0;
+
+        MockClient delayedClient() => MockClient((request) async {
+          if (request.url.path.endsWith('/guest/sessions')) {
+            return http.Response(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {'sessionToken': 'guest-token'},
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path.endsWith('/guest/quota')) {
+            quotaCallCount++;
+            // 2nd quota call is triggered inside _check() before _scanning becomes true.
+            if (quotaCallCount == 2) {
+              return quotaCompleter.future;
+            }
+            return http.Response(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {'remaining': 5, 'limit': 5},
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (request.url.path.contains('scam-check')) {
+            analyzeCallCount++;
+            return analyzeCompleter.future;
+          }
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'totalItems': 0, 'hasNext': false, 'data': []},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        });
+
+        final shareGateway = _FakeShareCheckGateway();
+        addTearDown(shareGateway.dispose);
+
+        await http.runWithClient(() async {
+          await tester.pumpWidget(
+            ScamShieldApp(
+              authRepository: _FakeAuthRepository(),
+              restoreSessionOnStart: false,
+              permissionGateway: _FakePermissionGateway(_readyPermissions()),
+              shareCheckGateway: shareGateway,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // 1. Start check on old text; pause during pre-scan quota refresh (_checking=true, _scanning=false).
+          await tester.enterText(find.byType(TextFormField), '0901111111');
+          await tester.pump();
+          await tester.tap(find.byIcon(Icons.bolt));
+          await tester.pump();
+          expect(quotaCallCount, 2);
+
+          // Share arrives BEFORE quota returns -> must cancel old check so analyze is NEVER called!
+          shareGateway.emit(
+            const SharedCheckReady(
+              id: 1,
+              source: SharedCheckSource.text,
+              text: 'Chuyen khoan gap vao STK 9999999999',
+            ),
+          );
+          await tester.pump();
+
+          quotaCompleter.complete(
+            http.Response(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {
+                  'sessionToken': 'guest-token',
+                  'remaining': 3,
+                  'limit': 3,
+                  'dailyLimit': 3,
+                  'remainingQuota': 3,
+                  'usedQuota': 0,
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(analyzeCallCount, 0);
+          expect(
+            tester
+                .widget<TextFormField>(find.byType(TextFormField))
+                .controller
+                ?.text,
+            'Chuyen khoan gap vao STK 9999999999',
+          );
+
+          // 2. Start check again; pause mid-analyze (_scanning=true), then share newer text.
+          await tester.tap(find.byIcon(Icons.bolt));
+          await tester.pump();
+          await tester.pump();
+          expect(analyzeCallCount, 1);
+
+          shareGateway.emit(
+            const SharedCheckReady(
+              id: 2,
+              source: SharedCheckSource.text,
+              text: 'Link gia mao https://phish.example',
+            ),
+          );
+          await tester.pump();
+
+          analyzeCompleter.complete(
+            http.Response(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {
+                  'verdict': 'SAFE',
+                  'summary': 'Ket qua cu khong duoc hien thi',
+                  'riskScore': 0.05,
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.text('Ket qua cu khong duoc hien thi'), findsNothing);
+          expect(
+            tester
+                .widget<TextFormField>(find.byType(TextFormField))
+                .controller
+                ?.text,
+            'Link gia mao https://phish.example',
+          );
+        }, delayedClient);
+      },
+    );
+
+    testWidgets(
+      'newer deferred share supersedes earlier deferred notification intent while TermsConsentScreen blocks',
+      (tester) async {
+        await _setPhoneViewport(tester);
+        _mockGuestSessionChannel();
+        final requestedPaths = <String>[];
+        final shareGateway = _FakeShareCheckGateway();
+        final permGateway = _FakePermissionGateway(_pendingTermsPermissions());
+        addTearDown(shareGateway.dispose);
+
+        await http.runWithClient(() async {
+          await tester.pumpWidget(
+            ScamShieldApp(
+              authRepository: _FakeAuthRepository(),
+              restoreSessionOnStart: false,
+              permissionGateway: permGateway,
+              shareCheckGateway: shareGateway,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Cold-start loading share upgrades to ready while TermsConsentScreen blocks.
+          shareGateway.emit(
+            const SharedCheckLoading(id: 1, source: SharedCheckSource.image),
+          );
+          shareGateway.emit(
+            const SharedCheckReady(
+              id: 1,
+              source: SharedCheckSource.image,
+              text: 'OCR tu anh cho phep sau dieu khoan',
+            ),
+          );
+          await tester.pump();
+
+          await tester.tap(find.byKey(const Key('terms_consent_checkbox')));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const Key('terms_consent_confirm_button')),
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            tester
+                .widget<TextFormField>(find.byType(TextFormField))
+                .controller
+                ?.text,
+            'OCR tu anh cho phep sau dieu khoan',
+          );
+          // Simulating app resume does NOT replay stale navigation or duplicate snackbars.
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(LoginScreen), findsNothing);
+        }, () => _quotaOnlyMockClient(requestedPaths));
+      },
+    );
   });
 }

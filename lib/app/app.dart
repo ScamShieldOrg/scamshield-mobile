@@ -29,6 +29,38 @@ import '../data/services/dispute_api_service.dart';
 import '../data/services/my_reports_api_service.dart';
 import '../data/services/user_quota_api_service.dart';
 
+sealed class _DeferredLaunchAction {
+  const _DeferredLaunchAction();
+}
+
+final class _DeferredOpenCallDetail extends _DeferredLaunchAction {
+  const _DeferredOpenCallDetail(this.recordId);
+
+  final String recordId;
+}
+
+final class _DeferredOpenSmsDetail extends _DeferredLaunchAction {
+  const _DeferredOpenSmsDetail(this.recordId);
+
+  final String recordId;
+}
+
+final class _DeferredOpenSmsAnalysis extends _DeferredLaunchAction {
+  const _DeferredOpenSmsAnalysis();
+}
+
+final class _DeferredOpenBlockedHistory extends _DeferredLaunchAction {
+  const _DeferredOpenBlockedHistory(this.request);
+
+  final PendingBlockedHistoryRequest request;
+}
+
+final class _DeferredShareEvent extends _DeferredLaunchAction {
+  const _DeferredShareEvent(this.event);
+
+  final SharedCheckEvent event;
+}
+
 class ScamShieldApp extends StatefulWidget {
   const ScamShieldApp({
     super.key,
@@ -101,18 +133,10 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   StreamSubscription<String>? _callEventSub;
   StreamSubscription<String>? _smsEventSub;
   StreamSubscription<SharedCheckEvent>? _shareEventSub;
-  String? _deferredOpenCallRecordId;
-  String? _deferredOpenSmsRecordId;
-  bool _deferredOpenSmsAnalysis = false;
-  PendingBlockedHistoryRequest? _deferredOpenBlockedHistory;
-  SharedCheckEvent? _deferredShareEvent;
+  _DeferredLaunchAction? _deferredLaunchAction;
   Future<void>? _authInitFuture;
   bool _redirectingToLogin = false;
-  bool _openingDeferredCallDetail = false;
-  bool _openingDeferredSmsDetail = false;
-  bool _openingDeferredSmsAnalysis = false;
-  bool _openingDeferredBlockedHistory = false;
-  bool _applyingDeferredShare = false;
+  bool _replayingDeferredAction = false;
   bool _openingBlockedHistory = false;
   bool _openingSmsAnalysis = false;
   bool _hasSyncedCallAuth = false;
@@ -263,66 +287,32 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   void _onPermissionStateChanged() {
-    if (_isPermissionGateBlocking) return;
-    if (_deferredShareEvent != null) {
-      _replayDeferredShareIfReady();
-      return;
-    }
-    final pendingCallId = _deferredOpenCallRecordId;
-    if (pendingCallId != null && pendingCallId.isNotEmpty) {
-      _deferredOpenCallRecordId = null;
-      _openingDeferredCallDetail = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        try {
-          if (mounted) {
-            await _openCallDetailById(pendingCallId);
-          }
-        } finally {
-          _openingDeferredCallDetail = false;
-        }
-      });
-      return;
-    }
-    final pendingSmsId = _deferredOpenSmsRecordId;
-    if (pendingSmsId != null && pendingSmsId.isNotEmpty) {
-      _deferredOpenSmsRecordId = null;
-      _openingDeferredSmsDetail = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        try {
-          if (mounted) {
-            await _openSmsDetailById(pendingSmsId);
-          }
-        } finally {
-          _openingDeferredSmsDetail = false;
-        }
-      });
-      return;
-    }
-    if (_deferredOpenSmsAnalysis) {
-      _deferredOpenSmsAnalysis = false;
-      _openingDeferredSmsAnalysis = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        try {
-          if (mounted) {
-            await _openSmsAnalysisScreen();
-          }
-        } finally {
-          _openingDeferredSmsAnalysis = false;
-        }
-      });
-      return;
-    }
-    final pendingBlocked = _deferredOpenBlockedHistory;
-    if (pendingBlocked == null) return;
-    _deferredOpenBlockedHistory = null;
-    _openingDeferredBlockedHistory = true;
+    _replayDeferredLaunchActionIfReady();
+  }
+
+  void _replayDeferredLaunchActionIfReady() {
+    if (_isPermissionGateBlocking || _redirectingToLogin) return;
+    final pending = _deferredLaunchAction;
+    if (pending == null) return;
+    _deferredLaunchAction = null;
+    _replayingDeferredAction = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
-        if (mounted) {
-          await _openBlockedCallHistory(pendingBlocked);
+        if (!mounted) return;
+        switch (pending) {
+          case _DeferredShareEvent(:final event):
+            _applyShareCheckEvent(event);
+          case _DeferredOpenCallDetail(:final recordId):
+            await _openCallDetailById(recordId);
+          case _DeferredOpenSmsDetail(:final recordId):
+            await _openSmsDetailById(recordId);
+          case _DeferredOpenSmsAnalysis():
+            await _openSmsAnalysisScreen();
+          case _DeferredOpenBlockedHistory(:final request):
+            await _openBlockedCallHistory(request);
         }
       } finally {
-        _openingDeferredBlockedHistory = false;
+        _replayingDeferredAction = false;
       }
     });
   }
@@ -364,41 +354,13 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     } finally {
       if (mounted) {
         setState(() => _redirectingToLogin = false);
-        _replayDeferredShareIfReady();
+        _replayDeferredLaunchActionIfReady();
       }
     }
   }
 
-  void _replayDeferredShareIfReady() {
-    if (_isPermissionGateBlocking || _redirectingToLogin) return;
-    final pendingShare = _deferredShareEvent;
-    if (pendingShare == null) return;
-    _deferredShareEvent = null;
-    _applyingDeferredShare = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      try {
-        if (mounted) {
-          _applyShareCheckEvent(pendingShare);
-        }
-      } finally {
-        _applyingDeferredShare = false;
-      }
-    });
-  }
-
   bool _hasPendingDeferredNavigation() =>
-      (_deferredOpenCallRecordId != null &&
-          _deferredOpenCallRecordId!.isNotEmpty) ||
-      _openingDeferredCallDetail ||
-      (_deferredOpenSmsRecordId != null &&
-          _deferredOpenSmsRecordId!.isNotEmpty) ||
-      _openingDeferredSmsDetail ||
-      _deferredOpenSmsAnalysis ||
-      _openingDeferredSmsAnalysis ||
-      _deferredOpenBlockedHistory != null ||
-      _openingDeferredBlockedHistory ||
-      _deferredShareEvent != null ||
-      _applyingDeferredShare;
+      _deferredLaunchAction != null || _replayingDeferredAction;
 
   void _subscribeShareCheckEvents() {
     _shareEventSub = widget.shareCheckGateway.events.listen(
@@ -420,13 +382,17 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   void _handleShareCheckEvent(SharedCheckEvent event) {
     if (!mounted) return;
     if (_isPermissionGateBlocking || _redirectingToLogin) {
-      final deferred = _deferredShareEvent;
-      if (deferred == null ||
-          event.id > deferred.id ||
-          (event.id == deferred.id &&
-              deferred is SharedCheckLoading &&
-              event is! SharedCheckLoading)) {
-        _deferredShareEvent = event;
+      final current = _deferredLaunchAction;
+      if (current is _DeferredShareEvent) {
+        final deferred = current.event;
+        if (event.id > deferred.id ||
+            (event.id == deferred.id &&
+                deferred is SharedCheckLoading &&
+                event is! SharedCheckLoading)) {
+          _deferredLaunchAction = _DeferredShareEvent(event);
+        }
+      } else {
+        _deferredLaunchAction = _DeferredShareEvent(event);
       }
       return;
     }
@@ -488,7 +454,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     PendingBlockedHistoryRequest request,
   ) async {
     if (_isPermissionGateBlocking) {
-      _deferredOpenBlockedHistory = request;
+      _deferredLaunchAction = _DeferredOpenBlockedHistory(request);
       return;
     }
     if (_openingBlockedHistory) {
@@ -520,7 +486,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       return;
     }
     if (_isPermissionGateBlocking) {
-      _deferredOpenCallRecordId = recordId;
+      _deferredLaunchAction = _DeferredOpenCallDetail(recordId);
       return;
     }
     if (!_activeCallDetailIds.add(recordId)) {
@@ -600,7 +566,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
 
   Future<void> _openSmsAnalysisScreen() async {
     if (_isPermissionGateBlocking) {
-      _deferredOpenSmsAnalysis = true;
+      _deferredLaunchAction = const _DeferredOpenSmsAnalysis();
       return;
     }
     if (_openingSmsAnalysis) {
@@ -653,7 +619,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       return;
     }
     if (_isPermissionGateBlocking) {
-      _deferredOpenSmsRecordId = recordId;
+      _deferredLaunchAction = _DeferredOpenSmsDetail(recordId);
       return;
     }
     if (!_activeSmsDetailIds.add(recordId)) {

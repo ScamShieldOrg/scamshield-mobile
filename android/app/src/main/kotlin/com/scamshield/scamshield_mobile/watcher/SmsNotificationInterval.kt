@@ -12,5 +12,21 @@ enum class SmsNotificationInterval(val minutes: Int, val labelVi: String) {
     companion object {
         fun fromMinutes(minutes: Int?): SmsNotificationInterval =
             entries.firstOrNull { it.minutes == minutes } ?: ALL
+
+        fun resolveNextLastDigestAtMs(
+            oldIntervalMinutes: Int?,
+            newIntervalMinutes: Int,
+            oldLastDigestAtMs: Long,
+            nowMs: Long,
+        ): Long {
+            val oldInterval = fromMinutes(oldIntervalMinutes)
+            val nextInterval = fromMinutes(newIntervalMinutes)
+            return when {
+                !nextInterval.isDigest -> 0L
+                !oldInterval.isDigest -> nowMs
+                oldLastDigestAtMs > 0L -> oldLastDigestAtMs
+                else -> nowMs
+            }
+        }
     }
 }

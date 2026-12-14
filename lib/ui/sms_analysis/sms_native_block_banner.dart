@@ -1,9 +1,48 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
+import 'sms_analysis_channel.dart';
 
 const kSmsNativeBlockUnavailableMessage =
     'Không thể mở ứng dụng Tin nhắn mặc định trên thiết bị này.';
+
+Future<void> openNativeSmsBlockWithFeedback({
+  required BuildContext context,
+  required SmsAnalysisGateway gateway,
+  required String rawSender,
+  required String canonicalSender,
+  required ValueChanged<bool> setBusy,
+  required bool Function() isMounted,
+}) async {
+  final target = rawSender.trim().isNotEmpty
+      ? rawSender.trim()
+      : canonicalSender.trim();
+  if (target.isEmpty) {
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text(kSmsNativeBlockUnavailableMessage)),
+      );
+    return;
+  }
+  setBusy(true);
+  var opened = false;
+  try {
+    opened = await gateway.openNativeSmsBlock(target);
+  } catch (_) {
+    opened = false;
+  } finally {
+    if (isMounted()) {
+      setBusy(false);
+    }
+  }
+  if (!isMounted() || opened || !context.mounted) return;
+  ScaffoldMessenger.maybeOf(context)
+    ?..hideCurrentSnackBar()
+    ..showSnackBar(
+      const SnackBar(content: Text(kSmsNativeBlockUnavailableMessage)),
+    );
+}
 
 class SmsNativeBlockBanner extends StatelessWidget {
   const SmsNativeBlockBanner({

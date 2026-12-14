@@ -54,6 +54,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
     this.pendingOpenBlockedHistory,
     this.callScreeningRoleAvailable = true,
     this.callScreeningRoleHeld = true,
+    this.callScreeningEnabled = true,
     this.grantScreeningRoleOnRequest = true,
     this.callRedirectionRoleAvailable = true,
     this.callRedirectionRoleHeld = true,
@@ -96,7 +97,7 @@ class _FakeCallAnalysisGateway implements CallAnalysisGateway {
   bool callRedirectionRoleHeld;
   bool clearBlockedHistoryResult;
   bool failNextGetStatus = false;
-  bool callScreeningEnabled = true;
+  bool callScreeningEnabled;
   bool contactsPermissionGranted;
   bool grantContactsOnRequest;
   bool grantScreeningRoleOnRequest;
@@ -4550,6 +4551,135 @@ void main() {
         findsNothing,
       );
       expect(find.text('Đang chặn tự động'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'CallAnalysisSettingsSheet renders without overflow under 300px keyboard inset on 640px viewport and refreshes contacts permission on resume',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewInsets();
+      });
+
+      final gateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        autoBlockOnScam: true,
+        callScreeningRoleHeld: true,
+        contactsPermissionGranted: false,
+      );
+      addTearDown(gateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Simulate keyboard open (300px bottom inset) on compact 640px screen.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.tap(find.byKey(const Key('call_analysis_settings_button')));
+      await tester.pumpAndSettle();
+
+      // Must render cleanly with zero RenderFlex overflow.
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('call_settings_missing_contacts_warning')),
+        findsOneWidget,
+      );
+      expect(find.text('Danh bạ: Thiếu'), findsOneWidget);
+
+      // User grants READ_CONTACTS in Android Settings and resumes app.
+      gateway.contactsPermissionGranted = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('call_settings_missing_contacts_warning')),
+        findsNothing,
+      );
+      expect(find.text('Danh bạ: OK'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet shows honest message without dead-end CTA on unsupported device',
+    (tester) async {
+      final unsupportedGateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0999888777'],
+        callScreeningRoleAvailable: false,
+        callScreeningRoleHeld: false,
+      );
+      addTearDown(unsupportedGateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: unsupportedGateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('call_analysis_blocked_history_fab')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'Thiết bị này chưa hỗ trợ dịch vụ chặn cuộc gọi tự động của Android.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('blacklist_grant_screening_button')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'BlockedCallsHistorySheet re-enables call screening when role is held but screening is disabled',
+    (tester) async {
+      final disabledGateway = _FakeCallAnalysisGateway(
+        initialCalls: const [],
+        blacklist: const ['0999888777'],
+        callScreeningRoleAvailable: true,
+        callScreeningRoleHeld: true,
+        callScreeningEnabled: false,
+      );
+      addTearDown(disabledGateway.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: CallAnalysisScreen(gateway: disabledGateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('call_analysis_blocked_history_fab')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('blocked_sheet_tab_blacklist')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Bật lại chặn cuộc gọi'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const Key('blacklist_grant_screening_button')),
+      );
+      await tester.pumpAndSettle();
+      expect(disabledGateway.roleRequestCount, 0);
+      expect(disabledGateway.callScreeningEnabled, isTrue);
     },
   );
 }
