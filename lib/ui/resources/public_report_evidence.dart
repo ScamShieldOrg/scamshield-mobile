@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/theme/app_theme.dart';
 import '../../data/repositories/resource_repository.dart';
 
 class PublicReportEvidence extends StatefulWidget {
@@ -203,11 +204,19 @@ class _EvidencePrivacyNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final foreground = theme.colorScheme.onSurface;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: colors.secondaryContainer,
+        color: isDark
+            ? AppTheme.accentAmber.withAlpha(32)
+            : Colors.amber.shade50,
+        border: Border.all(
+          color: isDark
+              ? AppTheme.accentAmber.withAlpha(88)
+              : Colors.amber.shade200,
+        ),
         borderRadius: BorderRadius.circular(12),
       ),
       child: Row(
@@ -216,14 +225,14 @@ class _EvidencePrivacyNotice extends StatelessWidget {
           Icon(
             Icons.lock_outline_rounded,
             size: 20,
-            color: colors.onSecondaryContainer,
+            color: isDark ? Colors.amber.shade200 : const Color(0xFF795400),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
               'Một số thông tin nhạy cảm có thể bị che để bảo vệ quyền riêng tư của người báo cáo.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colors.onSecondaryContainer,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: foreground,
                 height: 1.4,
               ),
             ),

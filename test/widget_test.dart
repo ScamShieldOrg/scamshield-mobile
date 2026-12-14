@@ -1,6 +1,6 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scamshield_mobile/main.dart' as app;
+import 'package:scamshield_mobile/ui/shared/scamshield_logo.dart';
 
 void main() {
   testWidgets('launches the ScamShield home screen', (tester) async {
@@ -8,6 +8,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('ScamShield'), findsOneWidget);
-    expect(find.byIcon(Icons.verified_user_outlined), findsOneWidget);
+    expect(find.byType(ScamShieldLogo), findsOneWidget);
   });
 }

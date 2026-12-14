@@ -1,0 +1,288 @@
+[CmdletBinding()]
+param(
+    [string]$SourcePath = 'C:\Users\USER\Downloads\scamshield_logo.png',
+    [string]$RepoRoot = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
+    $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+} else {
+    $RepoRoot = (Resolve-Path $RepoRoot).Path
+}
+
+if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
+    throw "Source logo file not found: $SourcePath"
+}
+
+Add-Type -AssemblyName System.Drawing
+
+if (-not ('ScamShieldBrandIconImaging' -as [type])) {
+    Add-Type -ReferencedAssemblies 'System.Drawing' -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+public static class ScamShieldBrandIconImaging
+{
+    public static Rectangle MeasureAlphaBounds(Bitmap source, byte alphaThreshold)
+    {
+        int width = source.Width;
+        int height = source.Height;
+        Bitmap argb = source.PixelFormat == PixelFormat.Format32bppArgb
+            ? source
+            : source.Clone(new Rectangle(0, 0, width, height), PixelFormat.Format32bppArgb);
+        bool cloned = !ReferenceEquals(argb, source);
+
+        try
+        {
+            BitmapData data = argb.LockBits(
+                new Rectangle(0, 0, width, height),
+                ImageLockMode.ReadOnly,
+                PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = data.Stride;
+                int byteCount = Math.Abs(stride) * height;
+                byte[] buffer = new byte[byteCount];
+                Marshal.Copy(data.Scan0, buffer, 0, byteCount);
+
+                int minX = width;
+                int minY = height;
+                int maxX = -1;
+                int maxY = -1;
+
+                for (int y = 0; y < height; y++)
+                {
+                    int rowOffset = y * stride;
+                    for (int x = 0; x < width; x++)
+                    {
+                        byte alpha = buffer[rowOffset + (x * 4) + 3];
+                        if (alpha > alphaThreshold)
+                        {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+
+                if (maxX < minX || maxY < minY)
+                {
+                    throw new InvalidOperationException(
+                        string.Format("No visible pixels found with alpha > {0}.", alphaThreshold));
+                }
+
+                return Rectangle.FromLTRB(minX, minY, maxX + 1, maxY + 1);
+            }
+            finally
+            {
+                argb.UnlockBits(data);
+            }
+        }
+        finally
+        {
+            if (cloned)
+            {
+                argb.Dispose();
+            }
+        }
+    }
+
+    public static void RenderIcon(
+        Bitmap source,
+        Rectangle srcBounds,
+        int size,
+        double fillRatio,
+        string mode,
+        string backgroundHex,
+        string outputPath)
+    {
+        PixelFormat targetFormat;
+        if (mode == "SolidBackground")
+        {
+            targetFormat = PixelFormat.Format24bppRgb;
+        }
+        else if (mode == "Transparent" || mode == "MonochromeWhite")
+        {
+            targetFormat = PixelFormat.Format32bppArgb;
+        }
+        else
+        {
+            throw new ArgumentException("Unsupported render mode: " + mode, "mode");
+        }
+
+        double maxDim = Math.Max(srcBounds.Width, srcBounds.Height);
+        double scale = (size * fillRatio) / maxDim;
+        float destWidth = (float)(srcBounds.Width * scale);
+        float destHeight = (float)(srcBounds.Height * scale);
+        float destX = (float)((size - destWidth) / 2.0);
+        float destY = (float)((size - destHeight) / 2.0);
+        RectangleF destRect = new RectangleF(destX, destY, destWidth, destHeight);
+        RectangleF srcRect = new RectangleF(srcBounds.X, srcBounds.Y, srcBounds.Width, srcBounds.Height);
+
+        using (Bitmap canvas = new Bitmap(size, size, targetFormat))
+        {
+            using (Graphics graphics = Graphics.FromImage(canvas))
+            {
+                graphics.CompositingQuality = CompositingQuality.HighQuality;
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.SmoothingMode = SmoothingMode.HighQuality;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+                if (mode == "SolidBackground")
+                {
+                    Color bg = ColorTranslator.FromHtml(string.IsNullOrEmpty(backgroundHex) ? "#FFFFFF" : backgroundHex);
+                    graphics.Clear(bg);
+                    graphics.CompositingMode = CompositingMode.SourceOver;
+                }
+                else
+                {
+                    graphics.Clear(Color.Transparent);
+                    graphics.CompositingMode = CompositingMode.SourceOver;
+                }
+
+                graphics.DrawImage(source, destRect, srcRect, GraphicsUnit.Pixel);
+            }
+
+            if (mode == "MonochromeWhite")
+            {
+                ConvertToMonochromeWhite(canvas);
+            }
+
+            canvas.Save(outputPath, ImageFormat.Png);
+        }
+    }
+
+    private static void ConvertToMonochromeWhite(Bitmap bitmap)
+    {
+        int width = bitmap.Width;
+        int height = bitmap.Height;
+        BitmapData data = bitmap.LockBits(
+            new Rectangle(0, 0, width, height),
+            ImageLockMode.ReadWrite,
+            PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = data.Stride;
+            int byteCount = Math.Abs(stride) * height;
+            byte[] buffer = new byte[byteCount];
+            Marshal.Copy(data.Scan0, buffer, 0, byteCount);
+
+            for (int y = 0; y < height; y++)
+            {
+                int rowOffset = y * stride;
+                for (int x = 0; x < width; x++)
+                {
+                    int idx = rowOffset + (x * 4);
+                    buffer[idx] = 255;
+                    buffer[idx + 1] = 255;
+                    buffer[idx + 2] = 255;
+                }
+            }
+
+            Marshal.Copy(buffer, 0, data.Scan0, byteCount);
+        }
+        finally
+        {
+            bitmap.UnlockBits(data);
+        }
+    }
+}
+'@
+}
+
+$Specs = @(
+    # 1. Flutter in-app asset
+    @{ Path = 'assets/images/scamshield_logo.png'; Size = 512; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+
+    # 2. Android legacy launcher icons (5 densities)
+    @{ Path = 'android/app/src/main/res/mipmap-mdpi/ic_launcher.png'; Size = 48; FillRatio = 0.90; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-hdpi/ic_launcher.png'; Size = 72; FillRatio = 0.90; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-xhdpi/ic_launcher.png'; Size = 96; FillRatio = 0.90; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png'; Size = 144; FillRatio = 0.90; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png'; Size = 192; FillRatio = 0.90; Mode = 'Transparent'; BackgroundHex = $null }
+
+    # 3. Android API 26+ adaptive icon foregrounds (5 densities)
+    @{ Path = 'android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png'; Size = 108; FillRatio = 0.60; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png'; Size = 162; FillRatio = 0.60; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png'; Size = 216; FillRatio = 0.60; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png'; Size = 324; FillRatio = 0.60; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png'; Size = 432; FillRatio = 0.60; Mode = 'Transparent'; BackgroundHex = $null }
+
+    # 4. Android notification small icons (monochrome white silhouette, 5 densities)
+    @{ Path = 'android/app/src/main/res/drawable-mdpi/ic_stat_scamshield.png'; Size = 24; FillRatio = 0.90; Mode = 'MonochromeWhite'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-hdpi/ic_stat_scamshield.png'; Size = 36; FillRatio = 0.90; Mode = 'MonochromeWhite'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xhdpi/ic_stat_scamshield.png'; Size = 48; FillRatio = 0.90; Mode = 'MonochromeWhite'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xxhdpi/ic_stat_scamshield.png'; Size = 72; FillRatio = 0.90; Mode = 'MonochromeWhite'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xxxhdpi/ic_stat_scamshield.png'; Size = 96; FillRatio = 0.90; Mode = 'MonochromeWhite'; BackgroundHex = $null }
+
+    # 5. Android notification large icon
+    @{ Path = 'android/app/src/main/res/drawable-nodpi/ic_notification_logo.png'; Size = 192; FillRatio = 0.92; Mode = 'Transparent'; BackgroundHex = $null }
+
+    # 6. iOS AppIcon.appiconset (all 15 PNGs, opaque white background, Format24bppRgb)
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@1x.png'; Size = 20; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@2x.png'; Size = 40; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@3x.png'; Size = 60; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-29x29@1x.png'; Size = 29; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-29x29@2x.png'; Size = 58; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-29x29@3x.png'; Size = 87; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-40x40@1x.png'; Size = 40; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-40x40@2x.png'; Size = 80; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-40x40@3x.png'; Size = 120; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-60x60@2x.png'; Size = 120; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-60x60@3x.png'; Size = 180; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-76x76@1x.png'; Size = 76; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-76x76@2x.png'; Size = 152; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-83.5x83.5@2x.png'; Size = 167; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+    @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png'; Size = 1024; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
+)
+
+$sourceBitmap = [System.Drawing.Bitmap]::new($SourcePath)
+try {
+    $bounds = [ScamShieldBrandIconImaging]::MeasureAlphaBounds($sourceBitmap, [byte]5)
+    Write-Host ("Source: {0} ({1}x{2}, {3})" -f $SourcePath, $sourceBitmap.Width, $sourceBitmap.Height, $sourceBitmap.PixelFormat)
+    Write-Host ("Opaque bounds (alpha > 5): x={0}..{1}, y={2}..{3} ({4}x{5})" -f $bounds.Left, ($bounds.Right - 1), $bounds.Top, ($bounds.Bottom - 1), $bounds.Width, $bounds.Height)
+
+    $generatedCount = 0
+    foreach ($spec in $Specs) {
+        $relPath = $spec.Path
+        $targetPath = Join-Path $RepoRoot ($relPath -replace '/', '\')
+        $parentDir = Split-Path -Parent $targetPath
+        if (-not (Test-Path -LiteralPath $parentDir)) {
+            [void](New-Item -ItemType Directory -Path $parentDir -Force)
+        }
+
+        $tempPath = "$targetPath.tmp.png"
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force
+        }
+
+        try {
+            [ScamShieldBrandIconImaging]::RenderIcon(
+                $sourceBitmap,
+                $bounds,
+                [int]$spec.Size,
+                [double]$spec.FillRatio,
+                [string]$spec.Mode,
+                [string]$spec.BackgroundHex,
+                $tempPath
+            )
+            Move-Item -LiteralPath $tempPath -Destination $targetPath -Force
+            $generatedCount++
+        } finally {
+            if (Test-Path -LiteralPath $tempPath) {
+                Remove-Item -LiteralPath $tempPath -Force
+            }
+        }
+    }
+
+    Write-Host ("Generated {0} icon assets." -f $generatedCount)
+} finally {
+    $sourceBitmap.Dispose()
+}

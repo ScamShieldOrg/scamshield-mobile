@@ -7,16 +7,19 @@ import 'package:http/http.dart' as http;
 import '../../core/config/api_config.dart';
 import '../models/api_exception.dart';
 import '../models/my_report_models.dart';
+import 'session_request.dart';
 
 class MyReportsApiService {
   MyReportsApiService({
     http.Client? client,
+    this.resolveToken,
     String? baseUrl,
     this.timeout = const Duration(seconds: 20),
   }) : _client = client ?? http.Client(),
        _baseUrl = baseUrl;
 
   final http.Client _client;
+  final SessionTokenResolver? resolveToken;
   final String? _baseUrl;
   final Duration timeout;
 
@@ -101,8 +104,9 @@ class MyReportsApiService {
       baseUrlOverride: _baseUrl,
     ).replace(queryParameters: query);
 
-    final response = await _send(
-      () => _client.get(uri, headers: _authHeaders(accessToken)),
+    final response = await _sendAuthenticated(
+      accessToken,
+      (token) => _client.get(uri, headers: _authHeaders(token)),
     );
     final body = _parseResponse(
       response,
@@ -156,13 +160,11 @@ class MyReportsApiService {
       payloadMap['evidences'] = evidences.map((e) => e.toUpdateJson()).toList();
     }
     final payload = jsonEncode(payloadMap);
-    final response = await _send(
-      () => _client.put(
+    final response = await _sendAuthenticated(
+      accessToken,
+      (token) => _client.put(
         uri,
-        headers: {
-          ..._authHeaders(accessToken),
-          'Content-Type': 'application/json',
-        },
+        headers: {..._authHeaders(token), 'Content-Type': 'application/json'},
         body: payload,
       ),
     );
@@ -187,8 +189,9 @@ class MyReportsApiService {
       '/user/reports/$id/evidence/$evidenceId/original',
       baseUrlOverride: _baseUrl,
     );
-    final response = await _send(
-      () => _client.put(uri, headers: _authHeaders(accessToken)),
+    final response = await _sendAuthenticated(
+      accessToken,
+      (token) => _client.put(uri, headers: _authHeaders(token)),
     );
     final data = _parseResponse(
       response,
@@ -233,13 +236,11 @@ class MyReportsApiService {
       '/reports/presigned-url',
       baseUrlOverride: _baseUrl,
     );
-    final presignResponse = await _send(
-      () => _client.post(
+    final presignResponse = await _sendAuthenticated(
+      accessToken,
+      (token) => _client.post(
         presignUri,
-        headers: {
-          ..._authHeaders(accessToken),
-          'Content-Type': 'application/json',
-        },
+        headers: {..._authHeaders(token), 'Content-Type': 'application/json'},
         body: jsonEncode({'fileName': fileName, 'contentType': contentType}),
       ),
     );
@@ -286,8 +287,9 @@ class MyReportsApiService {
       '/user/reports/$id',
       baseUrlOverride: _baseUrl,
     );
-    final response = await _send(
-      () => _client.delete(uri, headers: _authHeaders(accessToken)),
+    final response = await _sendAuthenticated(
+      accessToken,
+      (token) => _client.delete(uri, headers: _authHeaders(token)),
     );
     _parseResponse(response, fallback: 'Không thể thu hồi báo cáo.');
   }
@@ -299,8 +301,9 @@ class MyReportsApiService {
 
   Future<dynamic> _getData(String path, String accessToken) async {
     final uri = ApiConfig.resolve(path, baseUrlOverride: _baseUrl);
-    final response = await _send(
-      () => _client.get(uri, headers: _authHeaders(accessToken)),
+    final response = await _sendAuthenticated(
+      accessToken,
+      (token) => _client.get(uri, headers: _authHeaders(token)),
     );
     final body = _parseResponse(
       response,
@@ -308,6 +311,15 @@ class MyReportsApiService {
     );
     return body['data'];
   }
+
+  Future<http.Response> _sendAuthenticated(
+    String accessToken,
+    Future<http.Response> Function(String token) request,
+  ) => sendSessionRequest(
+    resolveToken,
+    accessToken,
+    (token) => _send(() => request(token)),
+  );
 
   Future<http.Response> _send(
     Future<http.Response> Function() request, {

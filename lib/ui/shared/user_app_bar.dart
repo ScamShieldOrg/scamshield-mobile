@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/auth_user.dart';
+import 'scamshield_logo.dart';
 
 class UserAppBar extends StatelessWidget implements PreferredSizeWidget {
   const UserAppBar({
@@ -53,8 +54,8 @@ class UserAppBar extends StatelessWidget implements PreferredSizeWidget {
       title: const Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.shield_outlined, color: AppTheme.navy, size: 22),
-          SizedBox(width: 7),
+          ScamShieldLogo(size: 26),
+          SizedBox(width: 8),
           Flexible(
             child: Text(
               'ScamShield',

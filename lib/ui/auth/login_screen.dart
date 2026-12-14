@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/repositories/auth_repository.dart';
 import 'login_form_card.dart';
 import 'login_viewmodel.dart';
+import 'register_screen.dart';
 
 class LoginScreen extends StatelessWidget {
   const LoginScreen({super.key});
@@ -22,8 +23,28 @@ class LoginScreen extends StatelessWidget {
   }
 }
 
-class _LoginView extends StatelessWidget {
+class _LoginView extends StatefulWidget {
   const _LoginView();
+
+  @override
+  State<_LoginView> createState() => _LoginViewState();
+}
+
+class _LoginViewState extends State<_LoginView> {
+  AuthState? _authState;
+
+  @override
+  void initState() {
+    super.initState();
+    _authState = context.read<AuthState?>();
+    _authState?.setLoginScreenOpen(true);
+  }
+
+  @override
+  void dispose() {
+    _authState?.setLoginScreenOpen(false);
+    super.dispose();
+  }
 
   void _showInfoMessage(BuildContext context, String message) {
     ScaffoldMessenger.of(context)
@@ -35,6 +56,7 @@ class _LoginView extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        automaticallyImplyLeading: false,
         title: const Text(
           'Đăng nhập',
           style: TextStyle(
@@ -93,14 +115,19 @@ class _LoginView extends StatelessWidget {
                       context,
                       'Tính năng khôi phục mật khẩu trên di động đang được phát triển.',
                     ),
-                    onGoogleSignIn: () => _showInfoMessage(
-                      context,
-                      'Đăng nhập Google trên di động cần cấu hình OAuth (Firebase / Google Sign-In).',
-                    ),
-                    onRegister: () => _showInfoMessage(
-                      context,
-                      'Màn hình đăng ký trên di động đang được phát triển.',
-                    ),
+                    onRegister: () async {
+                      final navigator = Navigator.of(context);
+                      final signedIn = await navigator.push<bool>(
+                        MaterialPageRoute(
+                          builder: (_) => const RegisterScreen(),
+                        ),
+                      );
+                      if (signedIn == true &&
+                          context.mounted &&
+                          navigator.canPop()) {
+                        navigator.pop(true);
+                      }
+                    },
                   ),
                   const SizedBox(height: 16),
                   const Row(

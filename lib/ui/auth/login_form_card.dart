@@ -11,13 +11,11 @@ class LoginFormCard extends StatefulWidget {
     super.key,
     required this.onLoginSuccess,
     required this.onForgotPassword,
-    required this.onGoogleSignIn,
     required this.onRegister,
   });
 
   final VoidCallback onLoginSuccess;
   final VoidCallback onForgotPassword;
-  final VoidCallback onGoogleSignIn;
   final VoidCallback onRegister;
 
   @override
@@ -82,6 +80,12 @@ class _LoginFormCardState extends State<LoginFormCard> {
     if (success) {
       widget.onLoginSuccess();
     }
+  }
+
+  Future<void> _handleGoogleSignIn() async {
+    FocusScope.of(context).unfocus();
+    final success = await context.read<LoginViewModel>().submitGoogle();
+    if (mounted && success) widget.onLoginSuccess();
   }
 
   @override
@@ -385,7 +389,7 @@ class _LoginFormCardState extends State<LoginFormCard> {
                 const SizedBox(height: 16),
                 OutlinedButton(
                   key: const ValueKey('login_google_button'),
-                  onPressed: isSubmitting ? null : widget.onGoogleSignIn,
+                  onPressed: isSubmitting ? null : _handleGoogleSignIn,
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                     backgroundColor: Colors.white,

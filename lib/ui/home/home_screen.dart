@@ -10,11 +10,18 @@ import 'home_intro.dart';
 import 'scam_check_card.dart';
 import 'scam_warnings.dart';
 
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, this.onSignOut, this.onLightModeChanged});
 
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  var _selectedTab = ScamShieldTab.check;
 
   void _openLogin(BuildContext context) {
     Navigator.of(
@@ -37,7 +44,7 @@ class HomeScreen extends StatelessWidget {
     final authState = context.watch<AuthState?>();
     final user = authState?.user;
     final VoidCallback? effectiveSignOut =
-        onSignOut ??
+        widget.onSignOut ??
         (authState != null && authState.isAuthenticated
             ? () => _handleSignOut(context, authState)
             : null);
@@ -48,7 +55,7 @@ class HomeScreen extends StatelessWidget {
         user: user,
         onLogin: () => _openLogin(context),
         onSignOut: effectiveSignOut,
-        onLightModeChanged: onLightModeChanged,
+        onLightModeChanged: widget.onLightModeChanged,
       ),
       body: SafeArea(
         top: false,
@@ -62,7 +69,11 @@ class HomeScreen extends StatelessWidget {
                 children: [
                   const HomeIntro(),
                   const SizedBox(height: 24),
-                  const ScamCheckCard(),
+                  ScamCheckCard(
+                    accessToken: authState?.session?.accessToken,
+                    onFollowUpTabChanged: (tab) =>
+                        setState(() => _selectedTab = tab),
+                  ),
                   const SizedBox(height: 28),
                   const ScamWarnings(),
                 ],
@@ -72,9 +83,9 @@ class HomeScreen extends StatelessWidget {
         ),
       ),
       bottomNavigationBar: ScamShieldNavigation(
-        selected: ScamShieldTab.check,
+        selected: _selectedTab,
         onSignOut: effectiveSignOut,
-        onLightModeChanged: onLightModeChanged,
+        onLightModeChanged: widget.onLightModeChanged,
       ),
     );
   }

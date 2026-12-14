@@ -46,3 +46,4 @@ app.*.map.json
 /.flutter-validation/
 
 .env
+script/start-avd.bat

@@ -8,16 +8,19 @@ import '../../core/config/api_config.dart';
 import '../../ui/dispute/submit_dispute_validation.dart';
 import '../models/api_exception.dart';
 import '../models/dispute_models.dart';
+import 'session_request.dart';
 
 class DisputeApiService {
   DisputeApiService({
     http.Client? client,
+    this.resolveToken,
     String? baseUrl,
     this.timeout = const Duration(seconds: 20),
   }) : _client = client ?? http.Client(),
        _baseUrl = baseUrl;
 
   final http.Client _client;
+  final SessionTokenResolver? resolveToken;
   final String? _baseUrl;
   final Duration timeout;
 
@@ -31,57 +34,63 @@ class DisputeApiService {
     required List<DisputeAttachmentItem> attachments,
   }) async {
     final uri = ApiConfig.resolve('/disputes', baseUrlOverride: _baseUrl);
-    final request = http.MultipartRequest('POST', uri)
-      ..headers['Accept'] = 'application/json'
-      ..headers['Authorization'] = 'Bearer $accessToken';
+    Future<http.Response> send(String token) async {
+      final request = http.MultipartRequest('POST', uri)
+        ..headers['Accept'] = 'application/json'
+        ..headers['Authorization'] = 'Bearer $token';
 
-    final payload = jsonEncode({
-      'indicatorType': indicatorType.apiValue,
-      'indicatorValue': indicatorValue.trim(),
-      'legalRelationship': legalRelationship.apiValue,
-      'reason': reason.trim(),
-      'agreeTerms': agreeTerms,
-    });
-    request.files.add(
-      http.MultipartFile.fromString(
-        'request',
-        payload,
-        contentType: MediaType('application', 'json'),
-      ),
-    );
+      final payload = jsonEncode({
+        'indicatorType': indicatorType.apiValue,
+        'indicatorValue': indicatorValue.trim(),
+        'legalRelationship': legalRelationship.apiValue,
+        'reason': reason.trim(),
+        'agreeTerms': agreeTerms,
+      });
+      request.files.add(
+        http.MultipartFile.fromString(
+          'request',
+          payload,
+          contentType: MediaType('application', 'json'),
+        ),
+      );
 
-    for (final attachment in attachments) {
-      final mediaType = MediaType.parse(attachment.contentType);
-      if (attachment.bytes != null && attachment.bytes!.isNotEmpty) {
-        request.files.add(
-          http.MultipartFile.fromBytes(
-            'files',
-            attachment.bytes!,
-            filename: attachment.fileName,
-            contentType: mediaType,
-          ),
-        );
-      } else if (attachment.filePath != null &&
-          attachment.filePath!.isNotEmpty) {
-        request.files.add(
-          await http.MultipartFile.fromPath(
-            'files',
-            attachment.filePath!,
-            filename: attachment.fileName,
-            contentType: mediaType,
-          ),
-        );
-      } else {
-        throw ApiException(
-          'Không thể đọc tệp "${attachment.fileName}". Vui lòng chọn lại.',
-        );
+      for (final attachment in attachments) {
+        final mediaType = MediaType.parse(attachment.contentType);
+        if (attachment.bytes != null && attachment.bytes!.isNotEmpty) {
+          request.files.add(
+            http.MultipartFile.fromBytes(
+              'files',
+              attachment.bytes!,
+              filename: attachment.fileName,
+              contentType: mediaType,
+            ),
+          );
+        } else if (attachment.filePath != null &&
+            attachment.filePath!.isNotEmpty) {
+          request.files.add(
+            await http.MultipartFile.fromPath(
+              'files',
+              attachment.filePath!,
+              filename: attachment.fileName,
+              contentType: mediaType,
+            ),
+          );
+        } else {
+          throw ApiException(
+            'Không thể đọc tệp "${attachment.fileName}". Vui lòng chọn lại.',
+          );
+        }
       }
+
+      return _client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(timeout);
     }
 
     final http.Response response;
     try {
-      final streamed = await _client.send(request).timeout(timeout);
-      response = await http.Response.fromStream(streamed).timeout(timeout);
+      response = await sendSessionRequest(resolveToken, accessToken, send);
     } on TimeoutException {
       throw const ApiException(
         'Máy chủ phản hồi quá lâu. Vui lòng kiểm tra kết nối và thử lại.',
@@ -131,10 +140,12 @@ class DisputeApiService {
     final queryParams = <String, String>{
       'page': '$page',
       'size': '$size',
-      if (statuses != null && statuses.isNotEmpty)
-        'status': statuses.join(','),
+      if (statuses != null && statuses.isNotEmpty) 'status': statuses.join(','),
     };
-    final baseUri = ApiConfig.resolve('/disputes/me', baseUrlOverride: _baseUrl);
+    final baseUri = ApiConfig.resolve(
+      '/disputes/me',
+      baseUrlOverride: _baseUrl,
+    );
     final uri = baseUri.replace(queryParameters: queryParams);
 
     final response = await _get(uri, accessToken);
@@ -179,19 +190,25 @@ class DisputeApiService {
 
   Future<http.Response> _get(Uri uri, String accessToken) async {
     try {
-      return await _client
-          .get(
-            uri,
-            headers: {
-              'Accept': 'application/json',
-              'Authorization': 'Bearer $accessToken',
-            },
-          )
-          .timeout(timeout);
+      return await sendSessionRequest(
+        resolveToken,
+        accessToken,
+        (token) => _client
+            .get(
+              uri,
+              headers: {
+                'Accept': 'application/json',
+                'Authorization': 'Bearer $token',
+              },
+            )
+            .timeout(timeout),
+      );
     } on TimeoutException {
       throw const ApiException(
         'Máy chủ phản hồi quá lâu. Vui lòng thử lại sau.',
       );
+    } on ApiException {
+      rethrow;
     } catch (_) {
       throw const ApiException(
         'Không thể kết nối đến máy chủ. Vui lòng kiểm tra mạng.',

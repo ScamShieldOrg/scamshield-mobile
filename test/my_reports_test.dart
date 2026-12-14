@@ -24,6 +24,7 @@ import 'package:scamshield_mobile/data/services/user_quota_api_service.dart';
 import 'package:scamshield_mobile/ui/auth/login_screen.dart';
 import 'package:scamshield_mobile/ui/my_reports/edit_my_report_screen.dart';
 import 'package:scamshield_mobile/ui/my_reports/my_report_detail_screen.dart';
+import 'package:scamshield_mobile/ui/my_reports/my_report_evidence_viewer.dart';
 import 'package:scamshield_mobile/ui/my_reports/my_reports_formatting.dart';
 import 'package:scamshield_mobile/ui/my_reports/my_reports_screen.dart';
 import 'package:scamshield_mobile/ui/shared/guest_menu.dart';
@@ -684,6 +685,136 @@ void main() {
   });
 
   group('MyReportDetailScreen', () {
+    for (final published in [false, true]) {
+      testWidgets(
+        'approved evidence on a narrow screen (published: $published)',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(320, 700));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          final downloads = <String>[];
+          final fallback = _createDefaultMockClient();
+          final client = MockClient((request) async {
+            if (request.url.host == 'example.com') {
+              downloads.add(request.url.path);
+              return http.Response('', 500);
+            }
+            final response = await fallback.get(
+              request.url,
+              headers: request.headers,
+            );
+            if (!request.url.path.endsWith('/user/reports/8488')) {
+              return response;
+            }
+            final body = jsonDecode(response.body) as Map<String, dynamic>;
+            final data = body['data'] as Map<String, dynamic>;
+            data['status'] = 'APPROVED';
+            data['evidences'] = [
+              {
+                'id': 21,
+                'evidenceType': 'PNG',
+                'fileName': 'anh-thu-nhat.png',
+                'readUrl': 'https://example.com/original.png',
+                if (published)
+                  'publishedReadUrl': 'https://example.com/public.png',
+              },
+              {
+                'id': 22,
+                'evidenceType': 'PNG',
+                'fileName': 'anh-thu-hai.png',
+                'readUrl': 'https://example.com/other.png',
+              },
+            ];
+            return http.Response(
+              jsonEncode(body),
+              200,
+              headers: response.headers,
+            );
+          });
+          await tester.pumpWidget(
+            _wrapApp(
+              home: const MyReportDetailScreen(
+                reportId: 8488,
+                accessToken: 'test-token',
+              ),
+              user: registeredUser,
+              client: client,
+            ),
+          );
+          await tester.pumpAndSettle();
+          final filename = find.text('anh-thu-nhat.png');
+          await tester.ensureVisible(filename);
+          await tester.pumpAndSettle();
+
+          final thumbnails = tester.widgetList<MyReportEvidenceThumbnail>(
+            find.byType(MyReportEvidenceThumbnail),
+          );
+          expect(
+            thumbnails.map((item) => item.url),
+            containsAll([
+              'https://example.com/${published ? 'public' : 'original'}.png',
+              'https://example.com/other.png',
+            ]),
+          );
+          expect(
+            find.byType(PublishedEvidenceTag),
+            findsNWidgets(published ? 1 : 0),
+          );
+          expect(
+            find.byType(PublishedEvidenceNotice),
+            findsNWidgets(published ? 1 : 0),
+          );
+          expect(find.byTooltip('Thử tải lại ảnh thu nhỏ'), findsWidgets);
+
+          await tester.tap(filename);
+          await tester.pumpAndSettle();
+          expect(downloads.last, published ? '/public.png' : '/original.png');
+          final dialog = find.byType(Dialog);
+          expect(
+            find.descendant(
+              of: dialog,
+              matching: find.byType(PublishedEvidenceNotice),
+            ),
+            findsNWidgets(published ? 1 : 0),
+          );
+          expect(
+            find.descendant(
+              of: dialog,
+              matching: find.byType(PublishedEvidenceTag),
+            ),
+            findsNWidgets(published ? 1 : 0),
+          );
+          expect(find.text('Không tải được ảnh minh chứng.'), findsOneWidget);
+          await tester.tap(find.text('Thử lại'));
+          await tester.pumpAndSettle();
+          expect(downloads.length, 2);
+          if (published) {
+            final publicChip = find.widgetWithText(ChoiceChip, 'Ảnh công khai');
+            expect(tester.widget<ChoiceChip>(publicChip).selected, isTrue);
+            await tester.tap(find.text('Ảnh gốc'));
+            await tester.pumpAndSettle();
+            expect(downloads.last, '/original.png');
+            expect(
+              find.descendant(
+                of: dialog,
+                matching: find.byType(PublishedEvidenceTag),
+              ),
+              findsNothing,
+            );
+            expect(
+              find.descendant(
+                of: dialog,
+                matching: find.byType(PublishedEvidenceNotice),
+              ),
+              findsNothing,
+            );
+          } else {
+            expect(find.byType(ChoiceChip), findsNothing);
+          }
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
     testWidgets('edits and withdraws pending report', (tester) async {
       await tester.pumpWidget(
         _wrapApp(

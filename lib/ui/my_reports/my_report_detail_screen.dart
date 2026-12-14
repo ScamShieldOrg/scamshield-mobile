@@ -9,7 +9,7 @@ import '../../data/models/my_report_models.dart';
 import '../../data/repositories/my_reports_repository.dart';
 import 'edit_my_report_screen.dart';
 import '../auth/session_expired_dialog.dart';
-import '../report/report_evidence_tile.dart';
+import 'my_report_evidence_viewer.dart';
 import 'my_report_card.dart';
 import 'my_report_evidence_file.dart';
 import 'my_reports_formatting.dart';
@@ -219,26 +219,49 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
 
   bool _openingEvidence = false;
 
-  Future<void> _previewEvidence(MyReportEvidence evidence) async {
-    if (_openingEvidence) return;
-    _openingEvidence = true;
+  Future<Uint8List> _loadEvidenceImage(
+    MyReportEvidence evidence,
+    bool published,
+  ) async {
     final token = _currentAccessToken;
     try {
       final file = await _repository.loadEvidence(
         accessToken: token,
         reportId: widget.reportId,
         evidence: evidence,
+        published: published,
       );
-      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      if (!evidence.isImage) {
-        await openMyReportEvidenceFile(file.readUrl);
+      return file.bytes;
+    } on ApiException catch (error) {
+      if (mounted && error.statusCode == 401) {
+        await _handleSessionExpired(token, leaveOnCancel: false);
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _previewEvidence(MyReportEvidence evidence, String name) async {
+    if (_openingEvidence) return;
+    _openingEvidence = true;
+    final token = _currentAccessToken;
+    try {
+      if (evidence.isImage) {
+        await showMyReportEvidenceViewer(
+          context,
+          name: name,
+          hasOriginal: evidence.readUrl != null,
+          hasPublished: evidence.publishedReadUrl != null,
+          loadImage: (published) => _loadEvidenceImage(evidence, published),
+        );
         return;
       }
-      showReportEvidencePreviewDialog(
-        context,
-        name: evidence.fileName ?? 'Tệp minh chứng',
-        image: MemoryImage(file.bytes),
+      final file = await _repository.loadEvidence(
+        accessToken: token,
+        reportId: widget.reportId,
+        evidence: evidence,
       );
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      await openMyReportEvidenceFile(file.readUrl);
     } on ApiException catch (error) {
       if (!mounted) return;
       if (error.statusCode == 401) {
@@ -664,10 +687,22 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
               _EvidenceTile(
                 evidence: detail.evidences[i],
                 fallbackName: 'Minh chứng ${i + 1}',
-                onTap: () => _previewEvidence(detail.evidences[i]),
+                onTap: () => _previewEvidence(
+                  detail.evidences[i],
+                  detail.evidences[i].fileName ?? 'Minh chứng ${i + 1}',
+                ),
+                loadImage: (published) =>
+                    _loadEvidenceImage(detail.evidences[i], published),
               ),
               if (i < detail.evidences.length - 1) const SizedBox(height: 8),
             ],
+          if (detail.status == MyReportStatus.approved &&
+              detail.evidences.any(
+                (item) => item.isImage && item.publishedReadUrl != null,
+              )) ...[
+            const SizedBox(height: 12),
+            const PublishedEvidenceNotice(),
+          ],
         ],
       ),
     );
@@ -821,86 +856,72 @@ class _EvidenceTile extends StatelessWidget {
   const _EvidenceTile({
     required this.evidence,
     required this.fallbackName,
-    this.onTap,
+    required this.onTap,
+    required this.loadImage,
   });
 
   final MyReportEvidence evidence;
   final String fallbackName;
-  final VoidCallback? onTap;
+  final VoidCallback onTap;
+  final Future<Uint8List> Function(bool published) loadImage;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final url = evidence.readUrl;
+    final published = evidence.publishedReadUrl != null;
+    final thumbnailUrl = evidence.publishedReadUrl ?? evidence.readUrl;
+    final canOpen = evidence.readUrl != null || (evidence.isImage && published);
+
     return Material(
-      color: colors.secondaryContainer.withValues(alpha: 0.45),
-      borderRadius: BorderRadius.circular(12),
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Container(
+        onTap: canOpen ? onTap : null,
+        child: Padding(
           padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: colors.outlineVariant),
-          ),
           child: Row(
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  width: 48,
-                  height: 48,
-                  color: colors.surface,
-                  child: evidence.isImage && url != null
-                      ? Image.network(
-                          url,
-                          cacheWidth: 144,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Icon(
-                            Icons.insert_drive_file_outlined,
-                            color: colors.onSurfaceVariant,
-                          ),
+              SizedBox.square(
+                dimension: 48,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: evidence.isImage && thumbnailUrl != null
+                      ? MyReportEvidenceThumbnail(
+                          key: ValueKey(thumbnailUrl),
+                          url: thumbnailUrl,
+                          retry: () => loadImage(published),
                         )
-                      : Icon(
-                          Icons.insert_drive_file_outlined,
-                          color: colors.onSurfaceVariant,
-                        ),
+                      : const Icon(Icons.insert_drive_file_outlined),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      evidence.fileName ?? fallbackName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      url != null
-                          ? '${evidence.evidenceType} · ${evidence.isImage ? 'Nhấn để xem' : 'Đã đính kèm'}'
-                          : 'Tệp không khả dụng',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  evidence.fileName ?? fallbackName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ),
-              if (onTap != null)
+              if (published) ...[
+                const SizedBox(width: 6),
+                const Flexible(child: PublishedEvidenceTag()),
+              ],
+              if (canOpen) ...[
+                const SizedBox(width: 6),
                 Icon(
-                  Icons.zoom_in_rounded,
-                  size: 19,
+                  Icons.chevron_right_rounded,
+                  size: 18,
                   color: colors.onSurfaceVariant,
                 ),
+              ],
             ],
           ),
         ),

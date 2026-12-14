@@ -490,6 +490,7 @@ class _EvidenceImageEditorState extends State<EvidenceImageEditor> {
               padding: const EdgeInsets.only(top: 8),
               child: _SuggestionReview(
                 number: _suggestionNumber,
+                total: _suggestionNumber + _suggestions.length - 1,
                 label: suggestion.text,
                 onApply: _saving ? null : () => _reviewSuggestion(apply: true),
                 onSkip: _saving ? null : () => _reviewSuggestion(apply: false),
@@ -630,12 +631,14 @@ class _EvidenceImageEditorState extends State<EvidenceImageEditor> {
 class _SuggestionReview extends StatelessWidget {
   const _SuggestionReview({
     required this.number,
+    required this.total,
     required this.label,
     this.onApply,
     this.onSkip,
   });
 
   final int number;
+  final int total;
   final String label;
   final VoidCallback? onApply;
   final VoidCallback? onSkip;
@@ -664,7 +667,7 @@ class _SuggestionReview extends StatelessWidget {
                   TextSpan(
                     children: [
                       TextSpan(
-                        text: 'Gợi ý $number: ',
+                        text: 'Gợi ý $number/$total: ',
                         style: const TextStyle(fontWeight: FontWeight.w700),
                       ),
                       TextSpan(text: label),

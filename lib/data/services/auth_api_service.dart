@@ -29,8 +29,92 @@ class AuthApiService {
   Future<AuthTokenBundle> login({
     required String usernameOrPhoneNumber,
     required String password,
+  }) => _login('/auth/login', {
+    'usernameOrPhoneNumber': usernameOrPhoneNumber.trim(),
+    'password': password,
+  });
+
+  Future<AuthTokenBundle> loginWithGoogle(String idToken, {String? email}) =>
+      _login(
+        '/auth/login/google',
+        {'idToken': idToken},
+        google: true,
+        googleEmail: email,
+      );
+
+  Future<String> verifyRegistrationPhone(String phone, String otp) async {
+    final (body, _) = await _registrationRequest(
+      '/auth/verify-contacts',
+      {'phoneNumber': phone, 'phoneOtp': otp},
+      'Không xác thực được mã OTP. Hãy kiểm tra mã và thử lại.',
+    );
+    final data = body['data'];
+    final token = data is Map ? data['verificationToken'] : null;
+    if (token is String && RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(token)) {
+      return token;
+    }
+    throw const ApiException(
+      'Không xác nhận được số điện thoại. Vui lòng thử lại.',
+    );
+  }
+
+  Future<AuthTokenBundle?> registerAccount(
+    Map<String, Object> payload, {
+    required bool withGoogle,
   }) async {
-    final uri = ApiConfig.resolve('/auth/login', baseUrlOverride: _baseUrl);
+    final (body, response) = await _registrationRequest(
+      withGoogle ? '/auth/register/google' : '/auth/register/personal',
+      payload,
+      'Không tạo được tài khoản. Hãy kiểm tra thông tin hoặc thử đăng nhập nếu đã có tài khoản.',
+    );
+    if (!withGoogle) return null;
+    final accessToken = _extractAccessToken(body);
+    if (accessToken == null || accessToken.isEmpty) {
+      throw const ApiException(
+        'Tài khoản đã được tạo. Hãy đăng nhập bằng Google để tiếp tục.',
+      );
+    }
+    return AuthTokenBundle(
+      accessToken: accessToken,
+      refreshToken: extractCookieValue(
+        response.headers['set-cookie'],
+        'refreshToken',
+      ),
+    );
+  }
+
+  Future<(Map<String, dynamic>, http.Response)> _registrationRequest(
+    String path,
+    Map<String, Object> payload,
+    String failure,
+  ) async {
+    final response = await _send(
+      () => _client.post(
+        ApiConfig.resolve(path, baseUrlOverride: _baseUrl),
+        headers: const {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+        },
+        body: jsonEncode(payload),
+      ),
+    );
+    final body = _decodeJsonMap(response.bodyBytes);
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        body == null ||
+        (body['isSuccess'] ?? body['success']) != true) {
+      throw ApiException(failure);
+    }
+    return (body, response);
+  }
+
+  Future<AuthTokenBundle> _login(
+    String path,
+    Map<String, String> payload, {
+    bool google = false,
+    String? googleEmail,
+  }) async {
+    final uri = ApiConfig.resolve(path, baseUrlOverride: _baseUrl);
     final response = await _send(
       () => _client.post(
         uri,
@@ -38,17 +122,16 @@ class AuthApiService {
           'Content-Type': 'application/json',
           'Accept': 'application/json',
         },
-        body: jsonEncode({
-          'usernameOrPhoneNumber': usernameOrPhoneNumber.trim(),
-          'password': password,
-        }),
+        body: jsonEncode(payload),
       ),
     );
 
     final body = _decodeJsonMap(response.bodyBytes);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiException(
-        _mapLoginErrorMessage(response.statusCode, body),
+        google
+            ? _mapGoogleLoginError(response.statusCode, body, googleEmail)
+            : _mapLoginErrorMessage(response.statusCode, body),
         statusCode: response.statusCode,
       );
     }
@@ -205,6 +288,42 @@ class AuthApiService {
     }
     final topLevel = body?['accessToken'];
     return topLevel is String && topLevel.isNotEmpty ? topLevel : null;
+  }
+
+  static String _mapGoogleLoginError(
+    int statusCode,
+    Map<String, dynamic>? body,
+    String? googleEmail,
+  ) {
+    final message = body?['message']?.toString().toLowerCase() ?? '';
+    if (statusCode >= 500) {
+      return 'Máy chủ ScamShield đang gặp sự cố. Vui lòng thử đăng nhập lại sau.';
+    }
+    if (statusCode == 404) {
+      if (message.contains('chưa được đăng ký') ||
+          message.contains('not registered')) {
+        final email = googleEmail?.trim() ?? '';
+        final account = email.isEmpty
+            ? 'Tài khoản Google này'
+            : "Tài khoản với email '$email'";
+        return '$account chưa được đăng ký trong hệ thống. Vui lòng đăng ký trước.';
+      }
+      return 'Máy chủ ScamShield chưa hỗ trợ đăng nhập Google tại địa chỉ API này.';
+    }
+    if (RegExp(r'(banned|inactive|suspended)').hasMatch(message)) {
+      return 'Tài khoản ScamShield đang bị khóa hoặc tạm ngưng. Vui lòng liên hệ hỗ trợ.';
+    }
+    if (statusCode == 401 || statusCode == 400) {
+      return message.contains('chưa được xác thực')
+          ? 'Email Google chưa được xác minh. Hãy xác minh email rồi thử lại.'
+          : 'Máy chủ ScamShield không xác thực được mã Google. Hãy đăng nhập lại.';
+    }
+    return _mapGeneralErrorMessage(
+      statusCode,
+      null,
+      fallback:
+          'Máy chủ ScamShield không thể hoàn tất đăng nhập Google. Vui lòng thử lại.',
+    );
   }
 
   static String _mapLoginErrorMessage(

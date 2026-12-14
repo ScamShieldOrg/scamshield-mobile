@@ -4,13 +4,29 @@ import 'package:flutter/services.dart';
 abstract final class ApiConfig {
   static const _configuredBase = String.fromEnvironment('API_BASE_URL');
   static const _androidDebugBase = 'http://10.0.2.2:8080/api';
+  static const _configuredGoogleClientId = String.fromEnvironment(
+    'GOOGLE_CLIENT_ID',
+  );
   static String _assetBase = '';
+  static String _assetGoogleClientId = '';
+
+  static String get googleServerClientId {
+    final configured = _configuredGoogleClientId.trim();
+    return configured.isEmpty ? _assetGoogleClientId : configured;
+  }
 
   static Future<void> load() async {
     final contents = await rootBundle.loadString('.env');
-    final entry = RegExp(r'^ *API_BASE_URL *=([^\r\n]*)', multiLine: true);
-    _assetBase = entry.firstMatch(contents)?.group(1)?.trim() ?? '';
+    _assetBase = _readSetting(contents, 'API_BASE_URL');
+    _assetGoogleClientId = _readSetting(contents, 'GOOGLE_CLIENT_ID');
   }
+
+  static String _readSetting(String contents, String key) =>
+      RegExp(
+        '^ *$key *=([^\r\n]*)',
+        multiLine: true,
+      ).firstMatch(contents)?.group(1)?.trim() ??
+      '';
 
   static Uri endpoint(String path) => resolve(path);
 

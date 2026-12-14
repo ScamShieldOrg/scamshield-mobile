@@ -2,19 +2,26 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/protection_sync_model.dart';
+import 'protection_options.dart';
 import '../../data/models/auth_user.dart';
+import '../auth/profile_screen.dart';
 import '../auth/login_screen.dart';
+import '../auth/register_screen.dart';
 import '../auth/protected_session_guard.dart';
+import '../dispute/submit_dispute_screen.dart';
 import '../education/education_screen.dart';
 import '../my_reports/my_reports_screen.dart';
 import '../resources/resource_screen.dart';
 import 'scamshield_header.dart';
+import 'scamshield_logo.dart';
 import 'scamshield_navigation.dart';
 
 enum _GuestDestination {
   history('Lịch sử kiểm tra', Icons.history),
   myReports('Báo cáo của tôi', Icons.folder_shared_outlined),
-  myAppeals('Khiếu nại của tôi', Icons.gavel_outlined);
+  myAppeals('Khiếu nại của tôi', Icons.gavel_outlined),
+  rewards('Huy hiệu & Đổi thưởng', Icons.emoji_events_outlined);
 
   const _GuestDestination(this.title, this.icon);
 
@@ -32,6 +39,7 @@ class GuestMenu extends StatelessWidget {
     this.isEducationOpen = false,
     this.isResourcesOpen = false,
     this.isMyReportsOpen = false,
+    this.isDisputeOpen = false,
   });
 
   final AuthUser? user;
@@ -43,10 +51,12 @@ class GuestMenu extends StatelessWidget {
   final bool isEducationOpen;
   final bool isResourcesOpen;
   final bool isMyReportsOpen;
+  final bool isDisputeOpen;
 
   @override
   Widget build(BuildContext context) {
     final authState = context.watch<AuthState?>();
+    final sync = context.watch<ProtectionSyncModel?>();
     final isSignedIn = authState != null
         ? authState.session != null
         : user != null || onSignOut != null;
@@ -75,11 +85,7 @@ class GuestMenu extends StatelessWidget {
               ),
               child: ListTile(
                 contentPadding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-                leading: const _MenuIcon(
-                  icon: Icons.verified_user_outlined,
-                  background: Color(0x263BAEFF),
-                  foreground: Color(0xFF89CEFF),
-                ),
+                leading: const ScamShieldLogo(size: 32),
                 title: Text(
                   user?.displayName ?? 'ScamShield',
                   style: const TextStyle(
@@ -158,8 +164,10 @@ class GuestMenu extends StatelessWidget {
                         ),
                         title: Text(destination.title),
                         selected:
-                            destination == _GuestDestination.myReports &&
-                            isMyReportsOpen,
+                            (destination == _GuestDestination.myReports &&
+                                isMyReportsOpen) ||
+                            (destination == _GuestDestination.myAppeals &&
+                                isDisputeOpen),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -179,7 +187,30 @@ class GuestMenu extends StatelessWidget {
                                 onLightModeChanged: onLightModeChanged,
                               ),
                             );
-                            if (isEducationOpen || isResourcesOpen) {
+                            if (isEducationOpen ||
+                                isResourcesOpen ||
+                                isDisputeOpen) {
+                              navigator.pushReplacement(route);
+                            } else {
+                              navigator.push(route);
+                            }
+                            return;
+                          }
+                          if (destination == _GuestDestination.myAppeals) {
+                            final pageContext = Scaffold.of(context).context;
+                            final navigator = Navigator.of(context);
+                            navigator.pop();
+                            if (isDisputeOpen) return;
+                            final token = await verifyProtectedSession(
+                              pageContext,
+                            );
+                            if (!pageContext.mounted || token == null) return;
+                            final route = MaterialPageRoute<void>(
+                              builder: (_) => const SubmitDisputeScreen(),
+                            );
+                            if (isEducationOpen ||
+                                isResourcesOpen ||
+                                isMyReportsOpen) {
                               navigator.pushReplacement(route);
                             } else {
                               navigator.push(route);
@@ -194,6 +225,36 @@ class GuestMenu extends StatelessWidget {
                           ]);
                         },
                       ),
+                  if (isSignedIn &&
+                      sync != null &&
+                      sync.options != null &&
+                      sync.owner != null)
+                    ListTile(
+                      leading: const _MenuIcon(icon: Icons.cloud_sync_outlined),
+                      title: const Text('Đồng bộ dữ liệu'),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                      ),
+                      subtitle: Text(
+                        sync.failed
+                            ? 'Chưa đồng bộ được, sẽ tự thử lại'
+                            : sync.busy
+                            ? 'Đang đồng bộ…'
+                            : sync.options!.length > 1
+                            ? 'Đã bật'
+                            : 'Đã tắt',
+                      ),
+                      onTap: () {
+                        final navigator = Navigator.of(context);
+                        navigator.pop();
+                        showProtectionOptions(
+                          navigator.overlay!.context,
+                          sync,
+                          sync.owner!,
+                        );
+                      },
+                    ),
                   if (isSignedIn)
                     ListTile(
                       leading: const _MenuIcon(
@@ -203,8 +264,8 @@ class GuestMenu extends StatelessWidget {
                         Icons.chevron_right_rounded,
                         size: 18,
                       ),
-                      title: const Text('Tài khoản'),
-                      onTap: () => _openAccountInfo(context, 'Tài khoản'),
+                      title: const Text('Hồ sơ'),
+                      onTap: () => _openAccountInfo(context),
                     ),
                 ],
               ),
@@ -282,8 +343,13 @@ class GuestMenu extends StatelessWidget {
               OutlinedButton.icon(
                 icon: const Icon(Icons.person_add_alt_outlined, size: 18),
                 label: const Text('Tạo tài khoản miễn phí'),
-                onPressed: () =>
-                    _openAccountInfo(context, 'Tạo tài khoản miễn phí'),
+                onPressed: () {
+                  final navigator = Navigator.of(context);
+                  navigator.pop();
+                  navigator.push<bool>(
+                    MaterialPageRoute(builder: (_) => const RegisterScreen()),
+                  );
+                },
               ),
             ],
           ],
@@ -355,13 +421,24 @@ class GuestMenu extends StatelessWidget {
     );
   }
 
-  void _openAccountInfo(BuildContext context, String title) {
-    _openSection(context, title, const [
-      (
-        'Chưa kết nối tài khoản',
-        'Ứng dụng di động chưa kết nối dịch vụ tài khoản. Bạn vẫn có thể sử dụng chế độ khách.',
+  Future<void> _openAccountInfo(BuildContext context) async {
+    final pageContext = Scaffold.of(context).context;
+    final navigator = Navigator.of(context);
+    final alreadyOpen = ModalRoute.of(pageContext)?.settings.name == '/account';
+    navigator.pop();
+    if (alreadyOpen) return;
+    final token = await verifyProtectedSession(pageContext);
+    if (!pageContext.mounted || token == null) return;
+
+    navigator.push<void>(
+      MaterialPageRoute(
+        settings: const RouteSettings(name: '/account'),
+        builder: (_) => ProfileScreen(
+          onSignOut: onSignOut,
+          onLightModeChanged: onLightModeChanged,
+        ),
       ),
-    ]);
+    );
   }
 
   void _openSection(
@@ -385,11 +462,9 @@ class GuestMenu extends StatelessWidget {
 }
 
 class _MenuIcon extends StatelessWidget {
-  const _MenuIcon({required this.icon, this.background, this.foreground});
+  const _MenuIcon({required this.icon});
 
   final IconData icon;
-  final Color? background;
-  final Color? foreground;
 
   @override
   Widget build(BuildContext context) {
@@ -398,14 +473,10 @@ class _MenuIcon extends StatelessWidget {
       width: 36,
       height: 36,
       decoration: BoxDecoration(
-        color: background ?? colors.secondaryContainer,
+        color: colors.secondaryContainer,
         borderRadius: BorderRadius.circular(10),
       ),
-      child: Icon(
-        icon,
-        size: 19,
-        color: foreground ?? colors.onSecondaryContainer,
-      ),
+      child: Icon(icon, size: 19, color: colors.onSecondaryContainer),
     );
   }
 }

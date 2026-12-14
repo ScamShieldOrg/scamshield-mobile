@@ -2,7 +2,9 @@ import 'package:flutter/foundation.dart';
 
 import '../../app/auth_state.dart';
 import '../../data/models/api_exception.dart';
+import '../../data/models/auth_session.dart';
 import '../../data/repositories/auth_repository.dart';
+import '../../data/services/google_account_service.dart';
 
 class LoginViewModel extends ChangeNotifier {
   LoginViewModel({
@@ -43,9 +45,33 @@ class LoginViewModel extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<bool> submit({
-    required String identifier,
-    required String password,
+  Future<bool> submit({required String identifier, required String password}) =>
+      _authenticate(
+        () => _authRepository.login(
+          identifier: identifier,
+          password: password,
+          rememberMe: _rememberMe,
+        ),
+      );
+
+  Future<bool> submitGoogle() => _authenticate(
+    () async {
+      final rememberMe = _rememberMe;
+      final account = await GoogleAccountService.selectAccount();
+      if (account == null || _disposed) return null;
+      return _authRepository.loginWithGoogle(
+        idToken: account.idToken,
+        email: account.email,
+        rememberMe: rememberMe,
+      );
+    },
+    unexpectedError:
+        'Không thể hoàn tất đăng nhập Google trên thiết bị này. Vui lòng thử lại.',
+  );
+
+  Future<bool> _authenticate(
+    Future<AuthSession?> Function() login, {
+    String unexpectedError = 'Đã có lỗi xảy ra. Vui lòng thử lại sau.',
   }) async {
     if (_isSubmitting) {
       return false;
@@ -55,18 +81,15 @@ class LoginViewModel extends ChangeNotifier {
     _safeNotify();
 
     try {
-      final session = await _authRepository.login(
-        identifier: identifier,
-        password: password,
-        rememberMe: _rememberMe,
-      );
+      final session = await login();
+      if (_disposed || session == null) return false;
       _authState.setAuthenticatedSession(session);
       return true;
     } on ApiException catch (error) {
       _errorMessage = error.message;
       return false;
     } catch (_) {
-      _errorMessage = 'Đã có lỗi xảy ra. Vui lòng thử lại sau.';
+      _errorMessage = unexpectedError;
       return false;
     } finally {
       _isSubmitting = false;

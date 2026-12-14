@@ -32,6 +32,7 @@ abstract final class AppTheme {
   static const errorSurface = Color(0xFFFEF2F2);
   static const errorBorder = Color(0xFFFECACA);
   static const accentAmber = Color(0xFFF59E0B);
+  static const verifiedBadgeBackground = Color(0xFF047857);
 
   static ({Color foreground, Color background, Color border}) verifiedColors(
     Brightness brightness,
@@ -42,7 +43,7 @@ abstract final class AppTheme {
           border: const Color(0xFF235D49),
         )
       : (
-          foreground: const Color(0xFF047857),
+          foreground: verifiedBadgeBackground,
           background: const Color(0xFFECFDF5),
           border: const Color(0xFFA7F3D0),
         );

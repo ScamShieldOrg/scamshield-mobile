@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
+import 'scamshield_logo.dart';
 
 enum UserSidebarDestination {
   scamCheck('Kiểm Tra Lừa Đảo', Icons.verified_user_outlined),
@@ -53,11 +54,7 @@ class UserSidebarDrawer extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(18, 14, 10, 12),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.shield_outlined,
-                    color: AppTheme.navy,
-                    size: 22,
-                  ),
+                  const ScamShieldLogo(size: 26),
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
