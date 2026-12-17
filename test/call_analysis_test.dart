@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:scamshield_mobile/app/app.dart';
 import 'package:scamshield_mobile/core/theme/app_theme.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
+import 'package:scamshield_mobile/ui/call_analysis/call_audio_recording_card.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
@@ -278,14 +279,70 @@ AnalyzedCallItem _sampleItem({
 }
 
 void main() {
+  testWidgets('bản ghi thử lấy URL mới trên màn hình nhỏ và chữ lớn', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 660);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = _FakeCallAnalysisGateway(initialCalls: []);
+    var requests = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(32),
+            child: CallAudioRecordingCard(
+              record: _sampleItem(id: 'report-audio-42', number: '0900000000'),
+              gateway: gateway,
+              showTranscript: false,
+              resolveAudioUri: () async {
+                if (++requests == 1) throw const FormatException('expired');
+                return Uri.parse('https://audio.test/fresh');
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('audio_play_pause_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Lấy đường dẫn mới và phát lại'));
+    await tester.pump();
+    expect(
+      (await gateway.getPlaybackState()).audioUri,
+      'https://audio.test/fresh',
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
   test('parses A/B dialogue turns and formats Vietnamese phone & durations', () {
     final turns = parseDialogueTurns(
       'A: Alo, tôi là cán bộ công an.\nB: Có chuyện gì vậy anh?\nA: Đọc mã OTP để xác minh.',
     );
     expect(turns.length, 3);
     expect(turns[0].speaker, 'A');
+    expect(turns[0].speakerIndex, 0);
     expect(turns[1].speaker, 'B');
+    expect(turns[1].speakerIndex, 1);
     expect(turns[2].speaker, 'A');
+
+    final namedTurns = parseDialogueTurns(
+      'Người gọi: Em gọi báo đơn hàng đang bị giữ.\nNgười nhận: Tôi sẽ kiểm tra trên ứng dụng.',
+    );
+    expect(namedTurns.length, 2);
+    expect(namedTurns[0].speaker, 'Người gọi');
+    expect(namedTurns[0].speakerIndex, 0);
+    expect(namedTurns[1].speaker, 'Người nhận');
+    expect(namedTurns[1].speakerIndex, 1);
 
     expect(formatVietnamesePhone('0947979716'), '0947 979 716');
     expect(formatCallDuration(18), '18 giây');
@@ -405,7 +462,10 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(of: aiCard, matching: find.text('Kết quả phân tích AI')),
+        find.descendant(
+          of: aiCard,
+          matching: find.text('Kết quả phân tích AI'),
+        ),
         findsOneWidget,
       );
       expect(
@@ -468,10 +528,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('action_toggle_blacklist')));
       await tester.pumpAndSettle();
-      expect(
-        find.text('Đang chặn số này (bấm để bỏ chặn)'),
-        findsOneWidget,
-      );
+      expect(find.text('Đang chặn số này (bấm để bỏ chặn)'), findsOneWidget);
     },
   );
 
@@ -535,10 +592,7 @@ void main() {
       await tester.tap(find.text('0988 111 222'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));
-      expect(
-        find.text('Đang tải bản ghi âm lên máy chủ...'),
-        findsOneWidget,
-      );
+      expect(find.text('Đang tải bản ghi âm lên máy chủ...'), findsOneWidget);
       expect(find.text('23%'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
 
@@ -603,13 +657,14 @@ void main() {
 
       var listenCalls = 0;
       var cancelCalls = 0;
-      messenger.setMockMethodCallHandler(const MethodChannel(eventChannelName), (
-        call,
-      ) async {
-        if (call.method == 'listen') listenCalls++;
-        if (call.method == 'cancel') cancelCalls++;
-        return null;
-      });
+      messenger.setMockMethodCallHandler(
+        const MethodChannel(eventChannelName),
+        (call) async {
+          if (call.method == 'listen') listenCalls++;
+          if (call.method == 'cancel') cancelCalls++;
+          return null;
+        },
+      );
       messenger.setMockMethodCallHandler(
         const MethodChannel(methodChannelName),
         (call) async {
@@ -648,11 +703,7 @@ void main() {
       final envelope = const StandardMethodCodec().encodeSuccessEnvelope(
         'records_changed',
       );
-      await messenger.handlePlatformMessage(
-        eventChannelName,
-        envelope,
-        (_) {},
-      );
+      await messenger.handlePlatformMessage(eventChannelName, envelope, (_) {});
       await Future<void>.delayed(Duration.zero);
       expect(listEvents, ['records_changed']);
       expect(detailEvents, isEmpty);

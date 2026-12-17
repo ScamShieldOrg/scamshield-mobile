@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,8 +6,12 @@ import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/models/api_exception.dart';
+import '../../data/services/audio_recording_service.dart';
 import '../report/report_screen.dart';
+import 'call_ai_analysis_card.dart';
 import 'call_analysis_channel.dart';
+import 'call_audio_recording_card.dart';
 import 'call_analysis_models.dart';
 
 class CallAnalysisDetailScreen extends StatefulWidget {
@@ -38,19 +41,13 @@ class CallAnalysisDetailScreen extends StatefulWidget {
 
 class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     with WidgetsBindingObserver {
-  static const _speeds = [1.0, 1.5, 2.0];
-
   late AnalyzedCallItem _record;
   late bool _isBlacklisted;
   late bool _callScreeningRoleHeld;
-  AudioPlaybackState _playback = const AudioPlaybackState();
-  bool _transcriptExpanded = false;
   bool _retrying = false;
-  double? _scrubMs;
-  double _selectedSpeed = 1.0;
+  bool _openingReport = false;
 
   StreamSubscription<String>? _eventSub;
-  Timer? _playbackTimer;
   Timer? _analyzingPollTimer;
 
   @override
@@ -60,12 +57,9 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     _record = widget.initialRecord;
     _isBlacklisted = widget.initialBlacklisted;
     _callScreeningRoleHeld = widget.initialCallScreeningRoleHeld;
-    _syncPlaybackState();
     _reloadRecord();
     _eventSub = widget.gateway.events.listen((event) {
-      if (event == 'playback_changed') {
-        _syncPlaybackState();
-      } else if (event == 'records_changed') {
+      if (event == 'records_changed') {
         _reloadRecord();
       }
     });
@@ -83,11 +77,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
-    _playbackTimer?.cancel();
     _analyzingPollTimer?.cancel();
-    if (_playback.isActiveFor(_record.id)) {
-      widget.gateway.stopAudio();
-    }
     super.dispose();
   }
 
@@ -97,16 +87,6 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
       _analyzingPollTimer = Timer.periodic(
         const Duration(seconds: 2),
         (_) => _reloadRecord(),
-      );
-    }
-  }
-
-  void _ensurePlaybackTimer() {
-    _playbackTimer?.cancel();
-    if (_playback.isActiveFor(_record.id) && _playback.isPlaying) {
-      _playbackTimer = Timer.periodic(
-        const Duration(milliseconds: 250),
-        (_) => _syncPlaybackState(),
       );
     }
   }
@@ -124,75 +104,12 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
         }
         _isBlacklisted = snapshot.isNumberBlacklisted(_record.callNumber);
         _callScreeningRoleHeld = snapshot.callScreeningRoleHeld;
-        _playback = snapshot.playbackState;
         _retrying = false;
       });
       _ensureAnalyzingPoll();
-      _ensurePlaybackTimer();
     } catch (_) {
       if (mounted) setState(() => _retrying = false);
     }
-  }
-
-  Future<void> _syncPlaybackState() async {
-    try {
-      final state = await widget.gateway.getPlaybackState();
-      if (!mounted) return;
-      setState(() {
-        _playback = state;
-        if (state.isActiveFor(_record.id) && state.speed > 0) {
-          _selectedSpeed = state.speed;
-        }
-      });
-      _ensurePlaybackTimer();
-    } catch (_) {}
-  }
-
-  Future<void> _togglePlayPause() async {
-    if (_playback.isActiveFor(_record.id)) {
-      if (_playback.isPlaying) {
-        final next = await widget.gateway.pauseAudio();
-        if (!mounted) return;
-        setState(() => _playback = next);
-        _ensurePlaybackTimer();
-        return;
-      }
-      if (_playback.isPaused) {
-        final next = await widget.gateway.resumeAudio();
-        if (!mounted) return;
-        setState(() => _playback = next);
-        _ensurePlaybackTimer();
-        return;
-      }
-    }
-
-    final next = await widget.gateway.playAudio(
-      recordId: _record.id,
-      audioUri: _record.audioUri,
-      filename: _record.filename,
-      speed: _selectedSpeed,
-    );
-    if (!mounted) return;
-    setState(() => _playback = next);
-    _ensurePlaybackTimer();
-    if (!next.isActiveFor(_record.id) && !next.isPlaying) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Không phát được bản ghi âm gốc trên thiết bị.'),
-        ),
-      );
-    }
-  }
-
-  Future<void> _cycleSpeed() async {
-    final currentIdx = _speeds.indexWhere(
-      (s) => (s - _selectedSpeed).abs() < 0.05,
-    );
-    final nextSpeed = _speeds[(currentIdx + 1) % _speeds.length];
-    setState(() => _selectedSpeed = nextSpeed);
-    final next = await widget.gateway.setAudioSpeed(nextSpeed);
-    if (!mounted) return;
-    setState(() => _playback = next);
   }
 
   Future<void> _retryAnalysis() async {
@@ -271,9 +188,10 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
       );
   }
 
-  void _openReportScreen() {
-    final token =
-        context.read<AuthState?>()?.session?.accessToken ?? widget.accessToken;
+  Future<void> _openReportScreen() async {
+    if (_openingReport) return;
+    final auth = context.read<AuthState?>();
+    final token = auth?.session?.accessToken ?? widget.accessToken;
     if (token == null || token.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -282,18 +200,69 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
       );
       return;
     }
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => ReportScreen(
-          accessToken: token,
-          initialPhoneNumber: _record.normalizedDigits.isNotEmpty
-              ? _record.normalizedDigits
-              : _record.callNumber,
-          onSignOut: widget.onSignOut,
-          onLightModeChanged: widget.onLightModeChanged,
-        ),
-      ),
+    final record = _record;
+    final gateway = widget.gateway;
+    final service = AudioRecordingService(
+      resolveToken: auth?.resolveAccessToken,
     );
+    setState(() => _openingReport = true);
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => ReportScreen(
+            accessToken: token,
+            initialPhoneNumber: record.normalizedDigits.isNotEmpty
+                ? record.normalizedDigits
+                : record.callNumber,
+            loadCallEvidence: (token) async {
+              final data = await service.getRecording(
+                token,
+                recordingId: record.serverRecordingId.trim(),
+                clientRecordingId: record.clientRecordingId.trim(),
+              );
+              final id = data['recordingId'];
+              if (id is! String || id.isEmpty) {
+                throw const ApiException(
+                  'Bản ghi âm thiếu mã nhận diện trên máy chủ.',
+                );
+              }
+              final serverRecord = AnalyzedCallItem.fromMap({
+                ...data,
+                'id': id,
+                'serverRecordingId': id,
+                'callNumber': data['callerNumber'] ?? record.callNumber,
+                'direction': data['callDirection'],
+                'durationSec': data['durationSeconds'],
+                'filename': data['originalFilename'],
+                'riskScore': data['riskScore'] ?? double.nan,
+              });
+              return (
+                recording: serverRecord,
+                gateway: gateway,
+                resolveAudioUri: data['status'] == 'READY'
+                    ? () => service.playbackUrl(
+                        auth?.session?.accessToken ?? token,
+                        id,
+                      )
+                    : null,
+              );
+            },
+            onSignOut: widget.onSignOut,
+            onLightModeChanged: widget.onLightModeChanged,
+          ),
+        ),
+      );
+    } on Exception {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Không thể chuẩn bị minh chứng. Vui lòng thử lại.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _openingReport = false);
+    }
   }
 
   @override
@@ -327,19 +296,18 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
             ),
             if (_record.hasAudio) ...[
               const SizedBox(height: 14),
-              _buildAudioRecordingCard(
-                context,
-                cardColor: cardColor,
-                borderColor: borderColor,
-                secondaryInk: secondaryInk,
+              CallAudioRecordingCard(
+                key: ValueKey(_record.id),
+                record: _record,
+                gateway: widget.gateway,
               ),
             ],
             const SizedBox(height: 14),
-            _buildAnalysisCard(
-              context,
-              cardColor: cardColor,
-              borderColor: borderColor,
-              secondaryInk: secondaryInk,
+            CallAiAnalysisCard(
+              showDisclaimer: true,
+              record: _record,
+              onRetry: _retryAnalysis,
+              retrying: _retrying,
             ),
             const SizedBox(height: 14),
             _buildQuickActionsCard(
@@ -369,9 +337,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
           backgroundColor: avatarBg,
           foregroundColor: avatarFg,
           child: Icon(
-            _record.isScamRisk
-                ? Icons.gpp_bad_outlined
-                : Icons.person_rounded,
+            _record.isScamRisk ? Icons.gpp_bad_outlined : Icons.person_rounded,
             size: 32,
           ),
         ),
@@ -489,599 +455,6 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     );
   }
 
-  Widget _buildAudioRecordingCard(
-    BuildContext context, {
-    required Color cardColor,
-    required Color borderColor,
-    required Color secondaryInk,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final audioSurface = isDark
-        ? const Color(0xFF1F2A40)
-        : const Color(0xFFF3F6FB);
-
-    return Container(
-      key: const Key('call_audio_section_card'),
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-            child: Row(
-              children: [
-                const Text(
-                  'Bản ghi âm cuộc gọi',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                ),
-                const Spacer(),
-                Icon(
-                  Icons.graphic_eq_rounded,
-                  size: 16,
-                  color: secondaryInk,
-                ),
-              ],
-            ),
-          ),
-          Divider(height: 1, color: borderColor),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildAudioPlayerStrip(
-                  context,
-                  audioSurface: audioSurface,
-                  borderColor: borderColor,
-                  secondaryInk: secondaryInk,
-                ),
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.topCenter,
-                  child: _transcriptExpanded
-                      ? Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: _buildDialogueTranscript(
-                            context,
-                            surfaceColor: audioSurface,
-                            borderColor: borderColor,
-                            secondaryInk: secondaryInk,
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAnalysisCard(
-    BuildContext context, {
-    required Color cardColor,
-    required Color borderColor,
-    required Color secondaryInk,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final colors = Theme.of(context).colorScheme;
-    final progressSurface = isDark
-        ? const Color(0xFF1F2A40)
-        : const Color(0xFFF3F6FB);
-
-    return Container(
-      key: const Key('call_ai_analysis_card'),
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: borderColor),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Kết quả phân tích AI',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                if (_record.status == CallAnalysisStatus.completed &&
-                    _record.tierExecuted > 0)
-                  Text(
-                    'Tầng ${_record.tierExecuted} · ${_record.riskScore.round()}%',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: secondaryInk,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            if (_record.isAnalyzing)
-              Builder(
-                builder: (context) {
-                  final pct = normalizeAnalysisProgressPercent(
-                    _record.uploadProgress,
-                  );
-                  final progressValue = (pct / 100.0).clamp(0.0, 1.0);
-                  return Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: progressSurface,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.2,
-                                color: colors.primary,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                formatAnalysisStageMessage(pct),
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  height: 1.35,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '$pct%',
-                              key: const Key('analysis_progress_percent_text'),
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: colors.primary,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: TweenAnimationBuilder<double>(
-                            tween: Tween<double>(end: progressValue),
-                            duration: const Duration(milliseconds: 300),
-                            curve: Curves.easeOutCubic,
-                            builder: (context, animatedValue, _) =>
-                                LinearProgressIndicator(
-                                  value: animatedValue > 0
-                                      ? animatedValue
-                                      : null,
-                                  minHeight: 6,
-                                ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              )
-            else if (_record.isFailed)
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? const Color(0xFF3A1B1E)
-                      : AppTheme.errorSurface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: isDark
-                        ? const Color(0xFF6B2A30)
-                        : AppTheme.errorBorder,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      'Không thể phân tích bản ghi âm này',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: isDark
-                            ? const Color(0xFFFCA5A5)
-                            : AppTheme.error,
-                      ),
-                    ),
-                    if (_record.errorMessage.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        _record.errorMessage,
-                        style: TextStyle(fontSize: 12.5, color: secondaryInk),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    FilledButton.icon(
-                      onPressed: _retrying ? null : _retryAnalysis,
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: Text(
-                        _retrying ? 'Đang gửi lại...' : 'Thử lại phân tích',
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else ...[
-              if (_record.scamType.isNotEmpty && _record.isScamRisk) ...[
-                Text(
-                  _record.scamType,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? const Color(0xFFFCA5A5) : AppTheme.error,
-                  ),
-                ),
-                const SizedBox(height: 4),
-              ],
-              Text(
-                _record.summary.isNotEmpty
-                    ? _record.summary
-                    : 'Chưa phát hiện dấu hiệu lừa đảo trong nội dung cuộc gọi.',
-                style: const TextStyle(fontSize: 14, height: 1.45),
-              ),
-              if (_record.evidence.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final cue in _record.evidence)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF3E181E)
-                              : AppTheme.errorSurface,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: isDark
-                                ? const Color(0xFF6B2A30)
-                                : AppTheme.errorBorder,
-                          ),
-                        ),
-                        child: Text(
-                          cue,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: isDark
-                                ? const Color(0xFFFCA5A5)
-                                : AppTheme.error,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAudioPlayerStrip(
-    BuildContext context, {
-    required Color audioSurface,
-    required Color borderColor,
-    required Color secondaryInk,
-  }) {
-    final colors = Theme.of(context).colorScheme;
-    final active = _playback.isActiveFor(_record.id);
-    final isPlaying = active && _playback.isPlaying;
-    final totalMs = active && _playback.durationMs > 0
-        ? _playback.durationMs
-        : (_record.durationSec > 0 ? _record.durationSec * 1000 : 1000);
-    final posMs = _scrubMs?.round() ?? (active ? _playback.positionMs : 0);
-    final clampedPos = posMs.clamp(0, totalMs).toDouble();
-    final speedLabel = _selectedSpeed == 1.0
-        ? '1x'
-        : (_selectedSpeed == 2.0 ? '2x' : '1.5x');
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 10, 6, 10),
-      decoration: BoxDecoration(
-        color: audioSurface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor),
-      ),
-      child: Row(
-        children: [
-          InkWell(
-            key: const Key('audio_play_pause_button'),
-            onTap: _togglePlayPause,
-            borderRadius: BorderRadius.circular(999),
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: colors.primary,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                color: colors.onPrimary,
-                size: 24,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 3,
-                    thumbShape: const RoundSliderThumbShape(
-                      enabledThumbRadius: 6,
-                    ),
-                    overlayShape: const RoundSliderOverlayShape(
-                      overlayRadius: 14,
-                    ),
-                  ),
-                  child: Slider(
-                    value: clampedPos,
-                    min: 0,
-                    max: totalMs.toDouble(),
-                    onChanged: active
-                        ? (value) => setState(() => _scrubMs = value)
-                        : null,
-                    onChangeEnd: active
-                        ? (value) async {
-                            final next = await widget.gateway.seekAudio(
-                              value.round(),
-                            );
-                            if (!mounted) return;
-                            setState(() {
-                              _scrubMs = null;
-                              _playback = next;
-                            });
-                          }
-                        : null,
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        formatAudioClock(posMs),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: secondaryInk,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      Text(
-                        formatAudioClock(totalMs),
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: secondaryInk,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          InkWell(
-            key: const Key('audio_speed_button'),
-            onTap: _cycleSpeed,
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: borderColor),
-              ),
-              child: Text(
-                speedLabel,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Tooltip(
-            message: _transcriptExpanded ? 'Ẩn lời thoại' : 'Xem lời thoại',
-            child: InkWell(
-              key: const Key('transcript_dropdown_button'),
-              onTap: () =>
-                  setState(() => _transcriptExpanded = !_transcriptExpanded),
-              borderRadius: BorderRadius.circular(10),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                width: 36,
-                height: 36,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: _transcriptExpanded
-                      ? colors.primary
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: _transcriptExpanded ? colors.primary : borderColor,
-                  ),
-                ),
-                child: _TranscriptMicIcon(
-                  size: 20,
-                  color: _transcriptExpanded
-                      ? colors.onPrimary
-                      : colors.onSurface,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDialogueTranscript(
-    BuildContext context, {
-    required Color surfaceColor,
-    required Color borderColor,
-    required Color secondaryInk,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    if (_record.isAnalyzing) {
-      return Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: surfaceColor,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: borderColor),
-        ),
-        child: Text(
-          'Lời thoại sẽ hiển thị tại đây ngay khi phân tích hoàn tất.',
-          style: TextStyle(fontSize: 13.5, color: secondaryInk),
-        ),
-      );
-    }
-
-    final turns = parseDialogueTurns(_record.transcript);
-    if (turns.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: surfaceColor,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: borderColor),
-        ),
-        child: Text(
-          'Không nhận diện được lời nói rõ ràng trong bản ghi âm này.',
-          style: TextStyle(fontSize: 13.5, color: secondaryInk),
-        ),
-      );
-    }
-
-    final speakerABg = isDark
-        ? const Color(0xFF23385A)
-        : const Color(0xFFDCEBFF);
-    final speakerAFg = isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid;
-    final speakerBBg = isDark
-        ? const Color(0xFF1A3D33)
-        : const Color(0xFFD7F7E6);
-    final speakerBFg = isDark
-        ? const Color(0xFF6EE7B7)
-        : const Color(0xFF047857);
-
-    return Container(
-      key: const Key('transcript_dialogue_container'),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: surfaceColor,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < turns.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
-            _buildTurnRow(
-              context,
-              turn: turns[i],
-              speakerABg: speakerABg,
-              speakerAFg: speakerAFg,
-              speakerBBg: speakerBBg,
-              speakerBFg: speakerBFg,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTurnRow(
-    BuildContext context, {
-    required DialogueTurn turn,
-    required Color speakerABg,
-    required Color speakerAFg,
-    required Color speakerBBg,
-    required Color speakerBFg,
-  }) {
-    final isB = turn.speaker == 'B';
-    final badgeBg = isB ? speakerBBg : speakerABg;
-    final badgeFg = isB ? speakerBFg : speakerAFg;
-    final baseStyle = TextStyle(
-      fontSize: 14,
-      height: 1.45,
-      color: Theme.of(context).colorScheme.onSurface,
-    );
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (turn.speaker != null) ...[
-          Container(
-            width: 26,
-            height: 26,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              turn.speaker!,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w800,
-                color: badgeFg,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-        ],
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: _HighlightedTranscriptText(
-              text: turn.text,
-              keywords: _record.evidence,
-              baseStyle: baseStyle,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildQuickActionsCard(
     BuildContext context, {
     required Color cardColor,
@@ -1102,19 +475,24 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
         children: [
           ListTile(
             key: const Key('action_report_scam'),
-            leading: Icon(Icons.report_gmailerrorred_rounded, color: dangerColor),
+            leading: Icon(
+              Icons.report_gmailerrorred_rounded,
+              color: dangerColor,
+            ),
             title: Text(
               'Báo cáo số lừa đảo',
               style: TextStyle(fontWeight: FontWeight.w600, color: dangerColor),
             ),
             trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-            onTap: _openReportScreen,
+            onTap: _openingReport ? null : _openReportScreen,
           ),
           Divider(height: 1, indent: 54, color: borderColor),
           ListTile(
             key: const Key('action_toggle_blacklist'),
             leading: Icon(
-              _isBlacklisted ? Icons.block_rounded : Icons.phone_disabled_rounded,
+              _isBlacklisted
+                  ? Icons.block_rounded
+                  : Icons.phone_disabled_rounded,
               color: _isBlacklisted
                   ? (_callScreeningRoleHeld
                         ? AppTheme.accentAmber
@@ -1221,158 +599,4 @@ class _DetailStatusPill extends StatelessWidget {
       ),
     );
   }
-}
-
-class _HighlightedTranscriptText extends StatelessWidget {
-  const _HighlightedTranscriptText({
-    required this.text,
-    required this.keywords,
-    required this.baseStyle,
-  });
-
-  final String text;
-  final List<String> keywords;
-  final TextStyle baseStyle;
-
-  @override
-  Widget build(BuildContext context) {
-    final activeKeywords = keywords
-        .map((k) => k.trim())
-        .where((k) => k.length >= 2)
-        .toList(growable: false);
-    if (activeKeywords.isEmpty) {
-      return SelectableText(text, style: baseStyle);
-    }
-
-    final pattern = RegExp(
-      activeKeywords.map(RegExp.escape).join('|'),
-      caseSensitive: false,
-    );
-    final matches = pattern.allMatches(text).toList(growable: false);
-    if (matches.isEmpty) {
-      return SelectableText(text, style: baseStyle);
-    }
-
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final highlightBg = isDark
-        ? const Color(0xFF5C242B)
-        : const Color(0xFFFEE2E2);
-    final highlightFg = isDark ? const Color(0xFFFECACA) : AppTheme.error;
-
-    final spans = <InlineSpan>[];
-    var cursor = 0;
-    for (final match in matches) {
-      if (match.start > cursor) {
-        spans.add(TextSpan(text: text.substring(cursor, match.start)));
-      }
-      spans.add(
-        TextSpan(
-          text: text.substring(match.start, match.end),
-          style: baseStyle.copyWith(
-            fontWeight: FontWeight.w700,
-            color: highlightFg,
-            backgroundColor: highlightBg,
-          ),
-        ),
-      );
-      cursor = match.end;
-    }
-    if (cursor < text.length) {
-      spans.add(TextSpan(text: text.substring(cursor)));
-    }
-
-    return SelectableText.rich(TextSpan(style: baseStyle, children: spans));
-  }
-}
-
-class _TranscriptMicIcon extends StatelessWidget {
-  const _TranscriptMicIcon({required this.size, required this.color});
-
-  final double size;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size.square(size),
-      painter: _TranscriptMicPainter(color: color),
-    );
-  }
-}
-
-class _TranscriptMicPainter extends CustomPainter {
-  const _TranscriptMicPainter({required this.color});
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final s = size.width / 24.0;
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.85 * s
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-
-    // Document outline with folded bottom-left corner and clear gap for mic
-    final doc = Path()
-      ..moveTo(17.2 * s, 8.2 * s)
-      ..lineTo(17.2 * s, 3.8 * s)
-      ..quadraticBezierTo(17.2 * s, 2.4 * s, 15.8 * s, 2.4 * s)
-      ..lineTo(4.2 * s, 2.4 * s)
-      ..quadraticBezierTo(2.8 * s, 2.4 * s, 2.8 * s, 3.8 * s)
-      ..lineTo(2.8 * s, 17.2 * s)
-      ..lineTo(6.2 * s, 20.6 * s)
-      ..lineTo(12.8 * s, 20.6 * s);
-    canvas.drawPath(doc, stroke);
-
-    // Folded corner crease
-    final fold = Path()
-      ..moveTo(2.8 * s, 17.2 * s)
-      ..lineTo(6.2 * s, 17.2 * s)
-      ..lineTo(6.2 * s, 20.6 * s);
-    canvas.drawPath(fold, stroke);
-
-    // Transcript lines
-    canvas.drawLine(Offset(6.2 * s, 6.8 * s), Offset(13.8 * s, 6.8 * s), stroke);
-    canvas.drawLine(
-      Offset(6.2 * s, 10.6 * s),
-      Offset(13.0 * s, 10.6 * s),
-      stroke,
-    );
-    canvas.drawLine(
-      Offset(6.2 * s, 14.4 * s),
-      Offset(11.4 * s, 14.4 * s),
-      stroke,
-    );
-
-    // Microphone capsule (bottom-right)
-    final micCapsule = RRect.fromLTRBR(
-      15.8 * s,
-      10.2 * s,
-      20.4 * s,
-      16.6 * s,
-      Radius.circular(2.3 * s),
-    );
-    canvas.drawRRect(micCapsule, stroke);
-
-    // Microphone cradle arc, stem, and base
-    final arcRect = Rect.fromLTRB(13.9 * s, 11.4 * s, 22.3 * s, 18.8 * s);
-    canvas.drawArc(arcRect, 0, math.pi, false, stroke);
-    canvas.drawLine(
-      Offset(18.1 * s, 18.8 * s),
-      Offset(18.1 * s, 21.5 * s),
-      stroke,
-    );
-    canvas.drawLine(
-      Offset(15.8 * s, 21.5 * s),
-      Offset(20.4 * s, 21.5 * s),
-      stroke,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _TranscriptMicPainter oldDelegate) =>
-      oldDelegate.color != color;
 }

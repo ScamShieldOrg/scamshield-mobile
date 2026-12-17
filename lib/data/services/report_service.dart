@@ -65,7 +65,7 @@ class ReportService {
     ];
   }
 
-  Future<String> submit(
+  Future<({int id, String code})> submit(
     String token,
     Map<String, Object> payload,
     List<ReportEvidence> evidence, {
@@ -104,10 +104,13 @@ class ReportService {
       final data = body['data'];
       if ((body['isSuccess'] ?? body['success']) != true ||
           data is! Map ||
-          data['id'] is! num) {
+          (data['id'] is! int || (data['id'] as int) <= 0)) {
         throw const FormatException('Chưa nhận được xác nhận lưu báo cáo.');
       }
-      return data['reportCode']?.toString() ?? '#RPT-${data['id']}';
+      return (
+        id: data['id'] as int,
+        code: data['reportCode']?.toString() ?? '#RPT-${data['id']}',
+      );
     } finally {
       client.close();
     }

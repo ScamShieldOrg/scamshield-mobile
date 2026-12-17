@@ -10,10 +10,15 @@ enum CallFilterTab { all, scam, analyzing }
 
 @immutable
 class DialogueTurn {
-  const DialogueTurn({required this.speaker, required this.text});
+  const DialogueTurn({
+    required this.speaker,
+    required this.text,
+    this.speakerIndex = 0,
+  });
 
   final String? speaker;
   final String text;
+  final int speakerIndex;
 }
 
 @immutable
@@ -129,14 +134,11 @@ class AnalyzedCallItem {
   DateTime get endedAt => DateTime.fromMillisecondsSinceEpoch(
     endedAtMs > 0
         ? endedAtMs
-        : (answeredAtMs > 0
-              ? answeredAtMs + durationSec * 1000
-              : updatedAtMs),
+        : (answeredAtMs > 0 ? answeredAtMs + durationSec * 1000 : updatedAtMs),
   );
 
   bool get isScamRisk =>
-      status == CallAnalysisStatus.completed &&
-      verdict == CallVerdict.scamRisk;
+      status == CallAnalysisStatus.completed && verdict == CallVerdict.scamRisk;
 
   bool get isAnalyzing => status == CallAnalysisStatus.analyzing;
 
@@ -144,8 +146,7 @@ class AnalyzedCallItem {
 
   bool get hasAudio => audioUri.isNotEmpty || filename.isNotEmpty;
 
-  String get normalizedDigits =>
-      callNumber.replaceAll(RegExp(r'[^0-9]'), '');
+  String get normalizedDigits => callNumber.replaceAll(RegExp(r'[^0-9]'), '');
 
   String get formattedPhoneNumber => formatVietnamesePhone(callNumber);
 
@@ -183,6 +184,7 @@ class AudioPlaybackState {
     this.audioUri = '',
     this.isPlaying = false,
     this.isPaused = false,
+    this.failed = false,
     this.positionMs = 0,
     this.durationMs = 0,
     this.speed = 1.0,
@@ -192,6 +194,7 @@ class AudioPlaybackState {
   final String audioUri;
   final bool isPlaying;
   final bool isPaused;
+  final bool failed;
   final int positionMs;
   final int durationMs;
   final double speed;
@@ -202,6 +205,7 @@ class AudioPlaybackState {
       audioUri: (map['audioUri'] as String?) ?? '',
       isPlaying: map['isPlaying'] == true,
       isPaused: map['isPaused'] == true,
+      failed: map['failed'] == true,
       positionMs: (map['positionMs'] as num?)?.toInt() ?? 0,
       durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
       speed: (map['speed'] as num?)?.toDouble() ?? 1.0,
@@ -408,30 +412,55 @@ String formatAnalysisStageMessage(int percent) {
   return 'Đang chuẩn bị phân tích bản ghi âm...';
 }
 
-final _speakerLinePattern = RegExp(
-  r'^\s*(?:Người\s+)?([AB])\s*:\s*(.*)$',
-  caseSensitive: false,
-);
+final _speakerLinePattern = RegExp(r'^\s*([^\d:\n][^:\n]{0,29}):\s*(.*)$');
+
+int _resolveSpeakerIndex(String speaker, Map<String, int> speakerMap) {
+  final key = speaker.trim().toLowerCase();
+  final existing = speakerMap[key];
+  if (existing != null) return existing;
+  var index = speakerMap.length;
+  if (key == 'người nhận' || key == 'b' || key == 'người b') {
+    index = 1;
+  } else if (key == 'người gọi' || key == 'a' || key == 'người a') {
+    index = 0;
+  }
+  speakerMap[key] = index;
+  return index;
+}
 
 List<DialogueTurn> parseDialogueTurns(String transcript) {
   final trimmed = transcript.trim();
   if (trimmed.isEmpty) return const [];
 
+  final speakerMap = <String, int>{};
   final turns = <DialogueTurn>[];
   for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
     final line = rawLine.trim();
     if (line.isEmpty) continue;
     final match = _speakerLinePattern.firstMatch(line);
     if (match != null) {
-      final speaker = match.group(1)!.toUpperCase();
+      final rawSpeaker = match.group(1)!.trim();
+      final speaker = rawSpeaker.length == 1
+          ? rawSpeaker.toUpperCase()
+          : rawSpeaker;
       final body = (match.group(2) ?? '').trim();
       if (body.isNotEmpty) {
-        turns.add(DialogueTurn(speaker: speaker, text: body));
+        turns.add(
+          DialogueTurn(
+            speaker: speaker,
+            speakerIndex: _resolveSpeakerIndex(speaker, speakerMap),
+            text: body,
+          ),
+        );
       }
     } else if (turns.isNotEmpty && turns.last.speaker != null) {
       final previous = turns.removeLast();
       turns.add(
-        DialogueTurn(speaker: previous.speaker, text: '${previous.text} $line'),
+        DialogueTurn(
+          speaker: previous.speaker,
+          speakerIndex: previous.speakerIndex,
+          text: '${previous.text} $line',
+        ),
       );
     } else {
       turns.add(DialogueTurn(speaker: null, text: line));

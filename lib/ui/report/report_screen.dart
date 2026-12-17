@@ -19,6 +19,7 @@ class ReportScreen extends StatefulWidget {
     this.initialValue,
     this.initialDescription,
     this.initialPhoneNumber,
+    this.loadCallEvidence,
     this.onSignOut,
     this.onLightModeChanged,
   });
@@ -28,6 +29,8 @@ class ReportScreen extends StatefulWidget {
   final String? initialValue;
   final String? initialDescription;
   final String? initialPhoneNumber;
+  final Future<ReportCallEvidence> Function(String accessToken)?
+  loadCallEvidence;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
 
@@ -36,6 +39,7 @@ class ReportScreen extends StatefulWidget {
 }
 
 class _ReportScreenState extends State<ReportScreen> {
+  bool _sending = false;
   final _formKey = GlobalKey<ReportFormState>();
 
   Future<bool> _confirmTabChange() async {
@@ -79,22 +83,47 @@ class _ReportScreenState extends State<ReportScreen> {
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Column(
               children: [
-                const _ReportHero(),
-                const SizedBox(height: 18),
-                ReportForm(
-                  key: _formKey,
-                  initialTarget: widget.initialTarget,
-                  initialValue: widget.initialValue,
-                  initialDescription: widget.initialDescription,
-                  accessToken:
-                      context.watch<AuthState?>()?.session?.accessToken ??
-                      widget.accessToken,
-                  initialPhoneNumber: widget.initialPhoneNumber,
-                  onShowPrivacyNotice: () => showReportPrivacyNotice(context),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    children: [
+                      const _ReportHero(),
+                      const SizedBox(height: 18),
+                      ReportForm(
+                        key: _formKey,
+                        pinSubmit: true,
+                        onBusyChanged: (busy) =>
+                            setState(() => _sending = busy),
+                        initialTarget: widget.initialTarget,
+                        initialValue: widget.initialValue,
+                        initialDescription: widget.initialDescription,
+                        accessToken:
+                            context.watch<AuthState?>()?.session?.accessToken ??
+                            widget.accessToken,
+                        initialPhoneNumber: widget.initialPhoneNumber,
+                        loadCallEvidence: widget.loadCallEvidence,
+                        onShowPrivacyNotice: () =>
+                            showReportPrivacyNotice(context),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(50),
+                    ),
+                    onPressed: _sending
+                        ? null
+                        : () => _formKey.currentState?.submit(),
+                    icon: const Icon(Icons.send_outlined),
+                    label: Text(_sending ? 'Đang gửi báo cáo…' : 'Gửi báo cáo'),
+                  ),
                 ),
               ],
             ),

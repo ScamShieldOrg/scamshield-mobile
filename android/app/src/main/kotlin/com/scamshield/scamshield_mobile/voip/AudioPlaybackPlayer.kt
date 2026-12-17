@@ -16,6 +16,7 @@ object AudioPlaybackPlayer {
     private var currentUri: String? = null
     private var isPausedState: Boolean = false
     private var currentSpeed: Float = 1.0f
+    private var failedRecordId: String? = null
 
     @Volatile
     var onStateChanged: (() -> Unit)? = null
@@ -53,8 +54,8 @@ object AudioPlaybackPlayer {
                 stop()
             }
             mp.setOnErrorListener { _, what, extra ->
-                Log.e(TAG, "PLAYBACK_ERROR what=$what extra=$extra uri=$resolved")
-                stop()
+                Log.e(TAG, "PLAYBACK_ERROR what=$what extra=$extra")
+                failPlayback(recordId, mp)
                 true
             }
             mp.prepare()
@@ -71,12 +72,12 @@ object AudioPlaybackPlayer {
             currentUri = uriString.ifBlank { resolved.toString() }
             isPausedState = false
             currentSpeed = clampedSpeed
-            Log.i(TAG, "PLAYBACK_START record=$recordId uri=$resolved speed=$clampedSpeed")
+            Log.i(TAG, "PLAYBACK_START record=$recordId speed=$clampedSpeed")
             onStateChanged?.invoke()
             getState() + ("ok" to true)
         } catch (error: Exception) {
             releasePlayerQuietly(localPlayer)
-            Log.e(TAG, "PLAYBACK_FAILED uri=$resolved: ${error.message}", error)
+            Log.e(TAG, "PLAYBACK_FAILED: ${error.javaClass.simpleName}")
             stop()
             getState() + ("ok" to false) + ("error" to (error.message ?: "Không phát được file ghi âm."))
         }
@@ -156,10 +157,19 @@ object AudioPlaybackPlayer {
         stopInternal(notify = true)
     }
 
+    @Synchronized
+    private fun failPlayback(recordId: String, source: MediaPlayer) {
+        if (player !== source) return
+        stopInternal(notify = false)
+        failedRecordId = recordId
+        onStateChanged?.invoke()
+    }
+
     private fun stopInternal(notify: Boolean) {
         val mp = player
         player = null
         currentRecordId = null
+        failedRecordId = null
         currentUri = null
         isPausedState = false
         if (mp != null) {
@@ -208,7 +218,8 @@ object AudioPlaybackPlayer {
             0
         }
         return mapOf(
-            "recordId" to (currentRecordId ?: ""),
+            "recordId" to (currentRecordId ?: failedRecordId ?: ""),
+            "failed" to (failedRecordId != null),
             "audioUri" to (currentUri ?: ""),
             "isPlaying" to playing,
             "isPaused" to (mp != null && !playing && isPausedState),

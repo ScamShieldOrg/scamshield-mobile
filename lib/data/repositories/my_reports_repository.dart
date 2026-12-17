@@ -66,6 +66,7 @@ class MyReportsRepository {
     int? categoryId,
     String? regionCode,
     List<MyReportEvidence>? evidences,
+    bool? detachAudioRecording,
   }) {
     return _apiService.updateOwnReport(
       accessToken: accessToken,
@@ -74,6 +75,7 @@ class MyReportsRepository {
       categoryId: categoryId,
       regionCode: regionCode,
       evidences: evidences,
+      detachAudioRecording: detachAudioRecording,
     );
   }
 
