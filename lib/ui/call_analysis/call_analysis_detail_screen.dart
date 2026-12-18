@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,7 +14,6 @@ import '../shared/annotated_sensitive_text.dart';
 import '../shared/tier2_analysis_model.dart';
 import '../shared/tier2_analysis_panel.dart';
 import 'call_analysis_channel.dart';
-import 'call_audio_recording_card.dart';
 import 'call_analysis_models.dart';
 import 'call_block_dialog.dart';
 import 'call_blocking_view_model.dart';
@@ -86,6 +86,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
   );
 
   StreamSubscription<String>? _eventSub;
+  Timer? _playbackTimer;
   Timer? _analyzingPollTimer;
 
   @override
@@ -104,7 +105,9 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     _syncPlaybackState();
     _reloadRecord();
     _eventSub = widget.gateway.events.listen((event) {
-      if (event == 'records_changed') {
+      if (event == 'playback_changed') {
+        _syncPlaybackState();
+      } else if (event == 'records_changed') {
         _reloadRecord();
       }
     });
@@ -122,6 +125,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _eventSub?.cancel();
+    _playbackTimer?.cancel();
     _analyzingPollTimer?.cancel();
     _blockingViewModel.dispose();
     if (_playback.isActiveFor(_record.id)) {
@@ -144,26 +148,21 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
     try {
       final snapshot = await widget.gateway.getStatus();
       if (!mounted) return;
-      final match = snapshot.analyzedCalls
-          .where((item) => item.id == _record.id)
-          .firstOrNull;
-      setState(() {
-        if (match != null) {
-          _record = match;
-        }
-        _isBlacklisted = snapshot.isNumberBlacklisted(_record.callNumber);
-        _callScreeningRoleAvailable = snapshot.callScreeningRoleAvailable;
-        _callScreeningRoleHeld = snapshot.callScreeningRoleHeld;
-        _callRedirectionRoleAvailable = snapshot.callRedirectionRoleAvailable;
-        _callRedirectionRoleHeld = snapshot.callRedirectionRoleHeld;
-        _callScreeningEnabled = snapshot.callScreeningEnabled;
-        _contactsPermissionGranted = snapshot.contactsPermissionGranted;
-        _playback = snapshot.playbackState;
-        _retrying = false;
-      });
-      _ensureAnalyzingPoll();
+      _applySnapshot(snapshot);
     } catch (_) {
       if (mounted) setState(() => _retrying = false);
+    }
+  }
+
+  void _ensurePlaybackTimer() {
+    if (_playback.isActiveFor(_record.id) && _playback.isPlaying) {
+      _playbackTimer ??= Timer.periodic(
+        const Duration(milliseconds: 250),
+        (_) => _syncPlaybackState(),
+      );
+    } else {
+      _playbackTimer?.cancel();
+      _playbackTimer = null;
     }
   }
 
@@ -374,7 +373,6 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
   }
 
   Future<void> _openReportScreen() async {
-    if (_openingReport) return;
     final auth = context.read<AuthState?>();
     final token = auth?.session?.accessToken ?? widget.accessToken;
     if (token == null || token.isEmpty) {
@@ -385,13 +383,53 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
       );
       return;
     }
+    final record = _record;
+    final gateway = widget.gateway;
+    final service = AudioRecordingService(
+      resolveToken: auth?.resolveAccessToken,
+    );
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ReportScreen(
           accessToken: token,
-          initialPhoneNumber: _record.normalizedDigits.isNotEmpty
-              ? _record.normalizedDigits
-              : _record.callNumber,
+          initialPhoneNumber: record.normalizedDigits.isNotEmpty
+              ? record.normalizedDigits
+              : record.callNumber,
+          loadCallEvidence: (accessToken) async {
+            final serverId = record.serverRecordingId.trim();
+            final data = await service.getRecording(
+              accessToken,
+              recordingId: serverId,
+              clientRecordingId: record.clientRecordingId.trim(),
+            );
+            final id = data['recordingId'];
+            if (id is! String ||
+                id.trim().isEmpty ||
+                (serverId.isNotEmpty && id != serverId)) {
+              throw const ApiException(
+                'Không thể xác định bản ghi của cuộc gọi này.',
+              );
+            }
+            return (
+              recording: AnalyzedCallItem.fromMap({
+                ...data,
+                'id': id,
+                'serverRecordingId': id,
+                'callNumber': data['callerNumber'] ?? record.callNumber,
+                'direction': data['callDirection'] ?? record.direction.name,
+                'durationSec': data['durationSeconds'] ?? record.durationSec,
+                'filename': data['originalFilename'] ?? record.filename,
+                'riskScore': data['riskScore'] ?? double.nan,
+              }),
+              gateway: gateway,
+              resolveAudioUri: data['status'] == 'READY'
+                  ? () => service.playbackUrl(
+                      auth?.session?.accessToken ?? accessToken,
+                      id,
+                    )
+                  : null,
+            );
+          },
           onSignOut: widget.onSignOut,
           onLightModeChanged: widget.onLightModeChanged,
         ),
@@ -1495,7 +1533,7 @@ class _CallAnalysisDetailScreenState extends State<CallAnalysisDetailScreen>
               style: TextStyle(fontWeight: FontWeight.w600, color: dangerColor),
             ),
             trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-            onTap: _openingReport ? null : _openReportScreen,
+            onTap: _openReportScreen,
           ),
           Divider(height: 1, indent: 54, color: borderColor),
           _buildBlockActionTile(context),

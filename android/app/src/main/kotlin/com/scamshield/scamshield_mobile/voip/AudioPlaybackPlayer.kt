@@ -12,6 +12,7 @@ import java.io.File
 object AudioPlaybackPlayer {
     private const val TAG = "ScamShieldPostCall"
     private var player: MediaPlayer? = null
+    private var preparingPlayer: MediaPlayer? = null
     private var currentRecordId: String? = null
     private var currentUri: String? = null
     private var isPausedState: Boolean = false
@@ -50,29 +51,24 @@ object AudioPlaybackPlayer {
             } else {
                 mp.setDataSource(context.applicationContext, resolved)
             }
-            mp.setOnCompletionListener {
-                stop()
+            mp.setOnPreparedListener { startPrepared(recordId, it) }
+            mp.setOnCompletionListener { completed ->
+                synchronized(this) {
+                    if (player === completed) stop()
+                }
             }
             mp.setOnErrorListener { _, what, extra ->
                 Log.e(TAG, "PLAYBACK_ERROR what=$what extra=$extra")
                 failPlayback(recordId, mp)
                 true
             }
-            mp.prepare()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && clampedSpeed != 1.0f) {
-                try {
-                    mp.playbackParams = PlaybackParams().setSpeed(clampedSpeed)
-                } catch (_: Exception) {
-                }
-            }
-            mp.start()
-            player = mp
+            preparingPlayer = mp
             localPlayer = null
             currentRecordId = recordId
             currentUri = uriString.ifBlank { resolved.toString() }
             isPausedState = false
             currentSpeed = clampedSpeed
-            Log.i(TAG, "PLAYBACK_START record=$recordId speed=$clampedSpeed")
+            mp.prepareAsync()
             onStateChanged?.invoke()
             getState() + ("ok" to true)
         } catch (error: Exception) {
@@ -81,6 +77,28 @@ object AudioPlaybackPlayer {
             stop()
             getState() + ("ok" to false) + ("error" to (error.message ?: "Không phát được file ghi âm."))
         }
+    }
+
+    @Synchronized
+    private fun startPrepared(recordId: String, source: MediaPlayer) {
+        if (preparingPlayer !== source) return
+        preparingPlayer = null
+        player = source
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && currentSpeed != 1.0f) {
+            try {
+                source.playbackParams = PlaybackParams().setSpeed(currentSpeed)
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            source.start()
+        } catch (error: Exception) {
+            Log.e(TAG, "PLAYBACK_FAILED: ${error.javaClass.simpleName}")
+            failPlayback(recordId, source)
+            return
+        }
+        Log.i(TAG, "PLAYBACK_START record=$recordId speed=$currentSpeed")
+        onStateChanged?.invoke()
     }
 
     @Synchronized
@@ -159,14 +177,15 @@ object AudioPlaybackPlayer {
 
     @Synchronized
     private fun failPlayback(recordId: String, source: MediaPlayer) {
-        if (player !== source) return
+        if (player !== source && preparingPlayer !== source) return
         stopInternal(notify = false)
         failedRecordId = recordId
         onStateChanged?.invoke()
     }
 
     private fun stopInternal(notify: Boolean) {
-        val mp = player
+        val mp = player ?: preparingPlayer
+        preparingPlayer = null
         player = null
         currentRecordId = null
         failedRecordId = null
@@ -183,14 +202,9 @@ object AudioPlaybackPlayer {
     private fun releasePlayerQuietly(mp: MediaPlayer?) {
         if (mp == null) return
         try {
+            mp.setOnPreparedListener(null)
             mp.setOnCompletionListener(null)
             mp.setOnErrorListener(null)
-        } catch (_: Exception) {
-        }
-        try {
-            if (mp.isPlaying) {
-                mp.stop()
-            }
         } catch (_: Exception) {
         }
         try {

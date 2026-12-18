@@ -1569,7 +1569,7 @@ bool _containsRawTechnicalError(String text) {
 }
 
 final _speakerLinePattern = RegExp(
-  r'^\s*(?:Người\s+)?([AB])\s*:\s*(.*)$',
+  r'^\s*(?:Người\s+)?([AB]|Người gọi|Người nhận)\s*:\s*(.*)$',
   caseSensitive: false,
 );
 
@@ -1577,7 +1577,6 @@ List<DialogueTurn> parseDialogueTurns(String transcript) {
   final trimmed = transcript.trim();
   if (trimmed.isEmpty) return const [];
 
-  final speakerMap = <String, int>{};
   final turns = <DialogueTurn>[];
   for (final rawLine in trimmed.split(RegExp(r'\r?\n'))) {
     final line = rawLine.trim();
@@ -1593,7 +1592,8 @@ List<DialogueTurn> parseDialogueTurns(String transcript) {
         turns.add(
           DialogueTurn(
             speaker: speaker,
-            speakerIndex: _resolveSpeakerIndex(speaker, speakerMap),
+            speakerIndex:
+                speaker == 'B' || speaker.toLowerCase() == 'người nhận' ? 1 : 0,
             text: body,
           ),
         );
