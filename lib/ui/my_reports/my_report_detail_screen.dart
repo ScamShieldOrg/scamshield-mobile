@@ -10,6 +10,7 @@ import '../../data/repositories/my_reports_repository.dart';
 import 'edit_my_report_screen.dart';
 import '../auth/session_expired_dialog.dart';
 import 'my_report_evidence_viewer.dart';
+import 'my_report_audio_evidence.dart';
 import 'my_report_card.dart';
 import 'my_report_evidence_file.dart';
 import 'my_reports_formatting.dart';
@@ -663,10 +664,20 @@ class _MyReportDetailScreenState extends State<MyReportDetailScreen> {
           _SectionHeader(
             icon: Icons.attach_file_rounded,
             title: 'Tệp minh chứng',
-            trailingCount: detail.evidences.length,
+            trailingCount:
+                detail.evidences.length + (detail.showAudioEvidence ? 1 : 0),
           ),
           const SizedBox(height: 12),
-          if (detail.evidences.isEmpty)
+          if (detail.showAudioEvidence) ...[
+            MyReportAudioEvidence(
+              key: ValueKey(widget.reportId),
+              reportId: widget.reportId,
+              accessToken: widget.accessToken,
+              embedded: true,
+            ),
+            if (detail.evidences.isNotEmpty) const SizedBox(height: 8),
+          ],
+          if (detail.evidences.isEmpty && !detail.showAudioEvidence)
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(

@@ -144,12 +144,14 @@ class MyReportsApiService {
     int? categoryId,
     String? regionCode,
     List<MyReportEvidence>? evidences,
+    bool? detachAudioRecording,
   }) async {
     final uri = ApiConfig.resolve(
       '/user/reports/$id',
       baseUrlOverride: _baseUrl,
     );
     final payloadMap = <String, dynamic>{
+      'detachAudioRecording': ?detachAudioRecording,
       'description': description.trim(),
       'categoryId': (categoryId != null && categoryId > 0) ? categoryId : null,
       'regionCode': (regionCode != null && regionCode.trim().isNotEmpty)
@@ -298,6 +300,22 @@ class MyReportsApiService {
     'Accept': 'application/json',
     'Authorization': 'Bearer $accessToken',
   };
+
+  void close() => _client.close();
+
+  Future<Map<String, dynamic>> fetchAudioEvidence(
+    String accessToken,
+    int id, {
+    bool playback = false,
+  }) async {
+    final suffix = playback ? '?playback=true' : '';
+    final data = await _getData(
+      '/user/reports/$id/audio-evidence$suffix',
+      accessToken,
+    );
+    if (data is Map<String, dynamic>) return data;
+    throw const ApiException('Chưa tải được bản ghi âm của báo cáo.');
+  }
 
   Future<dynamic> _getData(String path, String accessToken) async {
     final uri = ApiConfig.resolve(path, baseUrlOverride: _baseUrl);

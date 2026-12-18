@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/app.dart';
@@ -22,6 +25,7 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_block_dialog.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_history_ttl_picker.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_recording_picker_sheet.dart';
+import 'package:scamshield_mobile/ui/report/report_screen.dart';
 import 'package:scamshield_mobile/ui/shared/scamshield_navigation.dart';
 
 class _DelayedAuthRepository extends AuthRepository {
@@ -651,8 +655,19 @@ void main() {
     );
     expect(turns.length, 3);
     expect(turns[0].speaker, 'A');
+    expect(turns[0].speakerIndex, 0);
     expect(turns[1].speaker, 'B');
+    expect(turns[1].speakerIndex, 1);
     expect(turns[2].speaker, 'A');
+
+    final namedTurns = parseDialogueTurns(
+      'Người gọi: Em gọi báo đơn hàng đang bị giữ.\nNgười nhận: Tôi sẽ kiểm tra trên ứng dụng.',
+    );
+    expect(namedTurns.length, 2);
+    expect(namedTurns[0].speaker, 'Người gọi');
+    expect(namedTurns[0].speakerIndex, 0);
+    expect(namedTurns[1].speaker, 'Người nhận');
+    expect(namedTurns[1].speakerIndex, 1);
 
     expect(formatVietnamesePhone('0947979716'), '0947 979 716');
     expect(formatCallDuration(18), '18 giây');
@@ -842,6 +857,71 @@ void main() {
     },
   );
 
+  testWidgets('Call report resolves only the selected ready recording', (
+    tester,
+  ) async {
+    const id = 'ac164d5c-4280-42e2-a7f4-5e76a4d8cdcd';
+    final call = AnalyzedCallItem.fromMap({
+      'id': 'local',
+      'serverRecordingId': id,
+      'callNumber': '0947979716',
+      'verdict': 'SCAM',
+    });
+    final gateway = _FakeCallAnalysisGateway(initialCalls: [call]);
+    addTearDown(gateway.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: CallAnalysisDetailScreen(
+          initialRecord: call,
+          gateway: gateway,
+          accessToken: 'token',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final report = find.byKey(const Key('action_report_scam'));
+    await tester.ensureVisible(report);
+    await tester.tap(report);
+    await tester.pumpAndSettle();
+    final screen = tester.widget<ReportScreen>(find.byType(ReportScreen));
+    expect(screen.initialPhoneNumber, call.callNumber);
+    var ready = false;
+    var playbackRequests = 0;
+    await http.runWithClient(
+      () async {
+        final load = screen.loadCallEvidence!;
+        expect((await load('token')).resolveAudioUri, isNull);
+        ready = true;
+        final evidence = await load('token');
+        expect(evidence.gateway, same(gateway));
+        expect(evidence.recording.serverRecordingId, id);
+        expect(playbackRequests, 0);
+        expect(
+          await evidence.resolveAudioUri!(),
+          Uri.parse('https://example.org/audio'),
+        );
+        expect(playbackRequests, 1);
+      },
+      () => MockClient((request) async {
+        final playback = request.url.path.endsWith('/playback-url');
+        if (playback) playbackRequests++;
+        expect(
+          request.url.path,
+          endsWith('/audio/recordings/$id${playback ? "/playback-url" : ""}'),
+        );
+        return http.Response(
+          jsonEncode({
+            'data': playback
+                ? {'playbackUrl': 'https://example.org/audio'}
+                : {'recordingId': id, 'status': ready ? 'READY' : 'PROCESSING'},
+          }),
+          200,
+        );
+      }),
+    );
+  });
+
   testWidgets(
     'CallAnalysisDetailScreen hides A/B transcript until audio dropdown is tapped and controls playback',
     (tester) async {
@@ -917,6 +997,17 @@ void main() {
       expect(find.byKey(const Key('action_copy_transcript')), findsNothing);
 
       await tester.tap(find.byKey(const Key('audio_play_pause_button')));
+      await tester.pump();
+      expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+
+      final playing = await gateway.getPlaybackState();
+      gateway.setPlaybackState(const AudioPlaybackState(), emit: false);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
+      expect(find.byIcon(Icons.pause_rounded), findsNothing);
+
+      gateway.setPlaybackState(playing);
+      await tester.pump();
       await tester.pump();
       expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
 

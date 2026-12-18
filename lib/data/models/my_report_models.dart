@@ -426,6 +426,8 @@ class MyReportDetail {
     this.slaTime,
     this.slaStatus,
     required this.evidences,
+    this.hasAudioEvidence = false,
+    this.audioRemovalPending = false,
     required this.moderationHistory,
   });
 
@@ -447,6 +449,9 @@ class MyReportDetail {
   final String? slaTime;
   final String? slaStatus;
   final List<MyReportEvidence> evidences;
+  final bool hasAudioEvidence;
+  final bool audioRemovalPending;
+  bool get showAudioEvidence => hasAudioEvidence && !audioRemovalPending;
   final List<MyReportModerationStep> moderationHistory;
 
   bool get isEditable => status == MyReportStatus.pending;
@@ -480,6 +485,8 @@ class MyReportDetail {
       updatedAt: _parseDateTime(json['updatedAt']),
       slaTime: _asNonEmptyString(json['slaTime']),
       slaStatus: _asNonEmptyString(json['slaStatus']),
+      hasAudioEvidence: json['hasAudioEvidence'] == true,
+      audioRemovalPending: json['audioRemovalPending'] == true,
       evidences: evidencesRaw
           .whereType<Map<String, dynamic>>()
           .map(MyReportEvidence.fromJson)

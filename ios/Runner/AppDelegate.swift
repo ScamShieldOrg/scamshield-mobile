@@ -1,10 +1,79 @@
 import Flutter
 import UIKit
 import Vision
+import AVFoundation
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
   private var pickerResult: FlutterResult?
+  private var reportAudioPlayer: AVPlayer?
+  private var reportAudioId = ""
+  private var reportAudioSpeed: Float = 1
+  private var reportAudioPaused = false
+
+  private func handleReportAudio(_ call: FlutterMethodCall, result: FlutterResult) {
+    let args = call.arguments as? [String: Any]
+    switch call.method {
+    case "playAudio":
+      guard let id = args?["recordId"] as? String,
+        let raw = args?["audioUri"] as? String,
+        let url = URL(string: raw), url.scheme == "https" else {
+        result(FlutterError(code: "audio_url", message: nil, details: nil))
+        return
+      }
+      reportAudioPlayer?.pause()
+      reportAudioPlayer = AVPlayer(url: url)
+      reportAudioId = id
+      reportAudioSpeed = (args?["speed"] as? NSNumber)?.floatValue ?? 1
+      reportAudioPaused = false
+      reportAudioPlayer?.rate = reportAudioSpeed
+    case "pauseAudio":
+      reportAudioPlayer?.pause()
+      reportAudioPaused = true
+    case "resumeAudio":
+      reportAudioPaused = false
+      reportAudioPlayer?.rate = reportAudioSpeed
+    case "seekAudio":
+      let ms = (args?["positionMs"] as? NSNumber)?.int64Value ?? 0
+      reportAudioPlayer?.seek(to: CMTime(value: ms, timescale: 1000))
+    case "setAudioSpeed":
+      reportAudioSpeed = (args?["speed"] as? NSNumber)?.floatValue ?? 1
+      if !reportAudioPaused { reportAudioPlayer?.rate = reportAudioSpeed }
+    case "stopAudio":
+      reportAudioPlayer?.pause()
+      reportAudioPlayer = nil
+    case "getPlaybackState":
+      break
+    default:
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    guard let player = reportAudioPlayer else {
+      result([String: Any]())
+      return
+    }
+    if player.currentItem?.status == .failed || player.status == .failed {
+      player.pause()
+      reportAudioPlayer = nil
+      result(["recordId": reportAudioId, "failed": true] as [String: Any])
+      return
+    }
+    let position = player.currentTime().seconds
+    let duration = player.currentItem?.duration.seconds ?? 0
+    if !reportAudioPaused && duration.isFinite && duration > 0 && position >= duration {
+      reportAudioPlayer = nil
+      result([String: Any]())
+      return
+    }
+    result([
+      "recordId": reportAudioId,
+      "isPlaying": !reportAudioPaused,
+      "isPaused": reportAudioPaused,
+      "positionMs": position.isFinite ? Int(position * 1000) : 0,
+      "durationMs": duration.isFinite ? Int(duration * 1000) : 0,
+      "speed": reportAudioSpeed
+    ] as [String: Any])
+  }
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -16,6 +85,13 @@ import Vision
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ReportEvidencePicker") else {
       return
+    }
+    FlutterMethodChannel(
+      name: "scamshield/voip_shield",
+      binaryMessenger: registrar.messenger()
+    ).setMethodCallHandler { [weak self] call, result in
+      guard let self else { result(FlutterMethodNotImplemented); return }
+      self.handleReportAudio(call, result: result)
     }
     FlutterMethodChannel(
       name: "scamshield/guest_session",
