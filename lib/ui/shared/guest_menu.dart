@@ -2,11 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/protection_sync_model.dart';
+import 'protection_options.dart';
 import '../../data/models/auth_user.dart';
 import '../auth/profile_screen.dart';
 import '../auth/login_screen.dart';
 import '../auth/register_screen.dart';
 import '../auth/protected_session_guard.dart';
+import '../dispute/submit_dispute_screen.dart';
 import '../education/education_screen.dart';
 import '../my_reports/my_reports_screen.dart';
 import '../resources/resource_screen.dart';
@@ -36,6 +39,7 @@ class GuestMenu extends StatelessWidget {
     this.isEducationOpen = false,
     this.isResourcesOpen = false,
     this.isMyReportsOpen = false,
+    this.isDisputeOpen = false,
   });
 
   final AuthUser? user;
@@ -47,10 +51,12 @@ class GuestMenu extends StatelessWidget {
   final bool isEducationOpen;
   final bool isResourcesOpen;
   final bool isMyReportsOpen;
+  final bool isDisputeOpen;
 
   @override
   Widget build(BuildContext context) {
     final authState = context.watch<AuthState?>();
+    final sync = context.watch<ProtectionSyncModel?>();
     final isSignedIn = authState != null
         ? authState.session != null
         : user != null || onSignOut != null;
@@ -158,8 +164,10 @@ class GuestMenu extends StatelessWidget {
                         ),
                         title: Text(destination.title),
                         selected:
-                            destination == _GuestDestination.myReports &&
-                            isMyReportsOpen,
+                            (destination == _GuestDestination.myReports &&
+                                isMyReportsOpen) ||
+                            (destination == _GuestDestination.myAppeals &&
+                                isDisputeOpen),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -179,7 +187,30 @@ class GuestMenu extends StatelessWidget {
                                 onLightModeChanged: onLightModeChanged,
                               ),
                             );
-                            if (isEducationOpen || isResourcesOpen) {
+                            if (isEducationOpen ||
+                                isResourcesOpen ||
+                                isDisputeOpen) {
+                              navigator.pushReplacement(route);
+                            } else {
+                              navigator.push(route);
+                            }
+                            return;
+                          }
+                          if (destination == _GuestDestination.myAppeals) {
+                            final pageContext = Scaffold.of(context).context;
+                            final navigator = Navigator.of(context);
+                            navigator.pop();
+                            if (isDisputeOpen) return;
+                            final token = await verifyProtectedSession(
+                              pageContext,
+                            );
+                            if (!pageContext.mounted || token == null) return;
+                            final route = MaterialPageRoute<void>(
+                              builder: (_) => const SubmitDisputeScreen(),
+                            );
+                            if (isEducationOpen ||
+                                isResourcesOpen ||
+                                isMyReportsOpen) {
                               navigator.pushReplacement(route);
                             } else {
                               navigator.push(route);
@@ -194,6 +225,36 @@ class GuestMenu extends StatelessWidget {
                           ]);
                         },
                       ),
+                  if (isSignedIn &&
+                      sync != null &&
+                      sync.options != null &&
+                      sync.owner != null)
+                    ListTile(
+                      leading: const _MenuIcon(icon: Icons.cloud_sync_outlined),
+                      title: const Text('Đồng bộ dữ liệu'),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                      ),
+                      subtitle: Text(
+                        sync.failed
+                            ? 'Chưa đồng bộ được, sẽ tự thử lại'
+                            : sync.busy
+                            ? 'Đang đồng bộ…'
+                            : sync.options!.length > 1
+                            ? 'Đã bật'
+                            : 'Đã tắt',
+                      ),
+                      onTap: () {
+                        final navigator = Navigator.of(context);
+                        navigator.pop();
+                        showProtectionOptions(
+                          navigator.overlay!.context,
+                          sync,
+                          sync.owner!,
+                        );
+                      },
+                    ),
                   if (isSignedIn)
                     ListTile(
                       leading: const _MenuIcon(

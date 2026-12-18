@@ -1,15 +1,49 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:provider/provider.dart';
 
+import '../../app/android_permissions.dart';
+import '../../app/protection_sync_model.dart';
 import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/tab_content_reveal.dart';
+import '../shared/tab_skeleton.dart';
+import 'blocked_calls_history_sheet.dart';
 import 'call_analysis_channel.dart';
 import 'call_analysis_detail_screen.dart';
 import 'call_analysis_models.dart';
+import 'call_analysis_settings_sheet.dart';
+import 'call_recording_picker_sheet.dart';
+
+Future<bool> _confirmCallRemoval(BuildContext context) async {
+  final sync = context.read<ProtectionSyncModel?>();
+  if (sync == null || sync.options?.contains('CALL') == false) return true;
+  final owner = sync.owner;
+  final accepted = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: const Text('Xóa kết quả phân tích cuộc gọi?'),
+      content: const Text(
+        'Kết quả sẽ bị xóa trên thiết bị này. Nếu đang đồng bộ cuộc gọi, kết quả cũng sẽ bị xóa trên cloud và các thiết bị khác. File ghi âm và bản chép lời trên máy chủ vẫn được giữ.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog, false),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialog, true),
+          child: const Text('Xóa'),
+        ),
+      ],
+    ),
+  );
+  return accepted == true && context.mounted && sync.owner == owner;
+}
 
 class CallAnalysisScreen extends StatefulWidget {
   const CallAnalysisScreen({
@@ -18,12 +52,18 @@ class CallAnalysisScreen extends StatefulWidget {
     this.onSignOut,
     this.onLightModeChanged,
     this.gateway = const MethodChannelCallAnalysisGateway(),
+    this.permissionGateway,
+    this.initialOpenBlockedHistory = false,
+    this.initialExpandedBlockedNumber,
   });
 
   final String? accessToken;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
   final CallAnalysisGateway gateway;
+  final AndroidPermissionGateway? permissionGateway;
+  final bool initialOpenBlockedHistory;
+  final String? initialExpandedBlockedNumber;
 
   @override
   State<CallAnalysisScreen> createState() => _CallAnalysisScreenState();
@@ -33,10 +73,17 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
     with WidgetsBindingObserver {
   final _searchController = TextEditingController();
 
+  late AndroidPermissionController _permissionController;
+  AndroidPermissionController? _ownedPermissionController;
+  bool _didAutoRequestOnEntry = false;
+
   CallAnalysisSnapshot? _snapshot;
   CallFilterTab _filter = CallFilterTab.all;
   String _searchQuery = '';
   bool _loading = true;
+  bool _fabExtended = true;
+  bool _didAutoOpenBlockedHistory = false;
+  bool _blockedHistorySheetOpen = false;
 
   StreamSubscription<String>? _eventSub;
   Timer? _analyzingPollTimer;
@@ -45,18 +92,23 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _attachPermissionController();
     String? configuredApiBase;
     try {
       configuredApiBase = ApiConfig.baseUrl;
     } catch (_) {}
-    if ((widget.accessToken != null && widget.accessToken!.isNotEmpty) ||
-        configuredApiBase != null) {
+    if (widget.accessToken != null && widget.accessToken!.isNotEmpty) {
       widget.gateway.setAuthToken(
         widget.accessToken,
         apiBaseUrl: configuredApiBase,
       );
     }
     _refresh();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _autoRequestPermissionsOnEntry();
+      }
+    });
     _eventSub = widget.gateway.events.listen((event) {
       if (event == 'records_changed') {
         _refresh(showLoader: false);
@@ -64,9 +116,42 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
     });
   }
 
+  void _attachPermissionController() {
+    if (widget.permissionGateway != null) {
+      _ownedPermissionController = AndroidPermissionController(
+        gateway: widget.permissionGateway!,
+      );
+      _permissionController = _ownedPermissionController!;
+    } else {
+      final provided = context.read<AndroidPermissionController?>();
+      if (provided != null) {
+        _permissionController = provided;
+      } else {
+        _ownedPermissionController = AndroidPermissionController();
+        _permissionController = _ownedPermissionController!;
+      }
+    }
+    _permissionController.addListener(_onPermissionChanged);
+  }
+
+  void _onPermissionChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _autoRequestPermissionsOnEntry() async {
+    if (_didAutoRequestOnEntry) return;
+    _didAutoRequestOnEntry = true;
+    await _permissionController.ensureCallTabPermissions();
+    if (!mounted) return;
+    await _refresh(showLoader: false);
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _permissionController.refresh();
       _refresh(showLoader: false);
     }
   }
@@ -74,6 +159,8 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _permissionController.removeListener(_onPermissionChanged);
+    _ownedPermissionController?.dispose();
     _eventSub?.cancel();
     _analyzingPollTimer?.cancel();
     _searchController.dispose();
@@ -104,8 +191,68 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
         _loading = false;
       });
       _syncAnalyzingTimer();
+      _maybeOpenInitialBlockedHistory();
     } catch (_) {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _maybeOpenInitialBlockedHistory() {
+    if (!widget.initialOpenBlockedHistory ||
+        _didAutoOpenBlockedHistory ||
+        _snapshot == null ||
+        !mounted) {
+      return;
+    }
+    _didAutoOpenBlockedHistory = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _openBlockedHistorySheet(
+        initialExpandedNumber: widget.initialExpandedBlockedNumber,
+      );
+    });
+  }
+
+  bool _handleListScrollNotification(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification is UserScrollNotification) {
+      if (notification.direction == ScrollDirection.reverse &&
+          notification.metrics.maxScrollExtent > 0 &&
+          _fabExtended) {
+        setState(() => _fabExtended = false);
+      } else if (notification.direction == ScrollDirection.forward &&
+          !_fabExtended) {
+        setState(() => _fabExtended = true);
+      }
+    } else if (notification is ScrollUpdateNotification &&
+        notification.metrics.pixels <= 8 &&
+        !_fabExtended) {
+      setState(() => _fabExtended = true);
+    }
+    return false;
+  }
+
+  Future<void> _openBlockedHistorySheet({String? initialExpandedNumber}) async {
+    if (_blockedHistorySheetOpen) return;
+    var current = _snapshot;
+    if (current == null) {
+      await _refresh(showLoader: false);
+      if (!mounted) return;
+      current = _snapshot;
+      if (current == null) return;
+    }
+    _blockedHistorySheetOpen = true;
+    try {
+      await showBlockedCallsHistorySheet(
+        context,
+        initialSnapshot: current,
+        gateway: widget.gateway,
+        permissionController: _permissionController,
+        onChanged: () => _refresh(showLoader: false),
+        initialExpandedNumber: initialExpandedNumber,
+      );
+    } finally {
+      _blockedHistorySheetOpen = false;
     }
   }
 
@@ -134,16 +281,27 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
   }
 
   Future<void> _openDetail(AnalyzedCallItem item) async {
-    final blacklisted =
-        _snapshot?.isNumberBlacklisted(item.callNumber) ?? false;
-    final screeningRoleHeld = _snapshot?.callScreeningRoleHeld ?? false;
+    final snapshot = _snapshot;
+    final blacklisted = snapshot?.isNumberBlacklisted(item.callNumber) ?? false;
+    final screeningRoleAvailable = snapshot?.callScreeningRoleAvailable ?? true;
+    final screeningRoleHeld = snapshot?.callScreeningRoleHeld ?? false;
+    final redirectionRoleAvailable =
+        snapshot?.callRedirectionRoleAvailable ?? true;
+    final redirectionRoleHeld = snapshot?.callRedirectionRoleHeld ?? false;
+    final screeningEnabled = snapshot?.callScreeningEnabled ?? true;
+    final contactsGranted = snapshot?.contactsPermissionGranted ?? false;
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => CallAnalysisDetailScreen(
           initialRecord: item,
           gateway: widget.gateway,
           initialBlacklisted: blacklisted,
+          initialCallScreeningRoleAvailable: screeningRoleAvailable,
           initialCallScreeningRoleHeld: screeningRoleHeld,
+          initialCallRedirectionRoleAvailable: redirectionRoleAvailable,
+          initialCallRedirectionRoleHeld: redirectionRoleHeld,
+          initialCallScreeningEnabled: screeningEnabled,
+          initialContactsPermissionGranted: contactsGranted,
           accessToken: widget.accessToken,
           onSignOut: widget.onSignOut,
           onLightModeChanged: widget.onLightModeChanged,
@@ -155,37 +313,108 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
     }
   }
 
-  Future<void> _requestPermissions() async {
-    await widget.gateway.requestPermissions();
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    await _refresh(showLoader: false);
+  List<String> _missingPermissionLabels() {
+    final permSnapshot = _permissionController.snapshot;
+    if (permSnapshot != null && permSnapshot.supported) {
+      return permSnapshot.missingCallLabels;
+    }
+    final snapshot = _snapshot;
+    if (snapshot == null || snapshot.hasAllPermissions) {
+      return const [];
+    }
+    return [
+      if (!snapshot.phoneStateGranted) 'Cuộc gọi',
+      if (!snapshot.callLogGranted) 'Nhật ký cuộc gọi',
+      if (!snapshot.audioGranted) 'Âm thanh',
+      if (!snapshot.notificationGranted) 'Thông báo',
+    ];
   }
 
-  Future<void> _scanLatestNow() async {
-    await widget.gateway.scanLatestNow();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(
-          content: Text('Đang quét bản ghi âm cuộc gọi mới nhất...'),
-        ),
-      );
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+  Future<bool> _ensureReadyForScan() async {
+    final current =
+        _permissionController.snapshot ?? await _permissionController.refresh();
+    if (!mounted) return false;
+    if (!current.supported) {
+      return true;
+    }
+    var latest = current;
+    if (!latest.hasCallRuntimePermissions) {
+      latest = await _permissionController.ensureScanPermissions();
+      if (!mounted) return false;
+      await _refresh(showLoader: false);
+      if (!mounted) return false;
+    }
+    if (latest.openedSettings) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Vui lòng bật quyền Cuộc gọi và Âm thanh trong Cài đặt Android rồi thử quét lại.',
+            ),
+          ),
+        );
+      return false;
+    }
+    if (!latest.audio.isGranted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Chưa có quyền truy cập âm thanh để quét bản ghi âm cuộc gọi.',
+            ),
+          ),
+        );
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _openRecordingPicker() async {
+    final ready = await _ensureReadyForScan();
+    if (!ready || !mounted) return;
+    final selection = await showCallRecordingPickerSheet(
+      context,
+      gateway: widget.gateway,
+      permissionController: _permissionController,
+    );
+    if (!mounted || selection == null) return;
     await _refresh(showLoader: false);
+    if (!mounted) return;
+    final targetRecord = _resolveSelectedRecord(selection);
+    if (targetRecord != null) {
+      await _openDetail(targetRecord);
+    }
+  }
+
+  AnalyzedCallItem? _resolveSelectedRecord(
+    CallRecordingPickerSelection selection,
+  ) {
+    final calls = _snapshot?.analyzedCalls ?? const <AnalyzedCallItem>[];
+    if (selection.recordId.isNotEmpty) {
+      final match = calls.where((c) => c.id == selection.recordId).firstOrNull;
+      if (match != null) return match;
+    }
+    return selection.admittedRecord;
   }
 
   void _openSettingsSheet() {
     final current = _snapshot;
     if (current == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
-      builder: (sheetContext) => _CallAnalysisSettingsSheet(
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      builder: (sheetContext) => CallAnalysisSettingsSheet(
         initialSnapshot: current,
+        permissionController: _permissionController,
         gateway: widget.gateway,
         onChanged: () => _refresh(showLoader: false),
+        onConfirmClearHistory: _confirmCallRemoval,
       ),
     );
   }
@@ -196,7 +425,11 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
     final colors = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final calls = _filteredCalls;
-    final snapshot = _snapshot;
+    final missingLabels = _missingPermissionLabels();
+    final hasPermanentlyDenied =
+        _permissionController.snapshot?.hasCallRuntimePermanentlyDenied ??
+        false;
+    final blockedCount = _snapshot?.totalBlockedCallsCount ?? 0;
 
     return Scaffold(
       endDrawer: GuestMenu(
@@ -208,30 +441,30 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
         onSignOut: widget.onSignOut,
         onLightModeChanged: widget.onLightModeChanged,
       ),
+      floatingActionButton: FloatingActionButton.extended(
+        key: const Key('call_analysis_blocked_history_fab'),
+        isExtended: _fabExtended,
+        onPressed: _openBlockedHistorySheet,
+        tooltip: 'Lịch sử cuộc gọi đã chặn',
+        backgroundColor: isDark
+            ? const Color(0xFF223859)
+            : const Color(0xFFDCEBFF),
+        foregroundColor: isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid,
+        elevation: 3,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        icon: const Icon(Icons.phone_disabled_rounded),
+        label: Text(
+          blockedCount > 0 ? 'Đã chặn ($blockedCount)' : 'Đã chặn',
+          style: const TextStyle(
+            fontWeight: FontWeight.w700,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+      ),
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _SegmentedFilterPill(
-                      selected: _filter,
-                      onSelected: (next) => setState(() => _filter = next),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  IconButton.filledTonal(
-                    key: const Key('call_analysis_settings_button'),
-                    tooltip: 'Cài đặt phân tích cuộc gọi',
-                    onPressed: _openSettingsSheet,
-                    icon: const Icon(Icons.tune_rounded, size: 20),
-                  ),
-                ],
-              ),
-            ),
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 14, 16, 10),
               child: Text(
@@ -246,92 +479,129 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: TextField(
-                key: const Key('call_analysis_search_field'),
-                controller: _searchController,
-                onChanged: (value) => setState(() => _searchQuery = value),
-                decoration: InputDecoration(
-                  hintText: 'Tìm số điện thoại hoặc lời thoại',
-                  prefixIcon: Icon(
-                    Icons.search_rounded,
-                    size: 20,
-                    color: colors.onSurfaceVariant,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('call_analysis_search_field'),
+                      controller: _searchController,
+                      onChanged: (value) =>
+                          setState(() => _searchQuery = value),
+                      decoration: InputDecoration(
+                        hintText: 'Tìm số điện thoại hoặc lời thoại',
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 20,
+                          color: colors.onSurfaceVariant,
+                        ),
+                        suffixIcon: _searchQuery.isNotEmpty
+                            ? IconButton(
+                                tooltip: 'Xóa tìm kiếm',
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() => _searchQuery = '');
+                                },
+                              )
+                            : null,
+                        filled: true,
+                        fillColor: isDark
+                            ? const Color(0xFF1A2438)
+                            : const Color(0xFFEEF1F6),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 11,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
                   ),
-                  suffixIcon: _searchQuery.isNotEmpty
-                      ? IconButton(
-                          tooltip: 'Xóa tìm kiếm',
-                          icon: const Icon(Icons.close_rounded, size: 18),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _searchQuery = '');
-                          },
-                        )
-                      : null,
-                  filled: true,
-                  fillColor: isDark
-                      ? const Color(0xFF1A2438)
-                      : const Color(0xFFEEF1F6),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 11,
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    key: const Key('call_analysis_refresh_button'),
+                    tooltip: 'Chọn bản ghi âm để phân tích',
+                    onPressed: _openRecordingPicker,
+                    icon: const Icon(Icons.audio_file_rounded, size: 20),
                   ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
+                  const SizedBox(width: 6),
+                  IconButton.filledTonal(
+                    key: const Key('call_analysis_settings_button'),
+                    tooltip: 'Cài đặt phân tích cuộc gọi',
+                    onPressed: _openSettingsSheet,
+                    icon: const Icon(Icons.tune_rounded, size: 20),
                   ),
-                ),
+                ],
               ),
             ),
-            if (snapshot != null && !snapshot.hasAllPermissions)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+              child: _SegmentedFilterPill(
+                selected: _filter,
+                onSelected: (next) => setState(() => _filter = next),
+              ),
+            ),
+            if (missingLabels.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: _MissingPermissionBanner(
-                  onGrant: _requestPermissions,
+                child: _MissingPermissionNotice(
+                  missingLabels: missingLabels,
+                  hasPermanentlyDenied: hasPermanentlyDenied,
                 ),
               ),
             Expanded(
               child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : RefreshIndicator(
-                      onRefresh: () => _refresh(showLoader: false),
-                      child: calls.isEmpty
-                          ? _buildEmptyState(context)
-                          : ListView.separated(
-                              physics: const AlwaysScrollableScrollPhysics(),
-                              padding: const EdgeInsets.only(bottom: 24),
-                              itemCount: calls.length,
-                              separatorBuilder: (_, _) => Divider(
-                                height: 1,
-                                indent: 74,
-                                endIndent: 16,
-                                color: isDark
-                                    ? const Color(0xFF233047)
-                                    : AppTheme.border,
-                              ),
-                              itemBuilder: (context, index) {
-                                final item = calls[index];
-                                return Dismissible(
-                                  key: ValueKey('call_row_${item.id}'),
-                                  direction: DismissDirection.endToStart,
-                                  background: Container(
-                                    color: AppTheme.error,
-                                    alignment: Alignment.centerRight,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 22,
-                                    ),
-                                    child: const Icon(
-                                      Icons.delete_outline_rounded,
-                                      color: Colors.white,
-                                    ),
+                  ? const TabSkeleton()
+                  : TabContentReveal(
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: _handleListScrollNotification,
+                        child: RefreshIndicator(
+                          onRefresh: () => _refresh(showLoader: false),
+                          child: calls.isEmpty
+                              ? _buildEmptyState(context)
+                              : ListView.separated(
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  padding: const EdgeInsets.only(bottom: 96),
+                                  itemCount: calls.length,
+                                  separatorBuilder: (_, _) => Divider(
+                                    height: 1,
+                                    indent: 74,
+                                    endIndent: 16,
+                                    color: isDark
+                                        ? const Color(0xFF233047)
+                                        : AppTheme.border,
                                   ),
-                                  onDismissed: (_) => _deleteCall(item),
-                                  child: _CallRecentsRow(
-                                    item: item,
-                                    onTap: () => _openDetail(item),
-                                  ),
-                                );
-                              },
-                            ),
+                                  itemBuilder: (context, index) {
+                                    final item = calls[index];
+                                    return Dismissible(
+                                      key: ValueKey('call_row_${item.id}'),
+                                      direction: DismissDirection.endToStart,
+                                      background: Container(
+                                        color: AppTheme.error,
+                                        alignment: Alignment.centerRight,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 22,
+                                        ),
+                                        child: const Icon(
+                                          Icons.delete_outline_rounded,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      confirmDismiss: (_) =>
+                                          _confirmCallRemoval(context),
+                                      onDismissed: (_) => _deleteCall(item),
+                                      child: _CallRecentsRow(
+                                        item: item,
+                                        onTap: () => _openDetail(item),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ),
                     ),
             ),
           ],
@@ -349,7 +619,7 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
 
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 56),
+      padding: const EdgeInsets.fromLTRB(28, 56, 28, 96),
       children: [
         Icon(
           isFilteredEmpty
@@ -370,7 +640,7 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
         Text(
           isFilteredEmpty
               ? 'Thử đổi bộ lọc hoặc từ khóa tìm kiếm.'
-              : 'Cuộc gọi không ghi âm sẽ không hiển thị tại đây. Khi máy lưu file ghi âm sau cuộc gọi, hệ thống tự động phân tích và cập nhật trạng thái.',
+              : 'Cuộc gọi không ghi âm sẽ không hiển thị tại đây. Khi máy lưu file ghi âm sau cuộc gọi, hệ thống tự động phân tích hoặc bạn có thể chạm nút chọn bản ghi âm ở trên để chọn tệp cần phân tích.',
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 14,
@@ -378,25 +648,21 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
             color: colors.onSurfaceVariant,
           ),
         ),
-        const SizedBox(height: 18),
-        Center(
-          child: isFilteredEmpty
-              ? OutlinedButton(
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() {
-                      _filter = CallFilterTab.all;
-                      _searchQuery = '';
-                    });
-                  },
-                  child: const Text('Xóa bộ lọc'),
-                )
-              : FilledButton.icon(
-                  onPressed: _scanLatestNow,
-                  icon: const Icon(Icons.manage_search_rounded, size: 18),
-                  label: const Text('Quét bản ghi âm mới nhất'),
-                ),
-        ),
+        if (isFilteredEmpty) ...[
+          const SizedBox(height: 18),
+          Center(
+            child: OutlinedButton(
+              onPressed: () {
+                _searchController.clear();
+                setState(() {
+                  _filter = CallFilterTab.all;
+                  _searchQuery = '';
+                });
+              },
+              child: const Text('Xóa bộ lọc'),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -471,7 +737,7 @@ class _SegmentedFilterPill extends StatelessWidget {
         children: [
           buildTab(CallFilterTab.all, 'Tất cả'),
           buildTab(CallFilterTab.scam, 'Lừa đảo'),
-          buildTab(CallFilterTab.analyzing, 'Đang xử lý'),
+          buildTab(CallFilterTab.safe, 'An toàn'),
         ],
       ),
     );
@@ -511,9 +777,7 @@ class _CallRecentsRow extends StatelessWidget {
               backgroundColor: avatarBg,
               foregroundColor: avatarFg,
               child: Icon(
-                item.isScamRisk
-                    ? Icons.gpp_bad_outlined
-                    : Icons.person_rounded,
+                item.isScamRisk ? Icons.gpp_bad_outlined : Icons.person_rounded,
                 size: 22,
               ),
             ),
@@ -610,20 +874,30 @@ class _RowStatusBadge extends StatelessWidget {
 
     if (item.isAnalyzing) {
       final pct = normalizeAnalysisProgressPercent(item.uploadProgress);
-      label = pct > 0 ? 'Đang phân tích $pct%' : 'Đang phân tích';
+      if (item.isRetrying) {
+        label = pct > 0 ? 'Đang thử lại $pct%' : 'Đang thử lại';
+      } else {
+        label = pct > 0 ? 'Đang phân tích $pct%' : 'Đang phân tích';
+      }
       bg = isDark ? const Color(0xFF1F3250) : const Color(0xFFEAF3FF);
       fg = isDark ? const Color(0xFF9ACCFF) : AppTheme.blue;
       showSpinner = true;
     } else if (item.isFailed) {
-      label = 'Lỗi phân tích';
-      bg = isDark ? const Color(0xFF3E2A14) : const Color(0xFFFFFBEB);
-      fg = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+      final isNetworkError =
+          item.resolvedErrorType == CallAnalysisErrorType.network;
+      label = isNetworkError ? 'Lỗi đường truyền' : 'Lỗi phân tích';
+      bg = isNetworkError
+          ? (isDark ? const Color(0xFF25324B) : const Color(0xFFE9EFF8))
+          : (isDark ? const Color(0xFF3E2A14) : const Color(0xFFFFFBEB));
+      fg = isNetworkError
+          ? (isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid)
+          : (isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309));
     } else if (item.verdict == CallVerdict.scamRisk) {
       label = 'Nguy cơ lừa đảo';
       bg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
       fg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
     } else if (item.verdict == CallVerdict.lowRisk) {
-      label = 'Đã phân tích · An toàn';
+      label = 'An toàn';
       bg = verified.background;
       fg = verified.foreground;
     } else {
@@ -663,278 +937,49 @@ class _RowStatusBadge extends StatelessWidget {
   }
 }
 
-class _MissingPermissionBanner extends StatelessWidget {
-  const _MissingPermissionBanner({required this.onGrant});
+class _MissingPermissionNotice extends StatelessWidget {
+  const _MissingPermissionNotice({
+    required this.missingLabels,
+    required this.hasPermanentlyDenied,
+  });
 
-  final VoidCallback onGrant;
+  final List<String> missingLabels;
+  final bool hasPermanentlyDenied;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF3E181E) : AppTheme.errorSurface;
+    final border = isDark ? const Color(0xFF6B2A30) : AppTheme.errorBorder;
+    final fg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
+    final joined = missingLabels.join(', ');
+    final message = hasPermanentlyDenied
+        ? 'Thiếu quyền: $joined. Một số quyền đang bị khóa, hãy bật lại trong Cài đặt Android.'
+        : 'Thiếu quyền: $joined. Tính năng tự động quét hoặc chặn cuộc gọi đang bị hạn chế.';
+
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+      key: const Key('call_missing_permission_notice'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2415) : const Color(0xFFFFFBEB),
+        color: bg,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isDark ? const Color(0xFF5A451E) : const Color(0xFFFDE68A),
-        ),
+        border: Border.all(color: border),
       ),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            Icons.shield_outlined,
-            size: 20,
-            color: isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309),
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(Icons.shield_outlined, size: 19, color: fg),
           ),
           const SizedBox(width: 10),
-          const Expanded(
+          Expanded(
             child: Text(
-              'Cần quyền Cuộc gọi và Âm thanh để tự động quét file ghi âm.',
-              style: TextStyle(fontSize: 12.5, height: 1.3),
+              message,
+              style: TextStyle(fontSize: 12.5, height: 1.4, color: fg),
             ),
-          ),
-          const SizedBox(width: 6),
-          TextButton(
-            onPressed: onGrant,
-            child: const Text('Cấp quyền'),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _CallAnalysisSettingsSheet extends StatefulWidget {
-  const _CallAnalysisSettingsSheet({
-    required this.initialSnapshot,
-    required this.gateway,
-    required this.onChanged,
-  });
-
-  final CallAnalysisSnapshot initialSnapshot;
-  final CallAnalysisGateway gateway;
-  final Future<void> Function() onChanged;
-
-  @override
-  State<_CallAnalysisSettingsSheet> createState() =>
-      _CallAnalysisSettingsSheetState();
-}
-
-class _CallAnalysisSettingsSheetState
-    extends State<_CallAnalysisSettingsSheet> {
-  late bool _autoSync;
-  late final TextEditingController _urlController;
-  late CallAnalysisSnapshot _snapshot;
-
-  @override
-  void initState() {
-    super.initState();
-    _snapshot = widget.initialSnapshot;
-    _autoSync = _snapshot.autoSyncEnabled;
-    _urlController = TextEditingController(text: _snapshot.apiBaseUrl);
-  }
-
-  @override
-  void dispose() {
-    _urlController.dispose();
-    super.dispose();
-  }
-
-  String _folderLabel() {
-    if (_snapshot.recordingTreeUri.isEmpty) {
-      return 'Tự động (MediaStore)';
-    }
-    final decoded = Uri.decodeFull(_snapshot.recordingTreeUri);
-    final idx = decoded.lastIndexOf(':');
-    return idx >= 0 ? decoded.substring(idx + 1) : decoded;
-  }
-
-  Future<void> _reloadLocal() async {
-    final fresh = await widget.gateway.getStatus();
-    await widget.onChanged();
-    if (!mounted) return;
-    setState(() {
-      _snapshot = fresh;
-      _autoSync = fresh.autoSyncEnabled;
-      _urlController.text = fresh.apiBaseUrl;
-    });
-  }
-
-  Future<void> _save() async {
-    await widget.gateway.saveConfig(
-      autoSyncEnabled: _autoSync,
-      apiBaseUrl: _urlController.text.trim(),
-    );
-    await _reloadLocal();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Đã lưu cài đặt phân tích cuộc gọi.')),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    final colors = Theme.of(context).colorScheme;
-
-    return Padding(
-      padding: EdgeInsets.fromLTRB(18, 0, 18, 22 + bottomInset),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'Cài đặt phân tích cuộc gọi',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 10),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'Tự động phân tích sau khi cúp máy',
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
-              subtitle: const Text(
-                'Tự quét file ghi âm của máy và phân tích ngay khi kết thúc cuộc gọi.',
-              ),
-              value: _autoSync,
-              onChanged: (value) {
-                setState(() => _autoSync = value);
-                _save();
-              },
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                _PermChip(label: 'Cuộc gọi', ok: _snapshot.phoneStateGranted),
-                _PermChip(label: 'Nhật ký', ok: _snapshot.callLogGranted),
-                _PermChip(label: 'Âm thanh', ok: _snapshot.audioGranted),
-                _PermChip(label: 'Thông báo', ok: _snapshot.notificationGranted),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () async {
-                      await widget.gateway.requestPermissions();
-                      await Future<void>.delayed(
-                        const Duration(milliseconds: 500),
-                      );
-                      await _reloadLocal();
-                    },
-                    child: const Text('Xin quyền'),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () async {
-                      await widget.gateway.pickRecordingFolder();
-                      await _reloadLocal();
-                    },
-                    child: const Text('Chọn thư mục'),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Nguồn ghi âm: ${_folderLabel()}',
-              style: TextStyle(fontSize: 12.5, color: colors.onSurfaceVariant),
-            ),
-            if (kDebugMode) ...[
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _urlController,
-                      decoration: const InputDecoration(
-                        labelText: 'URL Core Backend (ScamShield)',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(onPressed: _save, child: const Text('Lưu')),
-                ],
-              ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    onPressed: () async {
-                      await widget.gateway.saveConfig(
-                        autoSyncEnabled: _autoSync,
-                        apiBaseUrl: _urlController.text.trim(),
-                      );
-                      await widget.gateway.scanLatestNow();
-                      await widget.onChanged();
-                      if (!context.mounted) return;
-                      Navigator.of(context).pop();
-                    },
-                    icon: const Icon(Icons.manage_search_rounded, size: 18),
-                    label: const Text('Quét file mới nhất'),
-                  ),
-                ),
-              ],
-            ),
-            if (_snapshot.lastScanStatus.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                'Trạng thái gần nhất: ${_snapshot.lastScanStatus}',
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
-            ],
-            const SizedBox(height: 8),
-            TextButton(
-              onPressed: () async {
-                await widget.gateway.clearAnalyzedCalls();
-                await widget.onChanged();
-                if (!context.mounted) return;
-                Navigator.of(context).pop();
-              },
-              style: TextButton.styleFrom(foregroundColor: AppTheme.error),
-              child: const Text('Xóa toàn bộ lịch sử phân tích'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _PermChip extends StatelessWidget {
-  const _PermChip({required this.label, required this.ok});
-
-  final String label;
-  final bool ok;
-
-  @override
-  Widget build(BuildContext context) {
-    final verified = AppTheme.verifiedColors(Theme.of(context).brightness);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: ok ? verified.background : AppTheme.errorSurface,
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        ok ? '$label: OK' : '$label: Thiếu',
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          color: ok ? verified.foreground : AppTheme.error,
-        ),
       ),
     );
   }

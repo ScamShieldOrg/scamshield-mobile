@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/tab_content_reveal.dart';
 import 'report_form.dart';
 import 'report_privacy_dialog.dart';
 import 'report_target_validation.dart';

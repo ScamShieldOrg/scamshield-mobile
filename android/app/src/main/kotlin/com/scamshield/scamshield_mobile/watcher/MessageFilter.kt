@@ -47,58 +47,58 @@ class DedupCache(private val windowMs: Long = 5_000L) {
     }
 
     @Synchronized
+    fun remove(key: String) {
+        seen.remove(key)
+    }
+
+    @Synchronized
     fun clear() {
         seen.clear()
     }
 }
 
 object MessageFilter {
-    private val urlRegex = Regex(
-        """(https?://\S+|bit\.ly/\S+|tinyurl\.com/\S+|\b[a-z0-9-]+\.(vn|com|net|org|xyz|top|click|info)/\S*)""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val bankAccountRegex = Regex("""\b\d{9,16}\b""")
-    private val scamKeywords = listOf(
-        "trúng thưởng",
-        "trung thuong",
-        "chuyển khoản",
-        "chuyen khoan",
-        "khóa tài khoản",
-        "khoa tai khoan",
-        "mã otp",
-        "otp",
-        "công an",
-        "cong an",
-        "tòa án",
-        "toa an",
-        "nhận quà",
-        "nhan qua",
-        "xác minh",
-        "xac minh",
-        "stk",
-        "số tài khoản",
-        "so tai khoan",
-        "cộng tác viên",
-        "cong tac vien",
-        "việc nhẹ lương cao",
-        "viec nhe luong cao",
-    )
+    private val multiWhitespaceRegex = Regex("""\s+""")
 
-    fun normalizePhone(raw: String): String {
-        val trimmed = raw.trim()
-        val hasLetters = trimmed.any { it.isLetter() }
-        if (hasLetters) {
-            return trimmed.uppercase(Locale.ROOT)
+    fun normalizeSender(raw: String): String {
+        val collapsed = raw.trim().replace(multiWhitespaceRegex, " ")
+        if (collapsed.isEmpty()) {
+            return ""
         }
-        val digits = trimmed.filter { it.isDigit() }
+        val hasLetters = collapsed.any { it.isLetter() }
+        if (hasLetters) {
+            return collapsed.uppercase(Locale.ROOT)
+        }
+        val digits = collapsed.filter { it.isDigit() }
+        if (digits.startsWith("0084") && digits.length >= 12) {
+            val subscriber = digits.substring(4).removePrefix("0")
+            return if (subscriber.isNotEmpty()) "0$subscriber" else "0" + digits.substring(4)
+        }
         if (digits.startsWith("84") && digits.length >= 10) {
-            return "0" + digits.substring(2)
+            val subscriber = digits.substring(2).removePrefix("0")
+            return if (subscriber.isNotEmpty()) "0$subscriber" else "0" + digits.substring(2)
         }
         return digits
     }
 
+    fun normalizePhone(raw: String): String = normalizeSender(raw)
+
+    fun isHighRiskVerdict(verdict: String): Boolean {
+        return when (verdict.trim().uppercase(Locale.ROOT)) {
+            "SCAM_RISK", "HIGH", "SCAM", "SUSPICIOUS", "DANGEROUS" -> true
+            else -> false
+        }
+    }
+
+    fun isSafeVerdict(verdict: String): Boolean {
+        return when (verdict.trim().uppercase(Locale.ROOT)) {
+            "LOW_RISK", "SAFE", "HAM" -> true
+            else -> false
+        }
+    }
+
     fun normalizeBody(raw: String): String {
-        return raw.trim().replace(Regex("""\s+"""), " ").lowercase(Locale.ROOT)
+        return raw.trim().replace(multiWhitespaceRegex, " ").lowercase(Locale.ROOT)
     }
 
     fun isZaloHiddenPlaceholder(body: String): Boolean {
@@ -110,11 +110,15 @@ object MessageFilter {
             (norm.endsWith("tin nhắn mới") || norm.endsWith("tin nhan moi"))
     }
 
-    fun matchesZaloPrefilter(body: String): Boolean {
-        if (urlRegex.containsMatchIn(body)) return true
-        if (bankAccountRegex.containsMatchIn(body)) return true
-        val lower = body.lowercase(Locale.ROOT)
-        return scamKeywords.any { lower.contains(it) }
+    fun isZaloTooShortOrNonText(body: String): Boolean {
+        val collapsed = body.trim().replace(multiWhitespaceRegex, " ")
+        return collapsed.length < 6 || !collapsed.any { it.isLetterOrDigit() }
+    }
+
+    fun isZaloTruncatedOrTooLong(body: String): Boolean {
+        val collapsed = body.trim().replace(multiWhitespaceRegex, " ")
+        return collapsed.length > 1000 ||
+            (collapsed.length >= 120 && (collapsed.endsWith("\u2026") || collapsed.endsWith("...")))
     }
 
     fun evaluate(
@@ -134,20 +138,18 @@ object MessageFilter {
 
         val reason: String = when (message.source) {
             MessageChannelSource.SMS -> {
-                val prefixes = config.smsPrefixes.map { it.trim() }.filter { it.isNotEmpty() }
-                if (prefixes.isEmpty()) {
-                    return FilterDecision.Skip("no_sms_prefixes")
+                val watchedSenders = config.smsPrefixes
+                    .map { normalizeSender(it) }
+                    .filter { it.isNotEmpty() }
+                if (watchedSenders.isEmpty()) {
+                    return FilterDecision.Skip("no_watched_senders")
                 }
-                val normSender = normalizePhone(message.sender)
-                val matched = prefixes.any { prefix ->
-                    val normPrefix = normalizePhone(prefix)
-                    (normPrefix.isNotEmpty() && normSender.startsWith(normPrefix)) ||
-                        message.sender.trim().startsWith(prefix, ignoreCase = true)
-                }
+                val normSender = normalizeSender(message.sender)
+                val matched = normSender.isNotEmpty() && watchedSenders.any { entry -> normSender == entry }
                 if (!matched) {
-                    return FilterDecision.Skip("prefix_not_watched")
+                    return FilterDecision.Skip("sender_not_watched")
                 }
-                "sms_prefix_matched"
+                "sms_sender_matched"
             }
 
             MessageChannelSource.ZALO -> {
@@ -165,15 +167,18 @@ object MessageFilter {
                 if (whitelisted) {
                     return FilterDecision.Skip("zalo_whitelisted")
                 }
-                if (!matchesZaloPrefilter(body)) {
-                    return FilterDecision.Skip("zalo_prefilter_benign")
+                if (isZaloTooShortOrNonText(body)) {
+                    return FilterDecision.Skip("zalo_too_short")
                 }
-                "zalo_prefilter_matched"
+                if (isZaloTruncatedOrTooLong(body)) {
+                    return FilterDecision.Skip("zalo_truncated_or_too_long")
+                }
+                "zalo_eligible"
             }
         }
 
         val dedupSender = if (message.source == MessageChannelSource.SMS) {
-            normalizePhone(message.sender)
+            normalizeSender(message.sender)
         } else {
             message.sender.trim().lowercase(Locale.ROOT)
         }

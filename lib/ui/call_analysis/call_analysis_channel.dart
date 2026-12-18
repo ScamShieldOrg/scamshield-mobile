@@ -9,12 +9,19 @@ abstract class CallAnalysisGateway {
 
   Future<String?> consumePendingOpenCallId();
 
+  Future<PendingBlockedHistoryRequest?> consumePendingOpenBlockedHistory();
+
   Future<CallAnalysisSnapshot> getStatus();
 
   Future<void> saveConfig({
     required bool autoSyncEnabled,
     required String apiBaseUrl,
+    int? historyTtlDays,
+    bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   });
+
+  Future<void> setActiveAccount(String? accountKey);
 
   Future<void> setAuthToken(String? token, {String? apiBaseUrl});
 
@@ -23,13 +30,14 @@ abstract class CallAnalysisGateway {
     required String transcript,
   });
 
-  Future<void> requestPermissions();
+  Future<CallRecordingListResult> listCallRecordings({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  });
 
-  Future<void> pickRecordingFolder();
-
-  Future<void> clearRecordingFolder();
-
-  Future<void> scanLatestNow();
+  Future<StartRecordingAnalysisResult> analyzeSelectedRecording(
+    CallRecordingCandidate candidate,
+  );
 
   Future<void> retryAnalysis(String id);
 
@@ -39,7 +47,38 @@ abstract class CallAnalysisGateway {
 
   Future<bool> requestCallScreeningRole();
 
-  Future<bool> toggleBlacklistNumber(String number);
+  Future<bool> requestCallRedirectionRole();
+
+  Future<bool?> setNumberBlocked(String number, {required bool blocked});
+
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  });
+
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  });
+
+  Future<String?> lookupContactName(String number);
+
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  });
+
+  Future<bool> clearBlockedCallHistory();
+
+  Future<bool> openCallScreeningSettings();
+
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  });
+
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false});
 
   Future<AudioPlaybackState> playAudio({
     required String recordId,
@@ -89,7 +128,7 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
               final decoded = _events.codec.decodeEnvelope(reply);
               controller.add(decoded?.toString() ?? '');
             } on PlatformException {
-              // Ignore platform stream error envelopes.
+              return null;
             }
           }
           return null;
@@ -97,9 +136,9 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
         try {
           await methodChannel.invokeMethod<void>('listen');
         } on MissingPluginException {
-          // Ignored in non-Android test environments.
+          return;
         } on PlatformException {
-          // Ignored when native stream activation fails.
+          return;
         }
       },
       onCancel: () async {
@@ -107,9 +146,9 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
         try {
           await methodChannel.invokeMethod<void>('cancel');
         } on MissingPluginException {
-          // Ignored in non-Android test environments.
+          return;
         } on PlatformException {
-          // Ignored when native stream cancellation fails.
+          return;
         }
       },
     );
@@ -133,6 +172,19 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
     }
   }
 
+  @override
+  Future<PendingBlockedHistoryRequest?>
+  consumePendingOpenBlockedHistory() async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'consumePendingOpenBlockedHistory',
+      );
+      return PendingBlockedHistoryRequest.fromWire(raw);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Map<String, dynamic> _asMap(Object? raw) {
     if (raw is Map<Object?, Object?>) {
       return raw.map((k, v) => MapEntry(k.toString(), v));
@@ -150,23 +202,47 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   Future<void> saveConfig({
     required bool autoSyncEnabled,
     required String apiBaseUrl,
+    int? historyTtlDays,
+    bool? autoBlockOnScam,
+    bool? callerIdEnabled,
   }) async {
-    await _channel.invokeMethod<void>('saveConfig', {
+    final saved = await _channel.invokeMethod<bool>('saveConfig', {
       'autoSyncEnabled': autoSyncEnabled,
       'apiBaseUrl': apiBaseUrl,
+      if (historyTtlDays != null)
+        'historyTtlDays': clampAnalyzedCallTtlDays(historyTtlDays),
+      'autoBlockOnScam': ?autoBlockOnScam,
+      'callerIdEnabled': ?callerIdEnabled,
     });
+    if (saved == false) {
+      throw PlatformException(
+        code: 'save_config_failed',
+        message: 'Không thể lưu cài đặt phân tích cuộc gọi.',
+      );
+    }
+  }
+
+  @override
+  Future<void> setActiveAccount(String? accountKey) async {
+    try {
+      await _channel.invokeMethod<bool>('setActiveAccount', {
+        'accountKey': accountKey,
+      });
+    } on MissingPluginException {
+      return;
+    }
   }
 
   @override
   Future<void> setAuthToken(String? token, {String? apiBaseUrl}) async {
     try {
-      await _channel.invokeMethod<void>('setAuthToken', {
+      await _channel.invokeMethod<bool>('setAuthToken', {
         'token': token ?? '',
         if (apiBaseUrl != null && apiBaseUrl.trim().isNotEmpty)
           'apiBaseUrl': apiBaseUrl.trim(),
       });
     } on MissingPluginException {
-      // Ignored in non-Android test environments.
+      return;
     }
   }
 
@@ -182,23 +258,53 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<void> requestPermissions() async {
-    await _channel.invokeMethod<void>('requestPostCallPermissions');
+  Future<CallRecordingListResult> listCallRecordings({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'listCallRecordings',
+        {'maxItems': maxItems, 'maxAgeDays': maxAgeDays},
+      );
+      if (raw == null) {
+        return const CallRecordingListResult(items: []);
+      }
+      return CallRecordingListResult.fromMap(_asMap(raw));
+    } on MissingPluginException {
+      return const CallRecordingListResult(items: []);
+    }
   }
 
   @override
-  Future<void> pickRecordingFolder() async {
-    await _channel.invokeMethod<void>('pickRecordingFolder');
-  }
-
-  @override
-  Future<void> clearRecordingFolder() async {
-    await _channel.invokeMethod<void>('clearRecordingFolder');
-  }
-
-  @override
-  Future<void> scanLatestNow() async {
-    await _channel.invokeMethod<void>('scanLatestNow');
+  Future<StartRecordingAnalysisResult> analyzeSelectedRecording(
+    CallRecordingCandidate candidate,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'analyzeSelectedRecording',
+        candidate.toAnalyzePayload(),
+      );
+      if (raw == null) {
+        return const StartRecordingAnalysisResult(
+          ok: false,
+          message:
+              'Không thể bắt đầu phân tích bản ghi âm này. Vui lòng thử lại.',
+        );
+      }
+      return StartRecordingAnalysisResult.fromMap(_asMap(raw));
+    } on MissingPluginException {
+      return const StartRecordingAnalysisResult(
+        ok: false,
+        message: 'Tính năng phân tích bản ghi âm chỉ khả dụng trên Android.',
+      );
+    } on PlatformException {
+      return const StartRecordingAnalysisResult(
+        ok: false,
+        message:
+            'Không thể bắt đầu phân tích bản ghi âm này. Vui lòng thử lại.',
+      );
+    }
   }
 
   @override
@@ -230,11 +336,157 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
   }
 
   @override
-  Future<bool> toggleBlacklistNumber(String number) async {
-    return (await _channel.invokeMethod<bool>('toggleBlacklistNumber', {
-          'number': number,
-        })) ==
-        true;
+  Future<bool> requestCallRedirectionRole() async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'requestCallRedirectionRole',
+          )) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool?> setNumberBlocked(String number, {required bool blocked}) async {
+    try {
+      return await _channel.invokeMethod<bool>('setNumberBlocked', {
+        'number': number,
+        'blocked': blocked,
+        'enableScreening': blocked,
+      });
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<String>> setNumbersBlocked(
+    List<String> numbers, {
+    required bool blocked,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<List<Object?>>(
+        'setNumbersBlocked',
+        {'numbers': numbers, 'blocked': blocked, 'enableScreening': blocked},
+      );
+      if (raw == null) return const [];
+      return raw
+          .map((e) => e?.toString().trim() ?? '')
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  @override
+  Future<RecentCallListResult> listRecentCallNumbers({
+    int maxItems = 20,
+    int maxAgeDays = 30,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        'listRecentCallNumbers',
+        {'maxItems': maxItems, 'maxAgeDays': maxAgeDays},
+      );
+      if (raw == null) {
+        return const RecentCallListResult(items: []);
+      }
+      return RecentCallListResult.fromMap(_asMap(raw));
+    } on MissingPluginException {
+      return const RecentCallListResult(items: []);
+    }
+  }
+
+  @override
+  Future<String?> lookupContactName(String number) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('lookupContactName', {
+        'number': number,
+      });
+      final trimmed = raw?.trim();
+      return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> deleteBlockedCallHistory(
+    String number, {
+    List<int>? recordIds,
+    int? maxTimestampMs,
+  }) async {
+    try {
+      final args = <String, Object?>{'number': number};
+      if (recordIds != null && recordIds.isNotEmpty) {
+        args['recordIds'] = recordIds;
+      }
+      if (maxTimestampMs != null && maxTimestampMs > 0) {
+        args['maxTimestampMs'] = maxTimestampMs;
+      }
+      return (await _channel.invokeMethod<bool>(
+            'deleteBlockedCallHistory',
+            args,
+          )) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> clearBlockedCallHistory() async {
+    try {
+      return (await _channel.invokeMethod<bool>('clearBlockedCallHistory')) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> openCallScreeningSettings() async {
+    try {
+      return (await _channel.invokeMethod<bool>('openCallScreeningSettings')) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> configureCallerId({
+    required String apiBaseUrl,
+    bool triggerSync = true,
+  }) async {
+    final trimmedBase = apiBaseUrl.trim();
+    if (trimmedBase.isEmpty) return false;
+    try {
+      return (await _channel.invokeMethod<bool>('configureCallerId', {
+            'apiBaseUrl': trimmedBase,
+            'triggerSync': triggerSync,
+          })) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> requestContactsPermissionIfNeeded({bool force = false}) async {
+    try {
+      return (await _channel.invokeMethod<bool>(
+            'requestContactsPermissionIfNeeded',
+            force ? const {'force': true} : null,
+          )) ==
+          true;
+    } on MissingPluginException {
+      return false;
+    }
   }
 
   @override
@@ -244,15 +496,13 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
     required String filename,
     double speed = 1.0,
   }) async {
-    final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
-      'playAudio',
-      {
-        'recordId': recordId,
-        'audioUri': audioUri,
-        'filename': filename,
-        'speed': speed,
-      },
-    );
+    final raw = await _channel
+        .invokeMethod<Map<Object?, Object?>>('playAudio', {
+          'recordId': recordId,
+          'audioUri': audioUri,
+          'filename': filename,
+          'speed': speed,
+        });
     return AudioPlaybackState.fromMap(_asMap(raw));
   }
 
@@ -300,9 +550,7 @@ class MethodChannelCallAnalysisGateway implements CallAnalysisGateway {
 
   @override
   Future<AudioPlaybackState> stopAudio() async {
-    final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
-      'stopAudio',
-    );
+    final raw = await _channel.invokeMethod<Map<Object?, Object?>>('stopAudio');
     return AudioPlaybackState.fromMap(_asMap(raw));
   }
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/share_check_channel.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/repositories/scam_check_repository.dart';
@@ -39,9 +40,12 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   String? _quotaError;
   String? _scanError;
   bool _busy = false;
+  bool _checking = false;
   bool _scanning = false;
   bool _openingFollowUp = false;
+  bool _shareLoading = false;
   int _sessionVersion = 0;
+  ShareCheckController? _shareController;
 
   bool _isCurrent(int version) => mounted && version == _sessionVersion;
 
@@ -76,9 +80,91 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextShareController = context.read<ShareCheckController?>();
+    if (!identical(_shareController, nextShareController)) {
+      _shareController?.removeListener(_onShareCheckChanged);
+      _shareController = nextShareController;
+      _shareController?.addListener(_onShareCheckChanged);
+      final active = _shareController?.activeEvent;
+      _shareLoading = active is SharedCheckLoading;
+      if (active != null && active is! SharedCheckLoading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _applyActiveShareEvent(_shareController?.activeEvent);
+          }
+        });
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    _shareController?.removeListener(_onShareCheckChanged);
+    _shareController = null;
     _controller.dispose();
     super.dispose();
+  }
+
+  void _onShareCheckChanged() {
+    if (!mounted) return;
+    _applyActiveShareEvent(_shareController?.activeEvent);
+  }
+
+  void _applyActiveShareEvent(SharedCheckEvent? event) {
+    if (!mounted) return;
+    switch (event) {
+      case null:
+        if (_shareLoading) {
+          setState(() => _shareLoading = false);
+        }
+      case SharedCheckLoading():
+        if (!_shareLoading) {
+          setState(() => _shareLoading = true);
+        }
+      case SharedCheckReady(:final id, :final source, :final text):
+        final sharedText = text.trim();
+        final wasChecking = _checking || _scanning;
+        if (wasChecking) {
+          _sessionVersion++;
+          _busy = false;
+          _checking = false;
+          _scanning = false;
+        }
+        _shareLoading = false;
+        _manualType = null;
+        _controller.value = _formatPhoneInput(
+          TextEditingValue(
+            text: sharedText,
+            selection: TextSelection.collapsed(offset: sharedText.length),
+          ),
+        );
+        _shareController?.acknowledge(id);
+        _inputChanged();
+        if (wasChecking) {
+          _refreshQuota();
+        }
+        _showShareSnackBar(
+          source == SharedCheckSource.image
+              ? 'Đã nhận nội dung từ ảnh chia sẻ.'
+              : 'Đã nhận nội dung từ chia sẻ.',
+        );
+      case SharedCheckFailed(:final id, :final message):
+        if (_shareLoading) {
+          setState(() => _shareLoading = false);
+        }
+        _shareController?.acknowledge(id);
+        _showShareSnackBar(message);
+    }
+  }
+
+  void _showShareSnackBar(String message) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   String? _validate(String? value) {
@@ -191,6 +277,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
+      _checking = true;
       _result = null;
       _scanError = null;
     });
@@ -233,6 +320,12 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
             await _promptExpiredSession(accessToken);
           }
         }
+      } on Exception {
+        if (_isCurrent(version)) {
+          setState(
+            () => _scanError = 'Không thể hoàn tất kiểm tra. Vui lòng thử lại.',
+          );
+        }
       } finally {
         if (_isCurrent(version)) {
           await _updateQuota(
@@ -248,6 +341,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       if (_isCurrent(version)) {
         setState(() {
           _busy = false;
+          _checking = false;
           _scanning = false;
         });
       }
@@ -256,12 +350,17 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   Future<void> _openFollowUp(
     ScamShieldTab tab,
-    Widget Function(String accessToken) buildScreen,
-  ) async {
+    Widget Function(String accessToken) buildScreen, {
+    String? loginPromptMessage,
+  }) async {
     if (_openingFollowUp) return;
     _openingFollowUp = true;
     try {
-      final token = await authorizeScamShieldTab(context, tab);
+      final token = await authorizeScamShieldTab(
+        context,
+        tab,
+        loginPromptMessage: loginPromptMessage,
+      );
       if (!mounted || token == null) return;
       widget.onFollowUpTabChanged?.call(tab);
       await Navigator.of(
@@ -455,6 +554,49 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                 ),
               const SizedBox(height: 8),
               const SizedBox(height: 8),
+              if (_shareLoading) ...[
+                Semantics(
+                  liveRegion: true,
+                  child: Container(
+                    key: const Key('share_check_loading_banner'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Color.alphaBlend(
+                        accent.withValues(alpha: 0.10),
+                        colors.surface,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: accent.withValues(alpha: 0.32)),
+                    ),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: accent,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Đang đọc nội dung từ ảnh đã chia sẻ…',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurface,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               TextFormField(
                 controller: _controller,
                 readOnly: _busy,
@@ -591,11 +733,13 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
                   onAppeal: disputeType == null || disputeValue.isEmpty
                       ? null
                       : () => _openFollowUp(
-                          ScamShieldTab.appeal,
+                          ScamShieldTab.menu,
                           (_) => SubmitDisputeScreen(
                             initialType: disputeType,
                             initialValue: disputeValue,
                           ),
+                          loginPromptMessage:
+                              'Vui lòng đăng nhập để gửi khiếu nại.',
                         ),
                 ),
               ],
