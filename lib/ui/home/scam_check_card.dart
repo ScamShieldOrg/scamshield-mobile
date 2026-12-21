@@ -17,6 +17,7 @@ import '../shared/scamshield_navigation.dart';
 import 'scam_check_composer.dart';
 import 'scam_check_error_callout.dart';
 import 'scam_check_loading_card.dart';
+import 'scam_check_quick_demo.dart';
 import 'scam_check_quota_widgets.dart';
 import 'scam_check_result_card.dart';
 import 'scam_check_submitted_bubble.dart';
@@ -396,6 +397,20 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     }
     if (rawInput.isEmpty) return;
 
+    final demoResult = findScamCheckQuickDemo(checkType, rawInput);
+    if (demoResult != null) {
+      FocusScope.of(context).unfocus();
+      _clearUndoSnapshot();
+      setState(() {
+        _result = demoResult;
+        _scanError = null;
+        _lastSubmittedContent = rawInput;
+        _lastSubmittedType = checkType;
+      });
+      _scrollActiveTop();
+      return;
+    }
+
     final version = _sessionVersion;
     final accessToken = widget.accessToken;
     FocusScope.of(context).unfocus();
@@ -595,7 +610,8 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       quotaError: _quotaError,
       busy: _busy,
       scanning: _scanning,
-      exhausted: _exhausted,
+      exhausted:
+          _exhausted && !isScamCheckQuickDemo(_type, _controller.text.trim()),
       shareLoading: _shareLoading,
       showStarterChips: showStarterChips,
       hasUndoSnapshot: _undoSnapshot != null,

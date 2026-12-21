@@ -147,10 +147,10 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        final smsChip = find.byKey(const Key('starter_chip_bank-sms'));
-        await tester.ensureVisible(smsChip);
-        await tester.pumpAndSettle();
-        await tester.tap(smsChip);
+        await tester.enterText(
+          find.byKey(const Key('scam_check_input_field')),
+          'Vietcombank thong bao khoa tai khoan tai https://fake-vcb-test.xyz',
+        );
         await tester.pumpAndSettle();
 
         expect(find.text('1 liên kết'), findsOneWidget);
@@ -298,4 +298,59 @@ void main() {
       expect(find.byType(ScamCheckResultCard), findsOneWidget);
     }, () => client);
   });
+
+  testWidgets(
+    'quick demo starter chips consume zero quota and work even when quota is exhausted',
+    (tester) async {
+      _mockGuestSessionChannel();
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var analyzeCalls = 0;
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/guest/sessions')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'sessionToken': 'guest-demo'},
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/guest/quota')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'remaining': 0, 'limit': 5},
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/scam-checks')) {
+          analyzeCalls++;
+        }
+        return http.Response(jsonEncode({'isSuccess': true, 'data': {}}), 200);
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          MaterialApp(theme: AppTheme.light, home: const HomeScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('0/5'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('starter_chip_bank-sms')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('scam_check_submit_button')));
+        await tester.pumpAndSettle();
+
+        expect(analyzeCalls, 0);
+        expect(find.text('0/5'), findsOneWidget);
+        expect(find.byType(ScamCheckResultCard), findsOneWidget);
+        expect(find.text('Giả mạo ngân hàng (Phishing SMS)'), findsOneWidget);
+      }, () => client);
+    },
+  );
 }
