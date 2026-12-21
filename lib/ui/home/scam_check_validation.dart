@@ -109,11 +109,26 @@ const _knownTlds =
     'pro|win|bet|best|life|world|today|news|space|website|tech|dev|ly|gl|gd|in|'
     'us|uk|cn|ru';
 const _domain = r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+';
-const _explicitUrl = r'''https?://[^\s<>"']+|www\.[^\s<>"']+''';
+const _explicitUrl =
+    r'''[Hh][Tt][Tt][Pp][Ss]?://[^\s<>"']+|[Ww][Ww][Ww]\.[^\s<>"']+''';
 const _urlPath = r'''(?:/[^\s<>"']*)?''';
+
+final _invisibleFormatChars = RegExp(
+  r'[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]',
+);
+final _unicodeSpaces = RegExp(r'[\u00A0\u202F]');
+final _unicodeDashes = RegExp(r'[\u2010-\u2015\u2212]');
+
+String sanitizeScamCheckInput(String input) => input
+    .replaceAll(_invisibleFormatChars, '')
+    .replaceAll(_unicodeSpaces, ' ')
+    .replaceAll(_unicodeDashes, '-');
 
 final _messageLinks = RegExp(
   '$_explicitUrl|${r'(?<![\w@.])'}$_domain(?:$_knownTlds)${r'\b'}$_urlPath',
+);
+final _messagePhones = RegExp(
+  r'(?<!\d)(?:(?:\+84|0)[35789](?:[\s.-]?\d){8}|(?:1800|1900)(?:[\s.-]?\d){4,6})(?!\d)',
 );
 final _standaloneUrl = RegExp(
   '^(?:$_explicitUrl|$_domain(?:$_knownTlds)$_urlPath)\$',
@@ -140,16 +155,21 @@ Uri? _parseWebCheckUrl(String input) {
 }
 
 ScamCheckType inferCheckTypeFromContent(String content) {
-  final input = content.trim();
+  final input = sanitizeScamCheckInput(content).trim();
   if (input.isEmpty || _lineBreak.hasMatch(input)) return ScamCheckType.text;
   if (!input.contains('@') &&
       _standaloneUrl.hasMatch(input) &&
       _parseWebCheckUrl(input) != null) {
     return ScamCheckType.url;
   }
-  if (_phoneCharacters.hasMatch(input) &&
-      _standalonePhone.hasMatch(normalizeScamCheckPhone(input))) {
-    return ScamCheckType.phone;
+  if (_phoneCharacters.hasMatch(input)) {
+    var normalized = normalizeScamCheckPhone(input);
+    if (normalized.startsWith('+840')) {
+      normalized = '0${normalized.substring(4)}';
+    }
+    if (_standalonePhone.hasMatch(normalized)) {
+      return ScamCheckType.phone;
+    }
   }
   if (isScamCheckBankAccount(input)) return ScamCheckType.bankAccount;
   return ScamCheckType.text;
@@ -192,11 +212,14 @@ Iterable<RegExpMatch> scamCheckMessageSignals(String input) => RegExp(
   caseSensitive: false,
 ).allMatches(input);
 
-({int links, int phones}) countScamCheckIndicators(String input) => (
-  links: _messageLinks
-      .allMatches(input)
-      .map((match) => match[0])
-      .toSet()
-      .length,
-  phones: RegExp(r'(0\d{9,10}|\+84\d{9,10})').allMatches(input).length,
-);
+({int links, int phones}) countScamCheckIndicators(String input) {
+  final clean = sanitizeScamCheckInput(input);
+  return (
+    links: _messageLinks
+        .allMatches(clean)
+        .map((match) => match[0])
+        .toSet()
+        .length,
+    phones: _messagePhones.allMatches(clean).length,
+  );
+}

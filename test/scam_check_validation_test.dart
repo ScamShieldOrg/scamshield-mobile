@@ -159,9 +159,17 @@ void main() {
   });
 
   test('counts distinct links and phone occurrences in a message', () {
-    final counts = countScamCheckIndicators(
-      'example.com example.com https://example.vn 0912345678 khac.Do',
+    expect(
+      countScamCheckIndicators(
+        'example.com example.com https://example.vn 0912345678 khac.Do',
+      ),
+      (links: 2, phones: 1),
     );
-    expect(counts, (links: 2, phones: 1));
+    expect(
+      countScamCheckIndicators(
+        'Truy cap Https://vcb-xacthuc.xyz hoac goi 0912 345 678 va 1900 5454',
+      ),
+      (links: 1, phones: 2),
+    );
   });
 }
