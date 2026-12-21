@@ -186,6 +186,7 @@ class _MyReportsScreenState extends State<MyReportsScreen> {
     return ChangeNotifierProvider<MyReportsViewModel>.value(
       value: _viewModel,
       child: Scaffold(
+        extendBody: true,
         appBar: const ScamShieldHeader(pageTitle: 'Báo cáo của tôi'),
         endDrawer: GuestMenu(
           user: user,

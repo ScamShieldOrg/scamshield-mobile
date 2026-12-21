@@ -4,11 +4,10 @@ import 'package:provider/provider.dart';
 import '../../app/auth_state.dart';
 import '../auth/login_screen.dart';
 import '../shared/guest_menu.dart';
-import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
 import 'home_intro.dart';
 import 'scam_check_card.dart';
-import 'scam_warnings.dart';
+import 'scam_check_web_theme.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, this.onSignOut, this.onLightModeChanged});
@@ -41,6 +40,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final authState = context.watch<AuthState?>();
     final user = authState?.user;
     final VoidCallback? effectiveSignOut =
@@ -50,7 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
             : null);
 
     return Scaffold(
-      appBar: const ScamShieldHeader(),
+      backgroundColor: ScamCheckWebTheme.canvasBg(isDark),
       endDrawer: GuestMenu(
         user: user,
         onLogin: () => _openLogin(context),
@@ -58,28 +58,12 @@ class _HomeScreenState extends State<HomeScreen> {
         onLightModeChanged: widget.onLightModeChanged,
       ),
       body: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 26, 16, 28),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const HomeIntro(),
-                  const SizedBox(height: 24),
-                  ScamCheckCard(
-                    accessToken: authState?.session?.accessToken,
-                    onFollowUpTabChanged: (tab) =>
-                        setState(() => _selectedTab = tab),
-                  ),
-                  const SizedBox(height: 28),
-                  const ScamWarnings(),
-                ],
-              ),
-            ),
-          ),
+        bottom: false,
+        child: ScamCheckCard(
+          accessToken: authState?.session?.accessToken,
+          onOpenLogin: () => _openLogin(context),
+          onFollowUpTabChanged: (tab) => setState(() => _selectedTab = tab),
+          idleHeader: const HomeIntro(),
         ),
       ),
       bottomNavigationBar: ScamShieldNavigation(

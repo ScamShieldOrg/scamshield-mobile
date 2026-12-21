@@ -1713,14 +1713,23 @@ void main() {
           ),
         ),
       );
+      final tabLabels = {
+        ScamShieldTab.report: 'Báo cáo',
+        ScamShieldTab.smsAnalysis: 'Tin nhắn',
+      };
       for (final tab in [ScamShieldTab.report, ScamShieldTab.smsAnalysis]) {
-        await tester.tap(find.byType(NavigationDestination).at(tab.index));
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ScamShieldNavigation),
+            matching: find.text(tabLabels[tab]!),
+          ),
+        );
         await tester.pumpAndSettle();
         expect(
           tester
-              .widget<NavigationBar>(find.byType(NavigationBar))
-              .selectedIndex,
-          tab.index,
+              .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
+              .selected,
+          tab,
         );
         expect(find.byType(TabSkeleton), findsOneWidget);
       }
@@ -1801,7 +1810,7 @@ void main() {
         expect(find.text('Tin nhắn'), findsOneWidget);
         expect(
           find.descendant(
-            of: find.byType(NavigationBar),
+            of: find.byType(ScamShieldNavigation),
             matching: find.text('Khiếu nại'),
           ),
           findsNothing,
@@ -3149,7 +3158,7 @@ void main() {
         expect(find.byType(SmsAnalysisScreen), findsOneWidget);
 
         // Pop back to HomeScreen, then emit live 'open_sms_analysis' event.
-        await tester.tap(find.text('Kiểm tra\nlừa đảo'));
+        await tester.tap(find.text('Kiểm tra'));
         await tester.pumpAndSettle();
         expect(find.byType(SmsAnalysisScreen), findsNothing);
 

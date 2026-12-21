@@ -14,6 +14,7 @@ class ScamCheckResultCard extends StatelessWidget {
     required this.inputLabel,
     this.checkedPhone,
     this.checkedMessage,
+    this.isStale = false,
     this.onReport,
     this.onAppeal,
   });
@@ -22,6 +23,7 @@ class ScamCheckResultCard extends StatelessWidget {
   final String inputLabel;
   final String? checkedPhone;
   final String? checkedMessage;
+  final bool isStale;
   final VoidCallback? onReport;
   final VoidCallback? onAppeal;
 
@@ -249,6 +251,49 @@ class ScamCheckResultCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (isStale)
+                Container(
+                  key: const Key('scam_check_stale_banner'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0x33F59E0B)
+                        : const Color(0x1FF59E0B),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: isDark
+                            ? const Color(0x55FBBF24)
+                            : const Color(0x55D97706),
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 16,
+                        color: isDark
+                            ? const Color(0xFFFDE68A)
+                            : const Color(0xFF92400E),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Nội dung ở ô nhập đã thay đổi. Bấm gửi lại để cập nhật kết quả mới.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: isDark
+                                ? const Color(0xFFFDE68A)
+                                : const Color(0xFF92400E),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ColoredBox(
                 color: header,
                 child: Padding(
