@@ -49,7 +49,57 @@ enum ScamCheckType {
   final String label;
   final String submitLabel;
   final String apiType;
+
+  String? get scopeNote => switch (this) {
+    ScamCheckType.phone =>
+      'Đối chiếu trực tiếp trong danh sách cảnh báo và tài nguyên đã xác minh.',
+    ScamCheckType.bankAccount =>
+      'Chỉ tra cứu danh sách cảnh báo và danh bạ xác minh, không dùng AI phán đoán.',
+    ScamCheckType.text || ScamCheckType.url => null,
+  };
 }
+
+class ScamCheckQuickScenario {
+  const ScamCheckQuickScenario({
+    required this.id,
+    required this.label,
+    required this.type,
+    required this.sample,
+  });
+
+  final String id;
+  final String label;
+  final ScamCheckType type;
+  final String sample;
+}
+
+const List<ScamCheckQuickScenario> scamCheckQuickScenarios = [
+  ScamCheckQuickScenario(
+    id: 'bank-sms',
+    label: 'SMS',
+    type: ScamCheckType.text,
+    sample:
+        'Vietcombank: Tai khoan cua quy khach se bi khoa trong 24h do chua xac thuc sinh trac hoc. Truy cap https://vcb-xacthuc-vn.xyz ngay de tranh bi phong toa.',
+  ),
+  ScamCheckQuickScenario(
+    id: 'phishing-url',
+    label: 'URL',
+    type: ScamCheckType.url,
+    sample: 'https://nhanqua-shopee-2026.xyz/claim',
+  ),
+  ScamCheckQuickScenario(
+    id: 'unknown-phone',
+    label: 'SĐT',
+    type: ScamCheckType.phone,
+    sample: '0912 345 678',
+  ),
+  ScamCheckQuickScenario(
+    id: 'bank-account',
+    label: 'STK',
+    type: ScamCheckType.bankAccount,
+    sample: '1903 6281 9283 01',
+  ),
+];
 
 const scamCheckInputLimit = 10000;
 

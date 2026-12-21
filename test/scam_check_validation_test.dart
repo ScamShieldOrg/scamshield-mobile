@@ -71,10 +71,10 @@ void main() {
         final field = find.byType(TextFormField);
         await tester.enterText(field, '0912345678');
         await tester.pumpAndSettle();
-        expect(find.text('Tự nhận diện: Số điện thoại'), findsOneWidget);
-        expect(find.text('Tra cứu số này'), findsOneWidget);
+        expect(find.byTooltip('Tự nhận diện: Số điện thoại'), findsOneWidget);
+        expect(find.byTooltip('Tra cứu số này'), findsOneWidget);
 
-        await tester.tap(find.text('Tự nhận diện: Số điện thoại'));
+        await tester.tap(find.byKey(const Key('scam_check_mode_selector')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Tài khoản ngân hàng').last);
         await tester.pumpAndSettle();
@@ -82,15 +82,15 @@ void main() {
           tester.widget<TextFormField>(field).controller!.text,
           '0912 345 678',
         );
-        expect(find.text('Tra cứu tài khoản'), findsOneWidget);
+        expect(find.byTooltip('Tra cứu tài khoản'), findsOneWidget);
 
         await tester.enterText(field, 'https://example.vn');
         await tester.pumpAndSettle();
-        expect(find.text('Tra cứu tài khoản'), findsOneWidget);
+        expect(find.byTooltip('Tra cứu tài khoản'), findsOneWidget);
         expect(find.textContaining('Số tài khoản cần gồm'), findsOneWidget);
         expect(submissions, isEmpty);
 
-        await tester.tap(find.text('Tài khoản ngân hàng'));
+        await tester.tap(find.byKey(const Key('scam_check_mode_selector')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Tự nhận diện').last);
         await tester.pumpAndSettle();
@@ -98,9 +98,9 @@ void main() {
           tester.widget<TextFormField>(field).controller!.text,
           'https://example.vn',
         );
-        expect(find.text('Tự nhận diện: URL'), findsOneWidget);
+        expect(find.byTooltip('Tự nhận diện: URL'), findsOneWidget);
         expect(submissions, isEmpty);
-        final submit = find.text('Kiểm tra liên kết');
+        final submit = find.byKey(const Key('scam_check_submit_button'));
         await tester.ensureVisible(submit);
         await tester.tap(submit);
         await tester.pumpAndSettle();
@@ -111,7 +111,7 @@ void main() {
 
         await tester.enterText(field, '');
         await tester.pumpAndSettle();
-        expect(find.text('Tự nhận diện'), findsOneWidget);
+        expect(find.byTooltip('Tự nhận diện'), findsOneWidget);
         expect(submissions, hasLength(1));
       },
       () => MockClient((request) async {

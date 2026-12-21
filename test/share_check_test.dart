@@ -362,16 +362,16 @@ void main() {
 
           await tester.enterText(textFieldFinder, 'Nội dung cũ chưa kiểm tra');
           await tester.pump();
-          expect(find.text('Tự nhận diện: Tin nhắn'), findsOneWidget);
+          expect(find.byTooltip('Tự nhận diện: Tin nhắn'), findsOneWidget);
 
           // Manually pick URL mode so we can verify sharing resets back to Tự nhận diện.
-          final modeFinder = find.text('Tự nhận diện: Tin nhắn');
+          final modeFinder = find.byKey(const Key('scam_check_mode_selector'));
           await tester.ensureVisible(modeFinder);
           await tester.tap(modeFinder);
           await tester.pumpAndSettle();
           await tester.tap(find.text('URL').last);
           await tester.pumpAndSettle();
-          expect(find.text('URL'), findsOneWidget);
+          expect(find.byTooltip('URL'), findsOneWidget);
 
           // Navigate away to LoginScreen to simulate being on another screen.
           await tester.tap(find.text('Menu'));
@@ -396,9 +396,9 @@ void main() {
             field.controller?.text,
             'Tài khoản bị khóa, xác minh ngay tại https://fake-bank.vn',
           );
-          expect(find.text('Tự nhận diện: Tin nhắn'), findsOneWidget);
-          expect(find.text('Đang kiểm tra…'), findsNothing);
-          expect(find.text('Phân tích'), findsOneWidget);
+          expect(find.byTooltip('Tự nhận diện: Tin nhắn'), findsOneWidget);
+          expect(find.byTooltip('Đang kiểm tra…'), findsNothing);
+          expect(find.byTooltip('Phân tích'), findsOneWidget);
           expect(find.text('Đã nhận nội dung từ chia sẻ.'), findsOneWidget);
           expect(
             requestedPaths.any((path) => path.contains('scam-check')),
@@ -550,7 +550,7 @@ void main() {
             find.byType(TextFormField),
           );
           expect(field.controller?.text, '0912 345 678');
-          expect(find.text('Tự nhận diện: Số điện thoại'), findsOneWidget);
+          expect(find.byTooltip('Tự nhận diện: Số điện thoại'), findsOneWidget);
           expect(find.text('Đã nhận nội dung từ chia sẻ.'), findsOneWidget);
         }, () => _quotaOnlyMockClient(requestedPaths));
       },
@@ -624,7 +624,7 @@ void main() {
           // 1. Start check on old text; pause during pre-scan quota refresh (_checking=true, _scanning=false).
           await tester.enterText(find.byType(TextFormField), '0901111111');
           await tester.pump();
-          await tester.tap(find.byIcon(Icons.bolt));
+          await tester.tap(find.byKey(const Key('scam_check_submit_button')));
           await tester.pump();
           expect(quotaCallCount, 2);
 
@@ -667,7 +667,9 @@ void main() {
           );
 
           // 2. Start check again; pause mid-analyze (_scanning=true), then share newer text.
-          await tester.tap(find.byIcon(Icons.bolt));
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('scam_check_submit_button')));
           await tester.pump();
           await tester.pump();
           expect(analyzeCallCount, 1);
