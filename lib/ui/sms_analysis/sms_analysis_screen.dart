@@ -544,6 +544,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
         _permissionController.snapshot?.hasMandatoryPermanentlyDenied ?? false;
 
     return Scaffold(
+      extendBody: true,
       endDrawer: GuestMenu(
         onSignOut: widget.onSignOut,
         onLightModeChanged: widget.onLightModeChanged,
