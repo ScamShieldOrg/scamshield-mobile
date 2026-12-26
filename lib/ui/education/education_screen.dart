@@ -67,6 +67,7 @@ class _EducationScreenState extends State<EducationScreen> {
     final hub = _hub;
 
     return Scaffold(
+      extendBody: true,
       appBar: const ScamShieldHeader(pageTitle: 'Cẩm nang an toàn'),
       endDrawer: GuestMenu(
         onSignOut: widget.onSignOut,
@@ -84,7 +85,7 @@ class _EducationScreenState extends State<EducationScreen> {
           onRefresh: _load,
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
             children: [
               const _EducationHero(),
               if (hub != null && hub.categories.isNotEmpty) ...[

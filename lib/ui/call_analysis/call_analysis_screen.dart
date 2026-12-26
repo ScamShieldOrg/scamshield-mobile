@@ -432,6 +432,7 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
     final blockedCount = _snapshot?.totalBlockedCallsCount ?? 0;
 
     return Scaffold(
+      extendBody: true,
       endDrawer: GuestMenu(
         onSignOut: widget.onSignOut,
         onLightModeChanged: widget.onLightModeChanged,

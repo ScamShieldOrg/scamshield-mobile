@@ -36,6 +36,8 @@ class ScamCheckRepository {
       return (
         remaining: quota.remaining.clamp(0, quota.limit),
         limit: quota.limit,
+        rankName: quota.rankName,
+        resetsAt: quota.resetsAt,
       );
     } on ApiException catch (error) {
       if (error.statusCode == 401) {

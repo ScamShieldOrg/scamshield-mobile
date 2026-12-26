@@ -135,6 +135,7 @@ class _ResourceScreenState extends State<ResourceScreen> {
     final isGuest = !(authState?.isAuthenticated ?? (widget.onSignOut != null));
 
     return Scaffold(
+      extendBody: true,
       appBar: const ScamShieldHeader(pageTitle: 'Tra cứu tài nguyên'),
       endDrawer: GuestMenu(
         onSignOut: widget.onSignOut,
@@ -153,7 +154,7 @@ class _ResourceScreenState extends State<ResourceScreen> {
           child: ListView(
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
             children: [
               Card(
                 margin: EdgeInsets.zero,

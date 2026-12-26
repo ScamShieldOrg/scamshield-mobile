@@ -1,11 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
 import '../../app/share_check_channel.dart';
-
-import '../../core/theme/app_theme.dart';
 import '../../data/repositories/scam_check_repository.dart';
 import '../../data/services/scam_check_service.dart';
 import '../auth/session_expired_dialog.dart';
@@ -14,32 +14,59 @@ import '../dispute/submit_dispute_validation.dart';
 import '../report/report_screen.dart';
 import '../report/report_target_validation.dart';
 import '../shared/scamshield_navigation.dart';
+import 'scam_check_composer.dart';
+import 'scam_check_error_callout.dart';
+import 'scam_check_loading_card.dart';
+import 'scam_check_quick_demo.dart';
+import 'scam_check_quota_widgets.dart';
 import 'scam_check_result_card.dart';
+import 'scam_check_submitted_bubble.dart';
 import 'scam_check_validation.dart';
 
 class ScamCheckCard extends StatefulWidget {
-  const ScamCheckCard({super.key, this.accessToken, this.onFollowUpTabChanged});
+  const ScamCheckCard({
+    super.key,
+    this.accessToken,
+    this.onFollowUpTabChanged,
+    this.onOpenLogin,
+    this.idleHeader,
+    this.idleFooter,
+  });
 
   final String? accessToken;
   final ValueChanged<ScamShieldTab>? onFollowUpTabChanged;
+  final VoidCallback? onOpenLogin;
+  final Widget? idleHeader;
+  final Widget? idleFooter;
 
   @override
   State<ScamCheckCard> createState() => _ScamCheckCardState();
 }
 
 class _ScamCheckCardState extends State<ScamCheckCard> {
+  static const _undoTimeout = Duration(seconds: 7);
+
   final _controller = TextEditingController();
+  final _focusNode = FocusNode();
   final _formKey = GlobalKey<FormState>();
-  final _resultKey = GlobalKey();
+  final _activeScrollController = ScrollController();
+
   ScamCheckType? _manualType;
   ScamCheckType get _type =>
       _manualType ?? inferCheckTypeFromContent(_controller.text);
+
   late final ScamCheckRepository _repository;
   ScamCheckQuota? _quota;
   ScamCheckResult? _result;
   String? _quotaError;
   String? _scanError;
+  String _lastSubmittedContent = '';
+  ScamCheckType? _lastSubmittedType;
+  ({String text, ScamCheckType? manualType})? _undoSnapshot;
+  Timer? _undoTimer;
+
   bool _busy = false;
+  bool _quotaLoading = false;
   bool _checking = false;
   bool _scanning = false;
   bool _openingFollowUp = false;
@@ -48,6 +75,15 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   ShareCheckController? _shareController;
 
   bool _isCurrent(int version) => mounted && version == _sessionVersion;
+
+  bool get _exhausted => _quota?.remaining == 0 && _quotaError == null;
+
+  bool get _hasActiveView =>
+      _scanning || _result != null || (_scanError != null && !_exhausted);
+
+  bool get _isResultStale =>
+      _result != null &&
+      _controller.text.trim() != _lastSubmittedContent.trim();
 
   @override
   void didUpdateWidget(covariant ScamCheckCard oldWidget) {
@@ -62,10 +98,16 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     }
     _sessionVersion++;
     _busy = false;
+    _quotaLoading = false;
+    _checking = false;
     _scanning = false;
     _quota = null;
     _quotaError = null;
-    if (!_openingFollowUp || oldWidget.accessToken != null) _result = null;
+    if (!_openingFollowUp || oldWidget.accessToken != null) {
+      _result = null;
+      _lastSubmittedContent = '';
+      _lastSubmittedType = null;
+    }
     _scanError = null;
     _refreshQuota();
   }
@@ -101,10 +143,19 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   @override
   void dispose() {
+    _undoTimer?.cancel();
     _shareController?.removeListener(_onShareCheckChanged);
     _shareController = null;
     _controller.dispose();
+    _focusNode.dispose();
+    _activeScrollController.dispose();
     super.dispose();
+  }
+
+  void _clearUndoSnapshot() {
+    _undoTimer?.cancel();
+    _undoTimer = null;
+    _undoSnapshot = null;
   }
 
   void _onShareCheckChanged() {
@@ -132,6 +183,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
           _checking = false;
           _scanning = false;
         }
+        _clearUndoSnapshot();
         _shareLoading = false;
         _manualType = null;
         _controller.value = _formatPhoneInput(
@@ -141,11 +193,16 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
           ),
         );
         _shareController?.acknowledge(id);
-        _inputChanged();
+        setState(() {
+          _result = null;
+          _scanError = null;
+          _lastSubmittedContent = '';
+          _lastSubmittedType = null;
+        });
         if (wasChecking) {
           _refreshQuota();
         }
-        _showShareSnackBar(
+        _showSnackBar(
           source == SharedCheckSource.image
               ? 'Đã nhận nội dung từ ảnh chia sẻ.'
               : 'Đã nhận nội dung từ chia sẻ.',
@@ -155,11 +212,11 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
           setState(() => _shareLoading = false);
         }
         _shareController?.acknowledge(id);
-        _showShareSnackBar(message);
+        _showSnackBar(message);
     }
   }
 
-  void _showShareSnackBar(String message) {
+  void _showSnackBar(String message) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger
@@ -202,16 +259,79 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   void _inputChanged() {
     _formKey.currentState?.clearError();
+    if (_controller.text.isNotEmpty && _undoSnapshot != null) {
+      _clearUndoSnapshot();
+    }
+    setState(() {
+      if (_result == null) {
+        _scanError = null;
+      }
+    });
+  }
+
+  void _handleClear() {
+    final currentText = _controller.text;
+    if (currentText.isEmpty) return;
+    _undoTimer?.cancel();
+    _undoSnapshot = (text: currentText, manualType: _manualType);
+    _undoTimer = Timer(_undoTimeout, () {
+      if (mounted) {
+        setState(() => _undoSnapshot = null);
+      }
+    });
+    _controller.clear();
+    _formKey.currentState?.clearError();
+    setState(() {});
+    _focusNode.requestFocus();
+  }
+
+  void _handleUndoClear() {
+    final snapshot = _undoSnapshot;
+    if (snapshot == null) return;
+    _clearUndoSnapshot();
+    _manualType = snapshot.manualType;
+    _controller.value = TextEditingValue(
+      text: snapshot.text,
+      selection: TextSelection.collapsed(offset: snapshot.text.length),
+    );
+    _formKey.currentState?.clearError();
+    setState(() {});
+    _focusNode.requestFocus();
+  }
+
+  void _handleSelectScenario(ScamCheckQuickScenario scenario) {
+    _clearUndoSnapshot();
+    _manualType = null;
+    _controller.value = _formatPhoneInput(
+      TextEditingValue(
+        text: scenario.sample,
+        selection: TextSelection.collapsed(offset: scenario.sample.length),
+      ),
+    );
+    _formKey.currentState?.clearError();
+    setState(() {
+      _scanError = null;
+    });
+    _focusNode.requestFocus();
+  }
+
+  void _handleReset() {
+    _clearUndoSnapshot();
+    _controller.clear();
+    _manualType = null;
+    _formKey.currentState?.clearError();
     setState(() {
       _result = null;
       _scanError = null;
+      _lastSubmittedContent = '';
+      _lastSubmittedType = null;
     });
   }
 
   Future<void> _refreshQuota({bool promptOnExpired = false}) async {
-    if (_busy) return;
+    if (_busy || _quotaLoading) return;
     final version = _sessionVersion;
-    setState(() => _busy = true);
+    setState(() => _quotaLoading = true);
     try {
       await _updateQuota(
         _repository.refreshQuota(accessToken: widget.accessToken),
@@ -219,7 +339,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
         signInOnRejection: promptOnExpired ? widget.accessToken : null,
       );
     } finally {
-      if (_isCurrent(version)) setState(() => _busy = false);
+      if (_isCurrent(version)) setState(() => _quotaLoading = false);
     }
   }
 
@@ -265,22 +385,46 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     );
   }
 
-  Future<void> _check() async {
+  Future<void> _check({
+    String? overrideContent,
+    ScamCheckType? overrideType,
+  }) async {
     if (_busy) return;
-    if (!_formKey.currentState!.validate()) {
+    final rawInput = overrideContent ?? _controller.text.trim();
+    final checkType = overrideType ?? _type;
+    if (overrideContent == null && !_formKey.currentState!.validate()) {
       return;
     }
+    if (rawInput.isEmpty) return;
+
+    final demoResult = findScamCheckQuickDemo(checkType, rawInput);
+    if (demoResult != null) {
+      FocusScope.of(context).unfocus();
+      _clearUndoSnapshot();
+      setState(() {
+        _result = demoResult;
+        _scanError = null;
+        _lastSubmittedContent = rawInput;
+        _lastSubmittedType = checkType;
+      });
+      _scrollActiveTop();
+      return;
+    }
+
     final version = _sessionVersion;
     final accessToken = widget.accessToken;
-    final input = _controller.text.trim();
-    final type = _type.apiType;
     FocusScope.of(context).unfocus();
+    _clearUndoSnapshot();
     setState(() {
       _busy = true;
       _checking = true;
+      _scanning = true;
       _result = null;
       _scanError = null;
+      _lastSubmittedContent = rawInput;
+      _lastSubmittedType = checkType;
     });
+    _scrollActiveTop();
     try {
       if (!await _updateQuota(
             _repository.refreshQuota(accessToken: accessToken),
@@ -291,26 +435,16 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
           _quota!.remaining == 0) {
         return;
       }
-      setState(() => _scanning = true);
       var restoreSession = false;
       try {
         final result = await _repository.analyze(
-          type,
-          input,
+          checkType.apiType,
+          rawInput,
           accessToken: accessToken,
         );
         if (_isCurrent(version)) {
           setState(() => _result = result);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            final resultContext = _resultKey.currentContext;
-            if (resultContext == null || !identical(_result, result)) return;
-            Scrollable.ensureVisible(
-              resultContext,
-              duration: const Duration(milliseconds: 350),
-              alignment: 0.08,
-              curve: Curves.easeOut,
-            );
-          });
+          _scrollActiveTop();
         }
       } on ScamCheckApiException catch (error) {
         restoreSession = accessToken == null && error.statusCode == 401;
@@ -348,6 +482,26 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     }
   }
 
+  void _scrollActiveTop() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_activeScrollController.hasClients) {
+        _activeScrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  void _handleRetry() {
+    final content = _controller.text.trim().isNotEmpty
+        ? _controller.text.trim()
+        : _lastSubmittedContent.trim();
+    if (content.isEmpty) return;
+    _check(overrideContent: content, overrideType: _lastSubmittedType ?? _type);
+  }
+
   Future<void> _openFollowUp(
     ScamShieldTab tab,
     Widget Function(String accessToken) buildScreen, {
@@ -373,9 +527,12 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   }
 
   void _openReport() {
-    final input = _controller.text.trim();
+    final resultType = _lastSubmittedType ?? _type;
+    final input = _lastSubmittedContent.trim().isNotEmpty
+        ? _lastSubmittedContent.trim()
+        : _controller.text.trim();
     final matched = _result?.matchedIndicator;
-    final target = switch (_type) {
+    final target = switch (resultType) {
       ScamCheckType.phone => ReportTargetType.phone,
       ScamCheckType.url => ReportTargetType.website,
       ScamCheckType.bankAccount => ReportTargetType.bank,
@@ -386,13 +543,13 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
         _ => null,
       },
     };
-    final value = _type == ScamCheckType.text ? matched?.value.trim() : input;
+    final value = resultType == ScamCheckType.text
+        ? matched?.value.trim()
+        : input;
     if (target == null ||
         value == null ||
         !matchesReportTarget(target, value)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Không có đối tượng cảnh báo.')),
-      );
+      _showSnackBar('Không có đối tượng cảnh báo.');
       return;
     }
     _openFollowUp(
@@ -401,7 +558,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
         accessToken: token,
         initialTarget: target,
         initialValue: value,
-        initialDescription: _type == ScamCheckType.text
+        initialDescription: resultType == ScamCheckType.text
             ? input.characters.take(2000).toString()
             : null,
       ),
@@ -417,12 +574,8 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       clipboard = await Clipboard.getData(Clipboard.kTextPlain);
     } on PlatformException {
       if (mounted && _manualType == mode) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Không đọc được bộ nhớ tạm. Hãy dán trực tiếp vào ô nhập.',
-            ),
-          ),
+        _showSnackBar(
+          'Không đọc được bộ nhớ tạm. Hãy dán trực tiếp vào ô nhập.',
         );
       }
       return;
@@ -432,9 +585,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     }
     final value = clipboard?.text?.trim();
     if (value == null || value.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Bạn chưa sao chép nội dung.')),
-      );
+      _showSnackBar('Bạn chưa sao chép nội dung.');
       return;
     }
     _controller.value = _formatPhoneInput(
@@ -446,477 +597,188 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     _inputChanged();
   }
 
+  Widget _buildComposer({required bool showStarterChips}) {
+    return ScamCheckComposer(
+      formKey: _formKey,
+      controller: _controller,
+      focusNode: _focusNode,
+      manualType: _manualType,
+      effectiveType: _type,
+      isAuthenticated: widget.accessToken != null,
+      quota: _quota,
+      quotaLoading: _quotaLoading,
+      quotaError: _quotaError,
+      busy: _busy,
+      scanning: _scanning,
+      exhausted:
+          _exhausted && !isScamCheckQuickDemo(_type, _controller.text.trim()),
+      shareLoading: _shareLoading,
+      showStarterChips: showStarterChips,
+      hasUndoSnapshot: _undoSnapshot != null,
+      formatPhoneInput: _formatPhoneInput,
+      validate: _validate,
+      onInputChanged: _inputChanged,
+      onModeChanged: (type) {
+        _manualType = type;
+        _inputChanged();
+      },
+      onPaste: _paste,
+      onClear: _handleClear,
+      onUndoClear: _handleUndoClear,
+      onSelectScenario: _handleSelectScenario,
+      onRefreshQuota: () => _refreshQuota(promptOnExpired: true),
+      onSubmit: _check,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final quota = _quota;
     final result = _result;
+    final resultType = _lastSubmittedType ?? _type;
+    final resultContent = _lastSubmittedContent.trim().isNotEmpty
+        ? _lastSubmittedContent.trim()
+        : _controller.text.trim();
     final matched = result?.matchedIndicator;
-    final disputeValue = matched?.value ?? _controller.text.trim();
-    final disputeType = switch (matched?.type ?? _type.apiType) {
+    final disputeValue = matched?.value ?? resultContent;
+    final disputeType = switch (matched?.type ?? resultType.apiType) {
       'PHONE' => DisputeIndicatorType.phone,
       'URL' || 'DOMAIN' => DisputeIndicatorType.url,
       'BANK_ACCOUNT' => DisputeIndicatorType.bankAccount,
       _ => null,
     };
-    final exhausted = quota?.remaining == 0;
-    final colors = theme.colorScheme;
-    final accent = theme.brightness == Brightness.dark
-        ? AppTheme.shieldBlue
-        : const Color(0xFF036B9C);
-    final input = _controller.text;
-    final indicators = _type == ScamCheckType.text
-        ? countScamCheckIndicators(input)
-        : null;
 
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Form(
-          key: _formKey,
+    final activeContent = Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ScamCheckSubmittedBubble(
+              inputType: resultType,
+              content: resultContent,
+              isLoading: _scanning,
+              onReset: _handleReset,
+            ),
+            const SizedBox(height: 12),
+            if (_scanning)
+              ScamCheckLoadingCard(inputType: resultType)
+            else if (_scanError case final error?)
+              ScamCheckErrorCallout(
+                title: 'Chưa thể hoàn tất kiểm tra',
+                message: error,
+                preserveDraftHint: true,
+                isBusy: _busy || _quotaLoading,
+                onRetry: _handleRetry,
+                onRefreshQuota: _quotaError != null
+                    ? () => _refreshQuota(promptOnExpired: true)
+                    : null,
+              )
+            else if (result != null)
+              ScamCheckResultCard(
+                result: result,
+                inputLabel: resultType.label,
+                checkedMessage: resultType == ScamCheckType.text
+                    ? resultContent
+                    : null,
+                checkedPhone: resultType == ScamCheckType.phone
+                    ? resultContent
+                    : null,
+                isStale: _isResultStale,
+                onReport: _openReport,
+                onAppeal: disputeType == null || disputeValue.isEmpty
+                    ? null
+                    : () => _openFollowUp(
+                        ScamShieldTab.menu,
+                        (_) => SubmitDisputeScreen(
+                          initialType: disputeType,
+                          initialValue: disputeValue,
+                        ),
+                        loginPromptMessage:
+                            'Vui lòng đăng nhập để gửi khiếu nại.',
+                      ),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    final bottomDock = Padding(
+      key: const Key('scam_check_bottom_dock'),
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                padding: const EdgeInsets.fromLTRB(12, 4, 6, 12),
-                decoration: BoxDecoration(
-                  color: Color.alphaBlend(
-                    accent.withValues(alpha: 0.12),
-                    colors.surface,
-                  ),
-                  borderRadius: BorderRadius.circular(14),
+              if (_exhausted) ...[
+                ScamCheckQuotaExhaustedBanner(
+                  isAuthenticated: widget.accessToken != null,
+                  resetsAt: _quota?.resetsAt,
+                  onOpenLogin: widget.onOpenLogin,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.bolt_outlined, color: accent, size: 20),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Semantics(
-                            liveRegion: true,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  widget.accessToken == null
-                                      ? 'Lượt kiểm tra miễn phí'
-                                      : 'Lượt kiểm tra của tài khoản',
-                                  style: theme.textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
-                                  quota == null
-                                      ? (_busy
-                                            ? 'Đang tải số lượt…'
-                                            : 'Chưa tải được số lượt')
-                                      : 'Còn ${quota.remaining}/${quota.limit} lượt hôm nay',
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Cập nhật số lượt',
-                          color: accent,
-                          onPressed: _busy
-                              ? null
-                              : () => _refreshQuota(promptOnExpired: true),
-                          icon: const Icon(Icons.refresh),
-                        ),
-                      ],
-                    ),
-                    if (quota != null && quota.limit > 0)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: LinearProgressIndicator(
-                          value: quota.remaining / quota.limit,
-                          semanticsLabel: 'Tỷ lệ lượt kiểm tra còn lại',
-                          color: accent,
-                          backgroundColor: colors.surface,
-                          minHeight: 6,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              if (_quotaError case final error?)
-                Text(error, style: TextStyle(color: colors.error)),
-              if (exhausted)
-                Text(
-                  'Bạn đã hết lượt kiểm tra hôm nay.',
-                  style: TextStyle(color: colors.error),
-                ),
-              const SizedBox(height: 8),
-              const SizedBox(height: 8),
-              if (_shareLoading) ...[
-                Semantics(
-                  liveRegion: true,
-                  child: Container(
-                    key: const Key('share_check_loading_banner'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Color.alphaBlend(
-                        accent.withValues(alpha: 0.10),
-                        colors.surface,
-                      ),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: accent.withValues(alpha: 0.32)),
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: accent,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Đang đọc nội dung từ ảnh đã chia sẻ…',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: colors.onSurface,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-              ],
-              TextFormField(
-                controller: _controller,
-                readOnly: _busy,
-                minLines: 4,
-                maxLines: 5,
-                keyboardType: TextInputType.multiline,
-                autocorrect: false,
-                inputFormatters: [
-                  TextInputFormatter.withFunction(
-                    (_, value) => _formatPhoneInput(value),
-                  ),
-                ],
-                onChanged: (_) => _inputChanged(),
-                forceErrorText: getScamCheckFormatError(input, _type),
-                validator: _validate,
-                decoration: InputDecoration(
-                  hintText:
-                      'Nhập hoặc dán tin nhắn, URL, số điện thoại hoặc tài khoản ngân hàng.',
-                  errorMaxLines: 3,
-                  counterText: '',
-                  filled: true,
-                  fillColor: theme.brightness == Brightness.light
-                      ? AppTheme.page
-                      : colors.surfaceContainerHigh,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(
-                      color: Theme.of(context).colorScheme.outlineVariant,
-                    ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: BorderSide(
-                      color: Theme.of(context).colorScheme.primary,
-                      width: 2,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: _CheckModeSelector(
-                  manualType: _manualType,
-                  effectiveType: _type,
-                  hasInput: input.trim().isNotEmpty,
-                  enabled: !_busy,
-                  onChanged: (type) {
-                    _manualType = type;
-                    _inputChanged();
-                  },
-                ),
-              ),
-              if (indicators != null) ...[
                 const SizedBox(height: 8),
-                Text(
-                  '${input.characters.length}/$scamCheckInputLimit ký tự · '
-                  '${indicators.links} liên kết · ${indicators.phones} số điện thoại',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
+              ] else if (!_hasActiveView && _quotaError != null) ...[
+                ScamCheckErrorCallout(
+                  title: 'Chưa thể tải hạn mức',
+                  message: _quotaError!,
+                  isBusy: _quotaLoading,
+                  onRefreshQuota: () => _refreshQuota(promptOnExpired: true),
                 ),
-              ],
-              if (_type == ScamCheckType.bankAccount) ...[
                 const SizedBox(height: 8),
-                Text(
-                  '${input.characters.length} ký tự',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
               ],
-              const Divider(height: 24),
-              Wrap(
-                spacing: 6,
-                children: [
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(foregroundColor: accent),
-                    onPressed: _busy ? null : _paste,
-                    icon: const Icon(Icons.content_paste_outlined, size: 18),
-                    label: const Text('Dán nhanh'),
-                  ),
-                  TextButton.icon(
-                    onPressed: _busy || input.isEmpty
-                        ? null
-                        : () {
-                            _controller.clear();
-                            _inputChanged();
-                          },
-                    icon: const Icon(Icons.delete_outline, size: 18),
-                    label: const Text('Xóa nội dung'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              FilledButton.icon(
-                onPressed: _busy || exhausted || input.trim().isEmpty
-                    ? null
-                    : _check,
-                icon: const Icon(Icons.bolt),
-                label: Text(_scanning ? 'Đang kiểm tra…' : _type.submitLabel),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                  backgroundColor: AppTheme.blue,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-              if (_scanError case final error?) ...[
-                const SizedBox(height: 12),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(error, style: TextStyle(color: colors.error)),
-                ),
-              ],
-              if (result != null) ...[
-                const SizedBox(height: 16),
-                ScamCheckResultCard(
-                  key: _resultKey,
-                  result: result,
-                  inputLabel: _type.label,
-                  checkedMessage: _type == ScamCheckType.text
-                      ? input.trim()
-                      : null,
-                  checkedPhone: _type == ScamCheckType.phone
-                      ? input.trim()
-                      : null,
-                  onReport: _openReport,
-                  onAppeal: disputeType == null || disputeValue.isEmpty
-                      ? null
-                      : () => _openFollowUp(
-                          ScamShieldTab.menu,
-                          (_) => SubmitDisputeScreen(
-                            initialType: disputeType,
-                            initialValue: disputeValue,
-                          ),
-                          loginPromptMessage:
-                              'Vui lòng đăng nhập để gửi khiếu nại.',
-                        ),
-                ),
-              ],
+              _buildComposer(showStarterChips: !_hasActiveView),
             ],
           ),
         ),
       ),
     );
-  }
-}
 
-class _CheckModeSelector extends StatelessWidget {
-  const _CheckModeSelector({
-    required this.manualType,
-    required this.effectiveType,
-    required this.hasInput,
-    required this.enabled,
-    required this.onChanged,
-  });
-
-  final ScamCheckType? manualType;
-  final ScamCheckType effectiveType;
-  final bool hasInput;
-  final bool enabled;
-  final ValueChanged<ScamCheckType?> onChanged;
-
-  static IconData _icon(ScamCheckType? type) => switch (type) {
-    null => Icons.auto_awesome_outlined,
-    ScamCheckType.text => Icons.chat_bubble_outline_rounded,
-    ScamCheckType.url => Icons.link_rounded,
-    ScamCheckType.phone => Icons.phone_outlined,
-    ScamCheckType.bankAccount => Icons.account_balance_outlined,
-  };
-
-  PopupMenuItem<({ScamCheckType? type})> _item(
-    BuildContext context,
-    ScamCheckType? type,
-  ) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final accent = theme.brightness == Brightness.dark
-        ? AppTheme.shieldBlue
-        : const Color(0xFF036B9C);
-    final selected = manualType == type;
-    return PopupMenuItem(
-      value: (type: type),
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      child: Semantics(
-        selected: selected,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: selected
-                ? accent.withValues(alpha: 0.12)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                Icon(_icon(type), size: 19, color: accent),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        type?.label ?? 'Tự nhận diện',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (type == null)
-                        Text(
-                          'Phân loại theo nội dung bạn nhập',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 18,
-                  child: selected
-                      ? Icon(
-                          Icons.check_rounded,
-                          size: 18,
-                          color: colors.primary,
-                        )
-                      : null,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final accent = theme.brightness == Brightness.dark
-        ? AppTheme.shieldBlue
-        : const Color(0xFF036B9C);
-    final detected = manualType == null && hasInput;
-    final label =
-        manualType?.label ??
-        (detected ? 'Tự nhận diện: ${effectiveType.label}' : 'Tự nhận diện');
-    final foreground = enabled ? accent : colors.onSurfaceVariant;
-
-    return PopupMenuButton<({ScamCheckType? type})>(
-      enabled: enabled,
-      tooltip: 'Chọn loại nội dung',
-      position: PopupMenuPosition.under,
-      offset: const Offset(0, 4),
-      color: colors.surface,
-      elevation: 6,
-      constraints: const BoxConstraints(minWidth: 224, maxWidth: 288),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: colors.outlineVariant),
-      ),
-      borderRadius: BorderRadius.circular(12),
-      onSelected: (mode) => onChanged(mode.type),
-      itemBuilder: (context) => [
-        _item(context, null),
-        const PopupMenuDivider(height: 9),
-        for (final type in ScamCheckType.values) _item(context, type),
-      ],
-      child: Ink(
-        decoration: BoxDecoration(
-          color: enabled
-              ? Color.alphaBlend(
-                  accent.withValues(alpha: detected ? 0.16 : 0.09),
-                  colors.surface,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (!constraints.hasBoundedHeight) {
+          return Column(
+            key: _hasActiveView ? const Key('scam_check_active_layout') : null,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_hasActiveView)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                  child: activeContent,
                 )
-              : colors.surface,
-          border: Border.all(color: colors.outlineVariant),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  _icon(manualType ?? (detected ? effectiveType : null)),
-                  size: 18,
-                  color: foreground,
+              else if (widget.idleHeader != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 28),
+                  child: Center(child: widget.idleHeader!),
                 ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    label,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: foreground,
-                      fontWeight: FontWeight.w700,
+              bottomDock,
+            ],
+          );
+        }
+
+        return Column(
+          key: _hasActiveView ? const Key('scam_check_active_layout') : null,
+          children: [
+            Expanded(
+              child: _hasActiveView
+                  ? SingleChildScrollView(
+                      controller: _activeScrollController,
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                      child: activeContent,
+                    )
+                  : Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(vertical: 16),
+                        child: widget.idleHeader ?? const SizedBox.shrink(),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 18,
-                  color: foreground,
-                ),
-              ],
             ),
-          ),
-        ),
-      ),
+            bottomDock,
+          ],
+        );
+      },
     );
   }
 }
