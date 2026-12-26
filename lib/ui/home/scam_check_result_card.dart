@@ -91,22 +91,35 @@ class ScamCheckResultCard extends StatelessWidget {
         : rawExplanation;
 
     final guidance = result.guidance?.trim() ?? '';
-    final steps = {
-      if (guidance.isNotEmpty && guidance != explanation)
-        ...guidance
-            .replaceFirst(
-              ', không làm theo hướng dẫn đe dọa và không cung cấp',
-              '. Không làm theo hướng dẫn đe dọa. Không cung cấp',
-            )
-            .split(RegExp(r'(?<=[.!?])\s+(?=[\p{Lu}])|\r?\n+', unicode: true))
-            .map((step) => step.trim())
-            .where((step) => step.isNotEmpty),
-      ...result.recommendations.where((step) => step != explanation),
-      if (technicalSummary &&
-          guidance.isEmpty &&
-          result.recommendations.isEmpty &&
-          verdict == 'UNKNOWN')
-        'Hãy kiểm chứng qua kênh chính thức trước khi làm theo yêu cầu trong nội dung này.',
+    final recommendations = result.recommendations
+        .map((step) => step.trim())
+        .where((step) => step.isNotEmpty && step != explanation)
+        .toSet()
+        .toList(growable: false);
+    final rawSteps = recommendations.isNotEmpty
+        ? recommendations
+        : guidance.isNotEmpty && guidance != explanation
+        ? guidance
+              .replaceFirst(
+                ', không làm theo hướng dẫn đe dọa và không cung cấp',
+                '. Không làm theo hướng dẫn đe dọa. Không cung cấp',
+              )
+              .split(RegExp(r'(?<=[.!?])\s+(?=[\p{Lu}])|\r?\n+', unicode: true))
+              .map((step) => step.trim())
+              .where((step) => step.isNotEmpty)
+              .toSet()
+              .toList(growable: false)
+        : technicalSummary && verdict == 'UNKNOWN'
+        ? const [
+            'Hãy kiểm chứng qua kênh chính thức trước khi làm theo yêu cầu trong nội dung này.',
+          ]
+        : const <String>[];
+    final steps = rawSteps.take(3).toList(growable: false);
+    final stepsHeading = switch (verdict) {
+      'SCAM_RISK' || 'DANGEROUS' => 'Cần làm ngay',
+      'SUSPICIOUS' => 'Nên kiểm chứng trước',
+      'LOW_RISK' || 'SAFE' => 'Lưu ý an toàn',
+      _ => 'Khuyến nghị phòng ngừa',
     };
 
     final score = result.riskScore;
@@ -377,7 +390,7 @@ class ScamCheckResultCard extends StatelessWidget {
                       if (steps.isNotEmpty) ...[
                         _SectionHeading(
                           icon: Icons.shield_outlined,
-                          title: 'Bạn nên làm gì?',
+                          title: stepsHeading,
                           color: colors.primary,
                         ),
                         const SizedBox(height: 8),
