@@ -58,6 +58,7 @@ class SmsAnalysisScreen extends StatefulWidget {
     this.onLightModeChanged,
     this.gateway = const MethodChannelSmsAnalysisGateway(),
     this.permissionGateway,
+    this.embeddedInShell = false,
   });
 
   final String? accessToken;
@@ -65,6 +66,7 @@ class SmsAnalysisScreen extends StatefulWidget {
   final ValueChanged<bool>? onLightModeChanged;
   final SmsAnalysisGateway gateway;
   final AndroidPermissionGateway? permissionGateway;
+  final bool embeddedInShell;
 
   @visibleForTesting
   static void resetTabSeenStateForTest() {
@@ -545,15 +547,19 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
 
     return Scaffold(
       extendBody: true,
-      endDrawer: GuestMenu(
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
-      bottomNavigationBar: ScamShieldNavigation(
-        selected: ScamShieldTab.smsAnalysis,
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
+      endDrawer: widget.embeddedInShell
+          ? null
+          : GuestMenu(
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
+      bottomNavigationBar: widget.embeddedInShell
+          ? null
+          : ScamShieldNavigation(
+              selected: ScamShieldTab.smsAnalysis,
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
       floatingActionButton: _activeTab == _SmsChannelTab.sms
           ? FloatingActionButton.extended(
               key: const Key('sms_add_watched_fab'),

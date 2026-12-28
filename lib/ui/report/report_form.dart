@@ -216,6 +216,8 @@ class ReportFormState extends State<ReportForm>
     }
   }
 
+  Future<void> refreshCategories() => _loadCategories();
+
   Future<void> _loadCategories() async {
     final token = widget.accessToken;
     final request = ++_categoryRequest;

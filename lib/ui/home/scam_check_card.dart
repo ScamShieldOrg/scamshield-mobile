@@ -47,6 +47,8 @@ class ScamCheckCard extends StatefulWidget {
 
 class _ScamCheckCardState extends State<ScamCheckCard> {
   static const _undoTimeout = Duration(seconds: 7);
+  static const double _collapseScrollThreshold = 24;
+  static const double _expandScrollThreshold = 16;
 
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
@@ -73,6 +75,8 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   bool _scanning = false;
   bool _openingFollowUp = false;
   bool _shareLoading = false;
+  bool _composerCollapsed = false;
+  double _scrollDragAccumulator = 0;
   int _sessionVersion = 0;
   ShareCheckController? _shareController;
 
@@ -125,6 +129,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   @override
   void initState() {
     super.initState();
+    _focusNode.addListener(_onFocusChanged);
     _repository = ScamCheckRepository(
       resolveToken: context.read<AuthState?>()?.resolveAccessToken,
     );
@@ -156,12 +161,79 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   @override
   void dispose() {
     _undoTimer?.cancel();
+    _focusNode.removeListener(_onFocusChanged);
     _shareController?.removeListener(_onShareCheckChanged);
     _shareController = null;
     _controller.dispose();
     _focusNode.dispose();
     _activeScrollController.dispose();
     super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (_focusNode.hasFocus && _composerCollapsed && mounted) {
+      _setComposerCollapsed(false);
+    }
+  }
+
+  void _setComposerCollapsed(bool collapsed) {
+    if (_composerCollapsed == collapsed) return;
+    setState(() => _composerCollapsed = collapsed);
+  }
+
+  bool _handleResultScroll(ScrollNotification notification) {
+    if (_result == null || _scanning || _exhausted || _focusNode.hasFocus) {
+      return false;
+    }
+    if (notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    final metrics = notification.metrics;
+    final canScrollContent = metrics.maxScrollExtent > _collapseScrollThreshold;
+
+    if (notification is ScrollEndNotification) {
+      _scrollDragAccumulator = 0;
+      if (canScrollContent && metrics.pixels <= 8 && _composerCollapsed) {
+        _setComposerCollapsed(false);
+      }
+      return false;
+    }
+
+    final double delta;
+    if (notification is ScrollUpdateNotification) {
+      if (canScrollContent && metrics.pixels <= 8) {
+        _scrollDragAccumulator = 0;
+        if (_composerCollapsed) {
+          _setComposerCollapsed(false);
+        }
+        return false;
+      }
+      if (notification.dragDetails == null) return false;
+      delta = notification.scrollDelta ?? 0;
+    } else if (notification is OverscrollNotification) {
+      if (notification.dragDetails == null) return false;
+      delta = notification.overscroll;
+    } else {
+      return false;
+    }
+
+    if (delta == 0) return false;
+    if ((delta > 0 && _scrollDragAccumulator < 0) ||
+        (delta < 0 && _scrollDragAccumulator > 0)) {
+      _scrollDragAccumulator = 0;
+    }
+    _scrollDragAccumulator += delta;
+
+    if (!_composerCollapsed &&
+        _scrollDragAccumulator >= _collapseScrollThreshold) {
+      _scrollDragAccumulator = 0;
+      _setComposerCollapsed(true);
+    } else if (_composerCollapsed &&
+        _scrollDragAccumulator <= -_expandScrollThreshold) {
+      _scrollDragAccumulator = 0;
+      _setComposerCollapsed(false);
+    }
+    return false;
   }
 
   void _clearUndoSnapshot() {
@@ -177,6 +249,10 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   void _applyActiveShareEvent(SharedCheckEvent? event) {
     if (!mounted) return;
+    if (event != null) {
+      _composerCollapsed = false;
+      _scrollDragAccumulator = 0;
+    }
     switch (event) {
       case null:
         if (_shareLoading) {
@@ -218,6 +294,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
           source == SharedCheckSource.image
               ? 'Đã nhận nội dung từ ảnh chia sẻ.'
               : 'Đã nhận nội dung từ chia sẻ.',
+          duration: const Duration(milliseconds: 1500),
         );
       case SharedCheckFailed(:final id, :final message):
         if (_shareLoading) {
@@ -228,12 +305,15 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     }
   }
 
-  void _showSnackBar(String message) {
+  void _showSnackBar(
+    String message, {
+    Duration duration = const Duration(milliseconds: 4000),
+  }) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(SnackBar(content: Text(message), duration: duration));
   }
 
   String? _validate(String? value) {
@@ -334,6 +414,8 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     _formKey.currentState?.clearError();
     setState(() {
       _result = null;
+      _composerCollapsed = false;
+      _scrollDragAccumulator = 0;
       _scanError = null;
       _lastSubmittedContent = '';
       _lastSubmittedType = null;
@@ -416,6 +498,8 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       setState(() {
         _result = demoResult;
         _scanError = null;
+        _composerCollapsed = false;
+        _scrollDragAccumulator = 0;
         _lastSubmittedContent = rawInput;
         _lastSubmittedType = checkType;
       });
@@ -433,6 +517,8 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       _scanning = true;
       _result = null;
       _scanError = null;
+      _composerCollapsed = false;
+      _scrollDragAccumulator = 0;
       _lastSubmittedContent = rawInput;
       _lastSubmittedType = checkType;
     });
@@ -716,7 +802,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
     final bottomDock = Padding(
       key: const Key('scam_check_bottom_dock'),
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
@@ -747,6 +833,42 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       ),
     );
 
+    final isDockCollapsed =
+        _composerCollapsed &&
+        result != null &&
+        !_scanning &&
+        !_exhausted &&
+        !_focusNode.hasFocus;
+    final dockAnimDuration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 740);
+    final animatedBottomDock = ClipRect(
+      key: const Key('scam_check_bottom_dock_animated'),
+      child: AnimatedAlign(
+        duration: dockAnimDuration,
+        curve: Curves.easeOutCubic,
+        alignment: Alignment.topCenter,
+        heightFactor: isDockCollapsed ? 0.0 : 1.0,
+        child: AnimatedSlide(
+          duration: dockAnimDuration,
+          curve: Curves.easeOutCubic,
+          offset: isDockCollapsed ? const Offset(0, 0.25) : Offset.zero,
+          child: AnimatedOpacity(
+            duration: dockAnimDuration,
+            curve: Curves.easeOutCubic,
+            opacity: isDockCollapsed ? 0.0 : 1.0,
+            child: IgnorePointer(
+              ignoring: isDockCollapsed,
+              child: ExcludeFocus(
+                excluding: isDockCollapsed,
+                child: bottomDock,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
     return LayoutBuilder(
       builder: (context, constraints) {
         if (!constraints.hasBoundedHeight) {
@@ -770,24 +892,42 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
           );
         }
 
+        if (_hasActiveView) {
+          return Stack(
+            key: const Key('scam_check_active_layout'),
+            children: [
+              Positioned.fill(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _handleResultScroll,
+                  child: SingleChildScrollView(
+                    controller: _activeScrollController,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+                    child: activeContent,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: animatedBottomDock,
+              ),
+            ],
+          );
+        }
+
         return Column(
-          key: _hasActiveView ? const Key('scam_check_active_layout') : null,
           children: [
             Expanded(
-              child: _hasActiveView
-                  ? SingleChildScrollView(
-                      controller: _activeScrollController,
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                      child: activeContent,
-                    )
-                  : Center(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(vertical: 16),
-                        child: widget.idleHeader ?? const SizedBox.shrink(),
-                      ),
-                    ),
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: widget.idleHeader ?? const SizedBox.shrink(),
+                ),
+              ),
             ),
-            bottomDock,
+            animatedBottomDock,
           ],
         );
       },

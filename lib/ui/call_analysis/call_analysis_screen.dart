@@ -55,6 +55,7 @@ class CallAnalysisScreen extends StatefulWidget {
     this.permissionGateway,
     this.initialOpenBlockedHistory = false,
     this.initialExpandedBlockedNumber,
+    this.embeddedInShell = false,
   });
 
   final String? accessToken;
@@ -64,6 +65,7 @@ class CallAnalysisScreen extends StatefulWidget {
   final AndroidPermissionGateway? permissionGateway;
   final bool initialOpenBlockedHistory;
   final String? initialExpandedBlockedNumber;
+  final bool embeddedInShell;
 
   @override
   State<CallAnalysisScreen> createState() => _CallAnalysisScreenState();
@@ -433,15 +435,19 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
 
     return Scaffold(
       extendBody: true,
-      endDrawer: GuestMenu(
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
-      bottomNavigationBar: ScamShieldNavigation(
-        selected: ScamShieldTab.callAnalysis,
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
+      endDrawer: widget.embeddedInShell
+          ? null
+          : GuestMenu(
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
+      bottomNavigationBar: widget.embeddedInShell
+          ? null
+          : ScamShieldNavigation(
+              selected: ScamShieldTab.callAnalysis,
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
       floatingActionButton: FloatingActionButton.extended(
         key: const Key('call_analysis_blocked_history_fab'),
         isExtended: _fabExtended,

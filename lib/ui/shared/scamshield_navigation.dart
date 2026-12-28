@@ -4,15 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/main_tab_controller.dart';
 import '../auth/login_screen.dart';
 import '../auth/protected_session_guard.dart';
 import '../call_analysis/call_analysis_screen.dart';
 import '../report/report_screen.dart';
 import '../sms_analysis/sms_analysis_channel.dart';
 import '../sms_analysis/sms_analysis_screen.dart';
-import 'guest_menu.dart';
-import 'scamshield_header.dart';
-import 'tab_skeleton.dart';
 
 enum ScamShieldTab { report, smsAnalysis, check, callAnalysis, menu }
 
@@ -55,17 +53,44 @@ class ScamShieldNavigation extends StatelessWidget {
     }
 
     if (tab == ScamShieldTab.check) {
+      context.read<MainTabController?>()?.selectTab(ScamShieldTab.check);
       navigator.popUntil((route) => route.isFirst);
       return;
     }
 
     if (!await _ensureSignedIn(context, tab) || !context.mounted) return;
+    final signedInToken = context.read<AuthState?>()?.session?.accessToken;
+    if (signedInToken == null || signedInToken.isEmpty) return;
+
+    final tabController = context.read<MainTabController?>();
+    if (tabController != null) {
+      tabController.selectTab(tab);
+      navigator.popUntil((route) => route.isFirst);
+      return;
+    }
+
     final route = MaterialPageRoute<void>(
-      builder: (_) => _ProtectedTab(
-        tab: tab,
-        onSignOut: onSignOut,
-        onLightModeChanged: onLightModeChanged,
-      ),
+      builder: (routeContext) => switch (tab) {
+        ScamShieldTab.smsAnalysis => SmsAnalysisScreen(
+          accessToken: signedInToken,
+          gateway:
+              routeContext.read<SmsAnalysisGateway?>() ??
+              const MethodChannelSmsAnalysisGateway(),
+          onSignOut: onSignOut,
+          onLightModeChanged: onLightModeChanged,
+        ),
+        ScamShieldTab.report => ReportScreen(
+          accessToken: signedInToken,
+          onSignOut: onSignOut,
+          onLightModeChanged: onLightModeChanged,
+        ),
+        ScamShieldTab.callAnalysis => CallAnalysisScreen(
+          accessToken: signedInToken,
+          onSignOut: onSignOut,
+          onLightModeChanged: onLightModeChanged,
+        ),
+        _ => throw StateError('Unexpected protected tab'),
+      },
     );
     if (tab == ScamShieldTab.report) {
       navigator.push(route);
@@ -390,90 +415,3 @@ Future<bool?> _showLoginPrompt(BuildContext context, String message) =>
         ),
       ),
     );
-
-class _ProtectedTab extends StatefulWidget {
-  const _ProtectedTab({
-    required this.tab,
-    this.onSignOut,
-    this.onLightModeChanged,
-  });
-  final ScamShieldTab tab;
-  final VoidCallback? onSignOut;
-  final ValueChanged<bool>? onLightModeChanged;
-
-  @override
-  State<_ProtectedTab> createState() => _ProtectedTabState();
-}
-
-class _ProtectedTabState extends State<_ProtectedTab> {
-  String? _token;
-  bool _checking = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // A covered route may need to resume verification when it becomes visible.
-    if (ModalRoute.isCurrentOf(context) == true &&
-        _token == null &&
-        !_checking) {
-      _checking = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) return;
-        final token = await verifyProtectedSession(context);
-        _checking = false;
-        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-        if (token == null) {
-          Navigator.of(context).pop();
-          return;
-        }
-        setState(() => _token = token);
-      });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final token = _token;
-    final signOut = widget.onSignOut;
-    final changeMode = widget.onLightModeChanged;
-    if (token == null) {
-      final report = widget.tab == ScamShieldTab.report;
-      return Scaffold(
-        appBar: report ? const ScamShieldHeader() : null,
-        endDrawer: GuestMenu(
-          onSignOut: signOut,
-          onLightModeChanged: changeMode,
-        ),
-        bottomNavigationBar: ScamShieldNavigation(
-          selected: widget.tab,
-          onSignOut: signOut,
-          onLightModeChanged: changeMode,
-        ),
-        body: SafeArea(
-          child: TabSkeleton(report: report, showHeader: !report),
-        ),
-      );
-    }
-    return switch (widget.tab) {
-      ScamShieldTab.smsAnalysis => SmsAnalysisScreen(
-        accessToken: token,
-        gateway:
-            context.read<SmsAnalysisGateway?>() ??
-            const MethodChannelSmsAnalysisGateway(),
-        onSignOut: signOut,
-        onLightModeChanged: changeMode,
-      ),
-      ScamShieldTab.report => ReportScreen(
-        accessToken: token,
-        onSignOut: signOut,
-        onLightModeChanged: changeMode,
-      ),
-      ScamShieldTab.callAnalysis => CallAnalysisScreen(
-        accessToken: token,
-        onSignOut: signOut,
-        onLightModeChanged: changeMode,
-      ),
-      _ => throw StateError('Unexpected protected tab'),
-    };
-  }
-}

@@ -1681,15 +1681,14 @@ void main() {
       },
     );
 
-    testWidgets('Tabs switch before verification and ignore late results', (
+    testWidgets('Tabs switch immediately without blocking on verifySession', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(360, 740);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final report = Completer<void>();
-      final sms = Completer<void>();
-      final repo = _FakeAuthRepository()..checks.addAll([report, sms]);
+      final unexpectedVerify = Completer<void>();
+      final repo = _FakeAuthRepository()..checks.add(unexpectedVerify);
       final auth = AuthState(authRepository: repo)
         ..setAuthenticatedSession(
           const AuthSession(accessToken: 'jwt-member', user: registeredUser),
@@ -1713,32 +1712,40 @@ void main() {
           ),
         ),
       );
-      final tabLabels = {
-        ScamShieldTab.report: 'Báo cáo',
-        ScamShieldTab.smsAnalysis: 'Tin nhắn',
-      };
-      for (final tab in [ScamShieldTab.report, ScamShieldTab.smsAnalysis]) {
-        await tester.tap(
-          find.descendant(
-            of: find.byType(ScamShieldNavigation),
-            matching: find.text(tabLabels[tab]!),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(
-          tester
-              .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
-              .selected,
-          tab,
-        );
-        expect(find.byType(TabSkeleton), findsOneWidget);
-      }
-      expect(find.byType(SmsAnalysisScreen), findsNothing);
-      sms.complete();
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ScamShieldNavigation),
+          matching: find.text('Báo cáo'),
+        ),
+      );
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
+            .selected,
+        ScamShieldTab.report,
+      );
+      expect(find.byType(TabSkeleton), findsNothing);
+      expect(repo.checks, hasLength(1));
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ScamShieldNavigation),
+          matching: find.text('Tin nhắn'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
+            .selected,
+        ScamShieldTab.smsAnalysis,
+      );
       expect(find.byType(SmsAnalysisScreen), findsOneWidget);
       expect(find.byType(TabSkeleton), findsOneWidget);
-      report.complete();
+      expect(repo.checks, hasLength(1));
+
       status.complete();
       await tester.pump();
       await tester.pump();
