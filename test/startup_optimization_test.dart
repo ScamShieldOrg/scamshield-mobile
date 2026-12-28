@@ -1070,6 +1070,189 @@ void main() {
         );
       },
     );
+
+    test('MainTabController maintains deduplicated MRU tab back stack', () {
+      final controller = MainTabController();
+      expect(controller.currentTab, ScamShieldTab.check);
+      expect(controller.canPopTab, isFalse);
+      expect(controller.tabHistory, [ScamShieldTab.check]);
+
+      controller.selectTab(ScamShieldTab.smsAnalysis);
+      controller.selectTab(ScamShieldTab.callAnalysis);
+      controller.selectTab(ScamShieldTab.smsAnalysis);
+      controller.selectTab(ScamShieldTab.report);
+      expect(controller.tabHistory, [
+        ScamShieldTab.check,
+        ScamShieldTab.callAnalysis,
+        ScamShieldTab.smsAnalysis,
+        ScamShieldTab.report,
+      ]);
+
+      expect(controller.popTab(), isTrue);
+      expect(controller.currentTab, ScamShieldTab.smsAnalysis);
+      expect(controller.popTab(), isTrue);
+      expect(controller.currentTab, ScamShieldTab.callAnalysis);
+      expect(controller.popTab(), isTrue);
+      expect(controller.currentTab, ScamShieldTab.check);
+      expect(controller.canPopTab, isFalse);
+      expect(controller.popTab(), isFalse);
+
+      // Revisiting Kiểm tra keeps it as a peer in MRU history.
+      controller.selectTab(ScamShieldTab.smsAnalysis);
+      controller.selectTab(ScamShieldTab.check);
+      expect(controller.tabHistory, [
+        ScamShieldTab.smsAnalysis,
+        ScamShieldTab.check,
+      ]);
+      expect(controller.popTab(), isTrue);
+      expect(controller.currentTab, ScamShieldTab.smsAnalysis);
+      expect(controller.canPopTab, isFalse);
+
+      controller.resetProtectedTabs();
+      expect(controller.tabHistory, [ScamShieldTab.check]);
+    });
+
+    testWidgets(
+      'system Back navigates to previous tab in MRU history instead of always returning to Kiểm tra',
+      (tester) async {
+        tester.view.physicalSize = const Size(400, 840);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final smsGateway = _CountingSmsGateway();
+        final callGateway = _StubCallGateway();
+        final tabController = MainTabController();
+        final authState =
+            AuthState(
+              authRepository: AuthRepository(
+                storageService: InMemorySessionStorageService(),
+              ),
+            )..setAuthenticatedSession(
+              const AuthSession(
+                accessToken: 'jwt-member',
+                user: AuthUser(
+                  id: 7,
+                  username: 'member@test.vn',
+                  role: 'REGISTERED_USER',
+                ),
+                rememberMe: true,
+              ),
+            );
+        addTearDown(() {
+          smsGateway.dispose();
+          callGateway.dispose();
+          tabController.dispose();
+          authState.dispose();
+        });
+
+        await http.runWithClient(
+          () async {
+            await tester.pumpWidget(
+              MultiProvider(
+                providers: [
+                  ChangeNotifierProvider<AuthState>.value(value: authState),
+                  ChangeNotifierProvider<MainTabController>.value(
+                    value: tabController,
+                  ),
+                  Provider<SmsAnalysisGateway>.value(value: smsGateway),
+                  Provider<CallAnalysisGateway>.value(value: callGateway),
+                ],
+                child: const MaterialApp(home: HomeScreen()),
+              ),
+            );
+            await tester.pumpAndSettle();
+
+            // Kiểm tra -> Tin nhắn -> Báo cáo
+            await tester.tap(
+              find.descendant(
+                of: find.byType(ScamShieldNavigation),
+                matching: find.text('Tin nhắn'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tabController.currentTab, ScamShieldTab.smsAnalysis);
+
+            await tester.tap(
+              find.descendant(
+                of: find.byType(ScamShieldNavigation),
+                matching: find.text('Báo cáo'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tabController.currentTab, ScamShieldTab.report);
+
+            // Back from Báo cáo returns to Tin nhắn (previous tab), not Kiểm tra.
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(tabController.currentTab, ScamShieldTab.smsAnalysis);
+
+            // Back again returns to Kiểm tra.
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(tabController.currentTab, ScamShieldTab.check);
+
+            // Kiểm tra -> Cuộc gọi -> Kiểm tra; Back returns to Cuộc gọi.
+            await tester.tap(
+              find.descendant(
+                of: find.byType(ScamShieldNavigation),
+                matching: find.text('Cuộc gọi'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tabController.currentTab, ScamShieldTab.callAnalysis);
+
+            await tester.tap(
+              find.descendant(
+                of: find.byType(ScamShieldNavigation),
+                matching: find.text('Kiểm tra'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tabController.currentTab, ScamShieldTab.check);
+
+            await tester.binding.handlePopRoute();
+            await tester.pumpAndSettle();
+            expect(tabController.currentTab, ScamShieldTab.callAnalysis);
+          },
+          () => MockClient((request) async {
+            if (request.url.path.endsWith('/dashboard/filters')) {
+              return http.Response(
+                jsonEncode({
+                  'isSuccess': true,
+                  'data': {
+                    'regions': [
+                      {'code': 'HN', 'name': 'Hà Nội'},
+                    ],
+                  },
+                }),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
+              );
+            }
+            if (request.url.path.endsWith('/user/reports/categories')) {
+              return http.Response(
+                jsonEncode({
+                  'isSuccess': true,
+                  'data': [
+                    {'code': 'IMPERSONATION', 'name': 'Giả danh'},
+                  ],
+                }),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {'remaining': 9, 'limit': 10, 'used': 1},
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        );
+      },
+    );
   });
 }
 

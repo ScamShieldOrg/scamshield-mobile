@@ -184,14 +184,13 @@ class _HomeScreenState extends State<HomeScreen> {
     return discard;
   }
 
-  Future<void> _handleBackFromSecondaryTab(
-    MainTabController tabController,
-  ) async {
+  Future<void> _handleBackTab(MainTabController tabController) async {
+    if (!tabController.canPopTab) return;
     if (tabController.currentTab == ScamShieldTab.report) {
       final allowed = await _confirmLeaveReportTab(tabController);
       if (!allowed || !mounted) return;
     }
-    tabController.selectTab(ScamShieldTab.check);
+    tabController.popTab();
   }
 
   @override
@@ -265,11 +264,12 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
 
+    final canPopRoute = !hasSession || !tabController.canPopTab;
     return PopScope(
-      canPop: activeTab == ScamShieldTab.check,
+      canPop: canPopRoute,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop || activeTab == ScamShieldTab.check) return;
-        unawaited(_handleBackFromSecondaryTab(tabController));
+        if (didPop || canPopRoute) return;
+        unawaited(_handleBackTab(tabController));
       },
       child: Scaffold(
         backgroundColor: scaffoldBg,
