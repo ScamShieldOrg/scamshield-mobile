@@ -22,6 +22,7 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
 import 'package:scamshield_mobile/ui/onboarding/terms_consent_screen.dart';
+import 'package:scamshield_mobile/ui/shared/scam_shield_startup_splash.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_models.dart';
@@ -140,6 +141,8 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   bool _replayingDeferredAction = false;
   bool _openingBlockedHistory = false;
   bool _openingSmsAnalysis = false;
+  bool _firstFrameDrawn = false;
+  bool _pendingPostFrameAuthSync = false;
   bool _callerIdConfigured = false;
   bool _hasSyncedCallAuth = false;
   String? _lastSyncedAccountKey;
@@ -203,8 +206,14 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     _subscribeCallEvents();
     _subscribeSmsEvents();
     _subscribeShareCheckEvents();
-    _configureNativeCallerIdIfPermitted();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _firstFrameDrawn = true;
+      _configureNativeCallerIdIfPermitted();
+      if (_pendingPostFrameAuthSync) {
+        _pendingPostFrameAuthSync = false;
+        _flushAuthSync();
+      }
       _consumePendingShare();
       _consumePendingOpenCall();
       _consumePendingOpenSms();
@@ -707,6 +716,14 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   void _onAuthStateChanged() {
+    if (!_firstFrameDrawn) {
+      _pendingPostFrameAuthSync = true;
+      return;
+    }
+    _flushAuthSync();
+  }
+
+  void _flushAuthSync() {
     _sync.sessionChanged();
     _syncNativeCallAuth(_authState);
     _syncNativeSmsAuth(_authState);
@@ -807,6 +824,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   void _configureNativeCallerIdIfPermitted() {
+    if (!_firstFrameDrawn) {
+      return;
+    }
     final permSnapshot = _permissionController.snapshot;
     if (permSnapshot == null ||
         permSnapshot.requiresTermsGate ||
@@ -955,9 +975,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
                               controller: _permissionController,
                               onConfirmed: _handleTermsConfirmed,
                             )
-                          : const Scaffold(
-                              body: Center(child: CircularProgressIndicator()),
-                            ),
+                          : const ScamShieldStartupSplash(),
                     ),
                   ],
                 );

@@ -61,6 +61,7 @@ class _HomeScreenState extends State<HomeScreen> {
         bottom: false,
         child: ScamCheckCard(
           accessToken: authState?.session?.accessToken,
+          deferQuotaLoad: authState?.isInitializing ?? false,
           onOpenLogin: () => _openLogin(context),
           onFollowUpTabChanged: (tab) => setState(() => _selectedTab = tab),
           idleHeader: const HomeIntro(),

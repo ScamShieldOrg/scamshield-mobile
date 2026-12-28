@@ -27,6 +27,7 @@ class ScamCheckCard extends StatefulWidget {
   const ScamCheckCard({
     super.key,
     this.accessToken,
+    this.deferQuotaLoad = false,
     this.onFollowUpTabChanged,
     this.onOpenLogin,
     this.idleHeader,
@@ -34,6 +35,7 @@ class ScamCheckCard extends StatefulWidget {
   });
 
   final String? accessToken;
+  final bool deferQuotaLoad;
   final ValueChanged<ScamShieldTab>? onFollowUpTabChanged;
   final VoidCallback? onOpenLogin;
   final Widget? idleHeader;
@@ -88,27 +90,35 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   @override
   void didUpdateWidget(covariant ScamCheckCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.accessToken == widget.accessToken ||
+    if (widget.deferQuotaLoad) {
+      return;
+    }
+    final becameReady = oldWidget.deferQuotaLoad && !widget.deferQuotaLoad;
+    final tokenUnchanged =
+        oldWidget.accessToken == widget.accessToken ||
         (widget.accessToken != null &&
             context.read<AuthState?>()?.ownsAccessToken(
                   oldWidget.accessToken,
                 ) ==
-                true)) {
+                true);
+    if (!becameReady && tokenUnchanged) {
       return;
     }
-    _sessionVersion++;
-    _busy = false;
-    _quotaLoading = false;
-    _checking = false;
-    _scanning = false;
-    _quota = null;
-    _quotaError = null;
-    if (!_openingFollowUp || oldWidget.accessToken != null) {
-      _result = null;
-      _lastSubmittedContent = '';
-      _lastSubmittedType = null;
+    if (!tokenUnchanged) {
+      _sessionVersion++;
+      _busy = false;
+      _quotaLoading = false;
+      _checking = false;
+      _scanning = false;
+      _quota = null;
+      _quotaError = null;
+      if (!_openingFollowUp || oldWidget.accessToken != null) {
+        _result = null;
+        _lastSubmittedContent = '';
+        _lastSubmittedType = null;
+      }
+      _scanError = null;
     }
-    _scanError = null;
     _refreshQuota();
   }
 
@@ -118,7 +128,9 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     _repository = ScamCheckRepository(
       resolveToken: context.read<AuthState?>()?.resolveAccessToken,
     );
-    _refreshQuota();
+    if (!widget.deferQuotaLoad) {
+      _refreshQuota();
+    }
   }
 
   @override

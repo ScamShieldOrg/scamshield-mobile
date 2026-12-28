@@ -146,7 +146,7 @@ class MainActivity : FlutterActivity() {
                     else scanEvidence(bytes, result)
                 }
             }
-        val guestSession = getSharedPreferences("guest_session", MODE_PRIVATE)
+        val guestSession by lazy { getSharedPreferences("guest_session", MODE_PRIVATE) }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/guest_session")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -405,7 +405,7 @@ class MainActivity : FlutterActivity() {
                 },
             )
         AnalyzedCallStore.addListener(storeChangeListener)
-        callScreeningRepository.addListener(storeChangeListener)
+        CallScreeningRepository.addGlobalListener(storeChangeListener)
         callScreeningListenerRegistered = true
         AudioPlaybackPlayer.onStateChanged = {
             mainHandler.post { callAnalysisEventSink?.success("playback_changed") }
@@ -881,7 +881,7 @@ class MainActivity : FlutterActivity() {
                     }
                 },
             )
-        smsAnalysisRepository.addListener(smsStoreChangeListener)
+        SmsAnalysisRepository.addGlobalListener(smsStoreChangeListener)
         smsAnalysisListenerRegistered = true
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "scamshield/sms_analysis")
             .setMethodCallHandler { call, result ->
@@ -1212,11 +1212,11 @@ class MainActivity : FlutterActivity() {
         }
         AnalyzedCallStore.removeListener(storeChangeListener)
         if (callScreeningListenerRegistered) {
-            callScreeningRepository.removeListener(storeChangeListener)
+            CallScreeningRepository.removeGlobalListener(storeChangeListener)
             callScreeningListenerRegistered = false
         }
         if (smsAnalysisListenerRegistered) {
-            smsAnalysisRepository.removeListener(smsStoreChangeListener)
+            SmsAnalysisRepository.removeGlobalListener(smsStoreChangeListener)
             smsAnalysisListenerRegistered = false
         }
         callScreeningIoExecutor.shutdown()

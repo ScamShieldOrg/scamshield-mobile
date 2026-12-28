@@ -43,11 +43,10 @@ class AuthApiService {
       );
 
   Future<String> verifyRegistrationPhone(String phone, String otp) async {
-    final (body, _) = await _registrationRequest(
-      '/auth/verify-contacts',
-      {'phoneNumber': phone, 'phoneOtp': otp},
-      'Không xác thực được mã OTP. Hãy kiểm tra mã và thử lại.',
-    );
+    final (body, _) = await _registrationRequest('/auth/verify-contacts', {
+      'phoneNumber': phone,
+      'phoneOtp': otp,
+    }, 'Không xác thực được mã OTP. Hãy kiểm tra mã và thử lại.');
     final data = body['data'];
     final token = data is Map ? data['verificationToken'] : null;
     if (token is String && RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(token)) {
@@ -150,7 +149,10 @@ class AuthApiService {
     );
   }
 
-  Future<AuthUser> getCurrentProfile({required String accessToken}) async {
+  Future<AuthUser> getCurrentProfile({
+    required String accessToken,
+    Duration? timeout,
+  }) async {
     final uri = ApiConfig.resolve('/auth/me', baseUrlOverride: _baseUrl);
     final response = await _send(
       () => _client.get(
@@ -160,6 +162,7 @@ class AuthApiService {
           'Authorization': 'Bearer $accessToken',
         },
       ),
+      timeoutOverride: timeout,
     );
 
     final body = _decodeJsonMap(response.bodyBytes);
@@ -181,7 +184,10 @@ class AuthApiService {
     return AuthUser.fromJson(data);
   }
 
-  Future<AuthTokenBundle> refreshToken({required String refreshToken}) async {
+  Future<AuthTokenBundle> refreshToken({
+    required String refreshToken,
+    Duration? timeout,
+  }) async {
     final uri = ApiConfig.resolve(
       '/auth/refresh-token',
       baseUrlOverride: _baseUrl,
@@ -196,6 +202,7 @@ class AuthApiService {
         },
         body: '{}',
       ),
+      timeoutOverride: timeout,
     );
 
     final body = _decodeJsonMap(response.bodyBytes);
@@ -236,9 +243,12 @@ class AuthApiService {
     await _send(() => _client.post(uri, headers: headers, body: '{}'));
   }
 
-  Future<http.Response> _send(Future<http.Response> Function() request) async {
+  Future<http.Response> _send(
+    Future<http.Response> Function() request, {
+    Duration? timeoutOverride,
+  }) async {
     try {
-      return await request().timeout(timeout);
+      return await request().timeout(timeoutOverride ?? timeout);
     } on TimeoutException {
       throw const ApiException(
         'Máy chủ phản hồi quá lâu. Vui lòng kiểm tra kết nối và thử lại.',

@@ -5,7 +5,37 @@ import '../services/auth_api_service.dart';
 import '../services/jwt_decoder.dart';
 import '../services/session_storage_service.dart';
 
+sealed class SessionRevalidationResult {
+  const SessionRevalidationResult();
+}
+
+final class SessionRevalidationUpdated extends SessionRevalidationResult {
+  const SessionRevalidationUpdated(this.session);
+
+  final AuthSession session;
+}
+
+final class SessionRevalidationPreserved extends SessionRevalidationResult {
+  const SessionRevalidationPreserved(this.session);
+
+  final AuthSession session;
+}
+
+final class SessionRevalidationUnconfirmed extends SessionRevalidationResult {
+  const SessionRevalidationUnconfirmed();
+}
+
+final class SessionRevalidationRejected extends SessionRevalidationResult {
+  const SessionRevalidationRejected();
+}
+
+final class SessionRevalidationStale extends SessionRevalidationResult {
+  const SessionRevalidationStale();
+}
+
 class AuthRepository {
+  static const Duration startupRevalidationTimeout = Duration(seconds: 8);
+
   AuthRepository({
     AuthApiService? apiService,
     SessionStorageService? storageService,
@@ -121,7 +151,15 @@ class AuthRepository {
     return session;
   }
 
-  Future<AuthSession?> restoreSession() async {
+  bool get supportsOptimisticRestore => runtimeType == AuthRepository;
+
+  Future<AuthSession?> restoreSession() => restoreSessionWithCache();
+
+  Future<AuthSession?> restoreSessionWithCache({
+    void Function(AuthSession cached)? onCachedSession,
+    void Function(SessionRevalidationResult result)? onRevalidated,
+    Duration? timeout,
+  }) async {
     late int epoch;
     AuthSession? saved;
     await _serializeStorage(() async {
@@ -133,35 +171,63 @@ class AuthRepository {
       return null;
     }
 
+    onCachedSession?.call(candidate);
+
+    final result = await _revalidateSavedSession(
+      candidate,
+      epoch: epoch,
+      timeout: timeout ?? startupRevalidationTimeout,
+    );
+    onRevalidated?.call(result);
+
+    return switch (result) {
+      SessionRevalidationUpdated(:final session) => session,
+      SessionRevalidationPreserved(:final session) => session,
+      SessionRevalidationUnconfirmed() ||
+      SessionRevalidationRejected() ||
+      SessionRevalidationStale() => null,
+    };
+  }
+
+  Future<SessionRevalidationResult> _revalidateSavedSession(
+    AuthSession candidate, {
+    required int epoch,
+    required Duration timeout,
+  }) async {
     try {
       final refreshedUser = await _apiService.getCurrentProfile(
         accessToken: candidate.accessToken,
+        timeout: timeout,
       );
       final updated = candidate.copyWith(user: refreshedUser);
       final persisted = await _saveSessionIfUnchanged(updated, epoch);
-      return persisted ? updated : null;
+      return persisted
+          ? SessionRevalidationUpdated(updated)
+          : const SessionRevalidationStale();
     } catch (error) {
       if (epoch != _sessionEpoch) {
-        return null;
+        return const SessionRevalidationStale();
       }
       if (!_isAuthRejection(error)) {
         // Transport/transient error: preserve saved session for offline use.
-        return candidate;
+        return SessionRevalidationPreserved(candidate);
       }
 
       final refreshToken = candidate.refreshToken;
       if (refreshToken == null || refreshToken.isEmpty) {
         await _clearSessionIfUnchanged(epoch);
-        return null;
+        return const SessionRevalidationRejected();
       }
 
       try {
         final newTokens = await _apiService.refreshToken(
           refreshToken: refreshToken,
+          timeout: timeout,
         );
         final refreshedUser = await _resolveUserProfile(
           accessToken: newTokens.accessToken,
           fallbackIdentifier: candidate.user.username,
+          timeout: timeout,
         );
         final updated = candidate.copyWith(
           accessToken: newTokens.accessToken,
@@ -169,14 +235,20 @@ class AuthRepository {
           user: refreshedUser,
         );
         final persisted = await _saveSessionIfUnchanged(updated, epoch);
-        return persisted ? updated : null;
+        return persisted
+            ? SessionRevalidationUpdated(updated)
+            : const SessionRevalidationStale();
       } catch (refreshError) {
+        if (epoch != _sessionEpoch) {
+          return const SessionRevalidationStale();
+        }
         if (_isAuthRejection(refreshError)) {
           await _clearSessionIfUnchanged(epoch);
+          return const SessionRevalidationRejected();
         }
         // On transport failures (statusCode == null) or transient server errors,
         // keep the stored session intact so it can be restored once online.
-        return null;
+        return const SessionRevalidationUnconfirmed();
       }
     }
   }
@@ -231,9 +303,13 @@ class AuthRepository {
   Future<AuthUser> _resolveUserProfile({
     required String accessToken,
     required String fallbackIdentifier,
+    Duration? timeout,
   }) async {
     try {
-      return await _apiService.getCurrentProfile(accessToken: accessToken);
+      return await _apiService.getCurrentProfile(
+        accessToken: accessToken,
+        timeout: timeout,
+      );
     } catch (_) {
       final claims = decodeJwtPayload(accessToken);
       if (claims != null) {

@@ -109,6 +109,9 @@ class CallScreeningRepository internal constructor(
         for (listener in listeners) {
             listener.invoke()
         }
+        for (listener in globalListeners) {
+            listener.invoke()
+        }
     }
 
     fun getActiveAccountKey(): String? {
@@ -1091,6 +1094,16 @@ class CallScreeningRepository internal constructor(
                 }
             }
             return result
+        }
+
+        private val globalListeners = CopyOnWriteArrayList<() -> Unit>()
+
+        fun addGlobalListener(listener: () -> Unit) {
+            globalListeners.addIfAbsent(listener)
+        }
+
+        fun removeGlobalListener(listener: () -> Unit) {
+            globalListeners.remove(listener)
         }
 
         @Volatile
