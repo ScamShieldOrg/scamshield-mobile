@@ -16,6 +16,7 @@ import '../../data/models/my_report_models.dart';
 import '../../data/repositories/my_reports_repository.dart';
 import '../report/evidence_image_editor.dart';
 import 'my_report_evidence_file.dart';
+import 'my_report_audio_evidence.dart';
 
 class EditMyReportScreen extends StatefulWidget {
   const EditMyReportScreen({
@@ -70,6 +71,12 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
 
   late final TextEditingController _descriptionController;
   late final List<_EditableEvidence> _evidences;
+  late bool _keepAudio = widget.detail.showAudioEvidence;
+  bool get _audioChanged => _keepAudio != widget.detail.showAudioEvidence;
+  bool get _needsImage =>
+      widget.detail.hasAudioEvidence &&
+      !_keepAudio &&
+      !_evidences.any((item) => item.isImage);
   int? _categoryId;
   String? _regionCode;
   bool get _evidenceChanged =>
@@ -109,6 +116,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
   }
 
   bool get _hasUnsavedChanges =>
+      _audioChanged ||
       _descriptionController.text != (widget.detail.description ?? '') ||
       _categoryId != widget.detail.categoryId ||
       _regionCode != widget.detail.regionCode ||
@@ -403,7 +411,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
   }
 
   Future<void> _submit() async {
-    if (_saving || _loadingIndex != null) return;
+    if (_saving || _loadingIndex != null || _needsImage) return;
     final description = _descriptionController.text.trim();
     if (description.isEmpty) {
       setState(() => _errorMessage = 'Vui lòng nhập mô tả.');
@@ -476,6 +484,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
             ? null
             : _regionCode,
         evidences: replacementEvidences,
+        detachAudioRecording: _audioChanged ? !_keepAudio : null,
       );
       if (mounted) Navigator.of(context).pop(updated);
     } on ApiException catch (error) {
@@ -553,7 +562,7 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
                 const SizedBox(width: 12),
                 Expanded(
                   child: FilledButton(
-                    onPressed: _saving ? null : _submit,
+                    onPressed: _saving || _needsImage ? null : _submit,
                     style: FilledButton.styleFrom(
                       minimumSize: const Size(0, 48),
                       shape: RoundedRectangleBorder(
@@ -941,7 +950,41 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
     );
   }
 
+  Widget _buildAudioAttachment(ColorScheme colors) {
+    return Material(
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: colors.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: SwitchListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        title: const Text(
+          'Đính kèm bản ghi âm',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            'Nếu bỏ đính kèm, bản ghi âm sẽ bị gỡ vĩnh viễn khỏi báo cáo sau khi kiểm duyệt viên hoàn tất duyệt.',
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.45,
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+        ),
+        value: _keepAudio,
+        onChanged: _saving
+            ? null
+            : (value) => setState(() => _keepAudio = value),
+      ),
+    );
+  }
+
   Widget _buildEvidenceSection(ColorScheme colors, Color tipBg, Color tipFg) {
+    final total = _evidences.length + (_keepAudio ? 1 : 0);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -952,70 +995,112 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: colors.secondaryContainer,
-                  borderRadius: BorderRadius.circular(9),
-                ),
-                child: Icon(
-                  Icons.shield_outlined,
-                  size: 18,
-                  color: colors.primary,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Minh chứng đính kèm',
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w800,
-                      ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final stacked =
+                  constraints.maxWidth <
+                  100 + 16 * MediaQuery.textScalerOf(context).scale(16);
+              final heading = Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: colors.secondaryContainer,
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    Text(
-                      '${_evidences.length}/$_maxEvidences tệp',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colors.onSurfaceVariant,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
+                    child: Icon(
+                      Icons.shield_outlined,
+                      size: 18,
+                      color: colors.primary,
                     ),
-                  ],
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _saving ? null : _pickFiles,
-                icon: const Icon(Icons.add_photo_alternate_outlined, size: 17),
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Minh chứng đính kèm',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$total tệp đã đính kèm',
+                          semanticsLabel: '$total tệp minh chứng',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                            color: colors.onSurfaceVariant,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+              final addButton = FilledButton.tonalIcon(
+                onPressed: _saving || _evidences.length >= _maxEvidences
+                    ? null
+                    : _pickFiles,
+                icon: const Icon(Icons.add_rounded, size: 20),
                 label: const Text(
                   'Thêm tệp',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
                 ),
-                style: OutlinedButton.styleFrom(
+                style: FilledButton.styleFrom(
+                  backgroundColor: colors.secondaryContainer,
+                  foregroundColor: colors.primary,
+                  minimumSize: const Size(0, 48),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
+                    horizontal: 11,
                     vertical: 8,
                   ),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-              ),
-            ],
+              );
+              if (stacked) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [heading, const SizedBox(height: 12), addButton],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: heading),
+                  const SizedBox(width: 12),
+                  addButton,
+                ],
+              );
+            },
           ),
           const SizedBox(height: 12),
+          if (widget.detail.hasAudioEvidence) ...[
+            _buildAudioAttachment(colors),
+            const SizedBox(height: 12),
+            if (_keepAudio) ...[
+              MyReportAudioEvidence(
+                reportId: widget.detail.rawId,
+                accessToken: _currentAccessToken,
+                embedded: true,
+              ),
+              const SizedBox(height: 16),
+            ],
+          ],
           ReportNotice(
             icon: Icons.info_outline,
             color: colors.onSurfaceVariant,
             content: const TextSpan(
               text:
-                  'PNG, JPG hoặc PDF · Tối đa $_maxEvidences tệp, 5 MB mỗi tệp',
+                  'Tối đa $_maxEvidences tệp PNG, JPG hoặc PDF, 5 MB mỗi tệp.',
             ),
           ),
           const SizedBox(height: 8),
@@ -1027,7 +1112,18 @@ class _EditMyReportScreenState extends State<EditMyReportScreen> {
                 : () => showReportPrivacyNotice(context),
           ),
           const SizedBox(height: 12),
-          if (_evidences.isEmpty)
+          if (_needsImage) ...[
+            ReportNotice(
+              icon: Icons.info_outline,
+              color: colors.error,
+              content: const TextSpan(
+                text:
+                    'Thêm ít nhất một ảnh JPG hoặc PNG để lưu báo cáo khi bỏ đính kèm bản ghi âm.',
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_evidences.isEmpty && !_needsImage && !_keepAudio)
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(

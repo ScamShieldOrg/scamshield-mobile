@@ -7,7 +7,10 @@ void main() {
     await tester.runAsync(app.main);
     await tester.pumpAndSettle();
 
-    expect(find.text('ScamShield'), findsOneWidget);
     expect(find.byType(ScamShieldLogo), findsOneWidget);
+    expect(
+      find.text('Dán tin nhắn, link, SĐT hoặc STK để kiểm tra.'),
+      findsOneWidget,
+    );
   });
 }

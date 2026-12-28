@@ -49,7 +49,57 @@ enum ScamCheckType {
   final String label;
   final String submitLabel;
   final String apiType;
+
+  String? get scopeNote => switch (this) {
+    ScamCheckType.phone =>
+      'Đối chiếu trực tiếp trong danh sách cảnh báo và tài nguyên đã xác minh.',
+    ScamCheckType.bankAccount =>
+      'Chỉ tra cứu danh sách cảnh báo và danh bạ xác minh, không dùng AI phán đoán.',
+    ScamCheckType.text || ScamCheckType.url => null,
+  };
 }
+
+class ScamCheckQuickScenario {
+  const ScamCheckQuickScenario({
+    required this.id,
+    required this.label,
+    required this.type,
+    required this.sample,
+  });
+
+  final String id;
+  final String label;
+  final ScamCheckType type;
+  final String sample;
+}
+
+const List<ScamCheckQuickScenario> scamCheckQuickScenarios = [
+  ScamCheckQuickScenario(
+    id: 'bank-sms',
+    label: 'SMS',
+    type: ScamCheckType.text,
+    sample:
+        'Vietcombank: Tai khoan cua quy khach se bi khoa trong 24h do chua xac thuc sinh trac hoc. Truy cap https://vcb-xacthuc-vn.xyz ngay de tranh bi phong toa.',
+  ),
+  ScamCheckQuickScenario(
+    id: 'phishing-url',
+    label: 'URL',
+    type: ScamCheckType.url,
+    sample: 'https://nhanqua-shopee-2026.xyz/claim',
+  ),
+  ScamCheckQuickScenario(
+    id: 'unknown-phone',
+    label: 'SĐT',
+    type: ScamCheckType.phone,
+    sample: '0912 345 678',
+  ),
+  ScamCheckQuickScenario(
+    id: 'bank-account',
+    label: 'STK',
+    type: ScamCheckType.bankAccount,
+    sample: '1903 6281 9283 01',
+  ),
+];
 
 const scamCheckInputLimit = 10000;
 
@@ -59,11 +109,26 @@ const _knownTlds =
     'pro|win|bet|best|life|world|today|news|space|website|tech|dev|ly|gl|gd|in|'
     'us|uk|cn|ru';
 const _domain = r'(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+';
-const _explicitUrl = r'''https?://[^\s<>"']+|www\.[^\s<>"']+''';
+const _explicitUrl =
+    r'''[Hh][Tt][Tt][Pp][Ss]?://[^\s<>"']+|[Ww][Ww][Ww]\.[^\s<>"']+''';
 const _urlPath = r'''(?:/[^\s<>"']*)?''';
+
+final _invisibleFormatChars = RegExp(
+  r'[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]',
+);
+final _unicodeSpaces = RegExp(r'[\u00A0\u202F]');
+final _unicodeDashes = RegExp(r'[\u2010-\u2015\u2212]');
+
+String sanitizeScamCheckInput(String input) => input
+    .replaceAll(_invisibleFormatChars, '')
+    .replaceAll(_unicodeSpaces, ' ')
+    .replaceAll(_unicodeDashes, '-');
 
 final _messageLinks = RegExp(
   '$_explicitUrl|${r'(?<![\w@.])'}$_domain(?:$_knownTlds)${r'\b'}$_urlPath',
+);
+final _messagePhones = RegExp(
+  r'(?<!\d)(?:(?:\+84|0)[35789](?:[\s.-]?\d){8}|(?:1800|1900)(?:[\s.-]?\d){4,6})(?!\d)',
 );
 final _standaloneUrl = RegExp(
   '^(?:$_explicitUrl|$_domain(?:$_knownTlds)$_urlPath)\$',
@@ -90,16 +155,21 @@ Uri? _parseWebCheckUrl(String input) {
 }
 
 ScamCheckType inferCheckTypeFromContent(String content) {
-  final input = content.trim();
+  final input = sanitizeScamCheckInput(content).trim();
   if (input.isEmpty || _lineBreak.hasMatch(input)) return ScamCheckType.text;
   if (!input.contains('@') &&
       _standaloneUrl.hasMatch(input) &&
       _parseWebCheckUrl(input) != null) {
     return ScamCheckType.url;
   }
-  if (_phoneCharacters.hasMatch(input) &&
-      _standalonePhone.hasMatch(normalizeScamCheckPhone(input))) {
-    return ScamCheckType.phone;
+  if (_phoneCharacters.hasMatch(input)) {
+    var normalized = normalizeScamCheckPhone(input);
+    if (normalized.startsWith('+840')) {
+      normalized = '0${normalized.substring(4)}';
+    }
+    if (_standalonePhone.hasMatch(normalized)) {
+      return ScamCheckType.phone;
+    }
   }
   if (isScamCheckBankAccount(input)) return ScamCheckType.bankAccount;
   return ScamCheckType.text;
@@ -142,11 +212,14 @@ Iterable<RegExpMatch> scamCheckMessageSignals(String input) => RegExp(
   caseSensitive: false,
 ).allMatches(input);
 
-({int links, int phones}) countScamCheckIndicators(String input) => (
-  links: _messageLinks
-      .allMatches(input)
-      .map((match) => match[0])
-      .toSet()
-      .length,
-  phones: RegExp(r'(0\d{9,10}|\+84\d{9,10})').allMatches(input).length,
-);
+({int links, int phones}) countScamCheckIndicators(String input) {
+  final clean = sanitizeScamCheckInput(input);
+  return (
+    links: _messageLinks
+        .allMatches(clean)
+        .map((match) => match[0])
+        .toSet()
+        .length,
+    phones: _messagePhones.allMatches(clean).length,
+  );
+}

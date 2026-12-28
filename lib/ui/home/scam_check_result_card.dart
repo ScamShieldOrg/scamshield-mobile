@@ -14,6 +14,7 @@ class ScamCheckResultCard extends StatelessWidget {
     required this.inputLabel,
     this.checkedPhone,
     this.checkedMessage,
+    this.isStale = false,
     this.onReport,
     this.onAppeal,
   });
@@ -22,6 +23,7 @@ class ScamCheckResultCard extends StatelessWidget {
   final String inputLabel;
   final String? checkedPhone;
   final String? checkedMessage;
+  final bool isStale;
   final VoidCallback? onReport;
   final VoidCallback? onAppeal;
 
@@ -89,22 +91,35 @@ class ScamCheckResultCard extends StatelessWidget {
         : rawExplanation;
 
     final guidance = result.guidance?.trim() ?? '';
-    final steps = {
-      if (guidance.isNotEmpty && guidance != explanation)
-        ...guidance
-            .replaceFirst(
-              ', không làm theo hướng dẫn đe dọa và không cung cấp',
-              '. Không làm theo hướng dẫn đe dọa. Không cung cấp',
-            )
-            .split(RegExp(r'(?<=[.!?])\s+(?=[\p{Lu}])|\r?\n+', unicode: true))
-            .map((step) => step.trim())
-            .where((step) => step.isNotEmpty),
-      ...result.recommendations.where((step) => step != explanation),
-      if (technicalSummary &&
-          guidance.isEmpty &&
-          result.recommendations.isEmpty &&
-          verdict == 'UNKNOWN')
-        'Hãy kiểm chứng qua kênh chính thức trước khi làm theo yêu cầu trong nội dung này.',
+    final recommendations = result.recommendations
+        .map((step) => step.trim())
+        .where((step) => step.isNotEmpty && step != explanation)
+        .toSet()
+        .toList(growable: false);
+    final rawSteps = recommendations.isNotEmpty
+        ? recommendations
+        : guidance.isNotEmpty && guidance != explanation
+        ? guidance
+              .replaceFirst(
+                ', không làm theo hướng dẫn đe dọa và không cung cấp',
+                '. Không làm theo hướng dẫn đe dọa. Không cung cấp',
+              )
+              .split(RegExp(r'(?<=[.!?])\s+(?=[\p{Lu}])|\r?\n+', unicode: true))
+              .map((step) => step.trim())
+              .where((step) => step.isNotEmpty)
+              .toSet()
+              .toList(growable: false)
+        : technicalSummary && verdict == 'UNKNOWN'
+        ? const [
+            'Hãy kiểm chứng qua kênh chính thức trước khi làm theo yêu cầu trong nội dung này.',
+          ]
+        : const <String>[];
+    final steps = rawSteps.take(3).toList(growable: false);
+    final stepsHeading = switch (verdict) {
+      'SCAM_RISK' || 'DANGEROUS' => 'Cần làm ngay',
+      'SUSPICIOUS' => 'Nên kiểm chứng trước',
+      'LOW_RISK' || 'SAFE' => 'Lưu ý an toàn',
+      _ => 'Khuyến nghị phòng ngừa',
     };
 
     final score = result.riskScore;
@@ -249,6 +264,49 @@ class ScamCheckResultCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (isStale)
+                Container(
+                  key: const Key('scam_check_stale_banner'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0x33F59E0B)
+                        : const Color(0x1FF59E0B),
+                    border: Border(
+                      bottom: BorderSide(
+                        color: isDark
+                            ? const Color(0x55FBBF24)
+                            : const Color(0x55D97706),
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 16,
+                        color: isDark
+                            ? const Color(0xFFFDE68A)
+                            : const Color(0xFF92400E),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Nội dung ở ô nhập đã thay đổi. Bấm gửi lại để cập nhật kết quả mới.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: isDark
+                                ? const Color(0xFFFDE68A)
+                                : const Color(0xFF92400E),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ColoredBox(
                 color: header,
                 child: Padding(
@@ -332,7 +390,7 @@ class ScamCheckResultCard extends StatelessWidget {
                       if (steps.isNotEmpty) ...[
                         _SectionHeading(
                           icon: Icons.shield_outlined,
-                          title: 'Bạn nên làm gì?',
+                          title: stepsHeading,
                           color: colors.primary,
                         ),
                         const SizedBox(height: 8),

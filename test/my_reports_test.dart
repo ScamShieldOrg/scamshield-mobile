@@ -324,6 +324,44 @@ MockClient _createDefaultMockClient({
 }
 
 void main() {
+  test(
+    'edit sends only explicit audio changes and reads pending removal',
+    () async {
+      for (final detach in <bool?>[null, true, false]) {
+        final service = MyReportsApiService(
+          baseUrl: 'https://api.test/api',
+          client: MockClient((request) async {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            expect(body.containsKey('detachAudioRecording'), detach != null);
+            expect(body['detachAudioRecording'], detach);
+            expect(body.containsKey('evidences'), isFalse);
+            return http.Response(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {
+                  'rawId': 21,
+                  'hasAudioEvidence': true,
+                  'audioRemovalPending': detach ?? false,
+                },
+              }),
+              200,
+            );
+          }),
+        );
+        addTearDown(service.close);
+        final detail = await MyReportsRepository(apiService: service)
+            .updateReport(
+              accessToken: 'token',
+              id: 21,
+              description: 'Test',
+              detachAudioRecording: detach,
+            );
+        expect(detail.hasAudioEvidence, isTrue);
+        expect(detail.showAudioEvidence, detach != true);
+      }
+    },
+  );
+
   test('report update exposes the backend validation message', () async {
     const message = 'Mã khu vực phải gồm 2 chữ số';
     final service = MyReportsApiService(

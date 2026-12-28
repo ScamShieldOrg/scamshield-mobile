@@ -412,10 +412,15 @@ enum CallBlockState {
 
 @immutable
 class DialogueTurn {
-  const DialogueTurn({required this.speaker, required this.text});
+  const DialogueTurn({
+    required this.speaker,
+    required this.text,
+    this.speakerIndex = 0,
+  });
 
   final String? speaker;
   final String text;
+  final int speakerIndex;
 }
 
 @immutable
@@ -677,6 +682,7 @@ class AudioPlaybackState {
     this.audioUri = '',
     this.isPlaying = false,
     this.isPaused = false,
+    this.failed = false,
     this.positionMs = 0,
     this.durationMs = 0,
     this.speed = 1.0,
@@ -686,6 +692,7 @@ class AudioPlaybackState {
   final String audioUri;
   final bool isPlaying;
   final bool isPaused;
+  final bool failed;
   final int positionMs;
   final int durationMs;
   final double speed;
@@ -696,6 +703,7 @@ class AudioPlaybackState {
       audioUri: (map['audioUri'] as String?) ?? '',
       isPlaying: map['isPlaying'] == true,
       isPaused: map['isPaused'] == true,
+      failed: map['failed'] == true,
       positionMs: (map['positionMs'] as num?)?.toInt() ?? 0,
       durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
       speed: (map['speed'] as num?)?.toDouble() ?? 1.0,
@@ -1561,7 +1569,7 @@ bool _containsRawTechnicalError(String text) {
 }
 
 final _speakerLinePattern = RegExp(
-  r'^\s*(?:Người\s+)?([AB])\s*:\s*(.*)$',
+  r'^\s*(?:Người\s+)?([AB]|Người gọi|Người nhận)\s*:\s*(.*)$',
   caseSensitive: false,
 );
 
@@ -1575,15 +1583,29 @@ List<DialogueTurn> parseDialogueTurns(String transcript) {
     if (line.isEmpty) continue;
     final match = _speakerLinePattern.firstMatch(line);
     if (match != null) {
-      final speaker = match.group(1)!.toUpperCase();
+      final rawSpeaker = match.group(1)!.trim();
+      final speaker = rawSpeaker.length == 1
+          ? rawSpeaker.toUpperCase()
+          : rawSpeaker;
       final body = (match.group(2) ?? '').trim();
       if (body.isNotEmpty) {
-        turns.add(DialogueTurn(speaker: speaker, text: body));
+        turns.add(
+          DialogueTurn(
+            speaker: speaker,
+            speakerIndex:
+                speaker == 'B' || speaker.toLowerCase() == 'người nhận' ? 1 : 0,
+            text: body,
+          ),
+        );
       }
     } else if (turns.isNotEmpty && turns.last.speaker != null) {
       final previous = turns.removeLast();
       turns.add(
-        DialogueTurn(speaker: previous.speaker, text: '${previous.text} $line'),
+        DialogueTurn(
+          speaker: previous.speaker,
+          speakerIndex: previous.speakerIndex,
+          text: '${previous.text} $line',
+        ),
       );
     } else {
       turns.add(DialogueTurn(speaker: null, text: line));

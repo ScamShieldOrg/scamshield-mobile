@@ -45,6 +45,9 @@ class SmsAnalysisRepository internal constructor(
         for (listener in listeners) {
             listener.invoke()
         }
+        for (listener in globalListeners) {
+            listener.invoke()
+        }
     }
 
     fun getActiveAccountKey(): String? {
@@ -790,6 +793,16 @@ class SmsAnalysisRepository internal constructor(
             return raw.split(",", "\n")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
+        }
+
+        private val globalListeners = CopyOnWriteArrayList<() -> Unit>()
+
+        fun addGlobalListener(listener: () -> Unit) {
+            globalListeners.addIfAbsent(listener)
+        }
+
+        fun removeGlobalListener(listener: () -> Unit) {
+            globalListeners.remove(listener)
         }
 
         @Volatile

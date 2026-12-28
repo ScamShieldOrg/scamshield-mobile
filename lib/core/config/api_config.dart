@@ -16,6 +16,10 @@ abstract final class ApiConfig {
   }
 
   static Future<void> load() async {
+    if (_configuredBase.trim().isNotEmpty &&
+        _configuredGoogleClientId.trim().isNotEmpty) {
+      return;
+    }
     final contents = await rootBundle.loadString('.env');
     _assetBase = _readSetting(contents, 'API_BASE_URL');
     _assetGoogleClientId = _readSetting(contents, 'GOOGLE_CLIENT_ID');

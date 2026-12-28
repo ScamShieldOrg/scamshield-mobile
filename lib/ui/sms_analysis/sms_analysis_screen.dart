@@ -1,12 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/android_permissions.dart';
 import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
+import '../shared/collapsible_scroll_fab.dart';
 import '../shared/deferred_swipe_delete.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
@@ -58,6 +58,7 @@ class SmsAnalysisScreen extends StatefulWidget {
     this.onLightModeChanged,
     this.gateway = const MethodChannelSmsAnalysisGateway(),
     this.permissionGateway,
+    this.embeddedInShell = false,
   });
 
   final String? accessToken;
@@ -65,6 +66,7 @@ class SmsAnalysisScreen extends StatefulWidget {
   final ValueChanged<bool>? onLightModeChanged;
   final SmsAnalysisGateway gateway;
   final AndroidPermissionGateway? permissionGateway;
+  final bool embeddedInShell;
 
   @visibleForTesting
   static void resetTabSeenStateForTest() {
@@ -94,7 +96,8 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   _SmsChannelTab _activeTab = _SmsChannelTab.sms;
   String _searchQuery = '';
   bool _loading = true;
-  bool _fabExtended = true;
+  final ScrollFabVisibilityTracker _fabVisibilityTracker =
+      ScrollFabVisibilityTracker();
 
   StreamSubscription<String>? _eventSub;
   Timer? _analyzingPollTimer;
@@ -515,20 +518,8 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
   }
 
   bool _handleListScrollNotification(ScrollNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is UserScrollNotification) {
-      if (notification.direction == ScrollDirection.reverse &&
-          notification.metrics.maxScrollExtent > 0 &&
-          _fabExtended) {
-        setState(() => _fabExtended = false);
-      } else if (notification.direction == ScrollDirection.forward &&
-          !_fabExtended) {
-        setState(() => _fabExtended = true);
-      }
-    } else if (notification is ScrollUpdateNotification &&
-        notification.metrics.pixels <= 8 &&
-        !_fabExtended) {
-      setState(() => _fabExtended = true);
+    if (_fabVisibilityTracker.handleScrollNotification(notification)) {
+      setState(() {});
     }
     return false;
   }
@@ -544,19 +535,24 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
         _permissionController.snapshot?.hasMandatoryPermanentlyDenied ?? false;
 
     return Scaffold(
-      endDrawer: GuestMenu(
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
-      bottomNavigationBar: ScamShieldNavigation(
-        selected: ScamShieldTab.smsAnalysis,
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
+      extendBody: true,
+      endDrawer: widget.embeddedInShell
+          ? null
+          : GuestMenu(
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
+      bottomNavigationBar: widget.embeddedInShell
+          ? null
+          : ScamShieldNavigation(
+              selected: ScamShieldTab.smsAnalysis,
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
       floatingActionButton: _activeTab == _SmsChannelTab.sms
-          ? FloatingActionButton.extended(
+          ? CollapsibleScrollFab(
               key: const Key('sms_add_watched_fab'),
-              isExtended: _fabExtended,
+              isExtended: _fabVisibilityTracker.isExtended,
               onPressed: _openAddWatchedSenderSheet,
               tooltip: 'Chọn đầu số SMS để theo dõi',
               backgroundColor: isDark
@@ -565,15 +561,8 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
               foregroundColor: isDark
                   ? const Color(0xFF9ACCFF)
                   : AppTheme.navyMid,
-              elevation: 3,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
               icon: const Icon(Icons.add_rounded),
-              label: const Text(
-                'Theo dõi số',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
+              label: const Text('Theo dõi số'),
             )
           : null,
       body: SafeArea(
@@ -664,7 +653,7 @@ class _SmsAnalysisScreenState extends State<SmsAnalysisScreen>
                       );
                     }
                     if (tab == _SmsChannelTab.sms) {
-                      _fabExtended = true;
+                      _fabVisibilityTracker.reset(extended: true);
                     }
                   });
                 },

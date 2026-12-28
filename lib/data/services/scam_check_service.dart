@@ -8,7 +8,12 @@ import '../../ui/shared/tier2_analysis_model.dart';
 import '../models/api_exception.dart';
 import 'session_request.dart';
 
-typedef ScamCheckQuota = ({int remaining, int limit});
+typedef ScamCheckQuota = ({
+  int remaining,
+  int limit,
+  String? rankName,
+  String? resetsAt,
+});
 typedef ScamCheckTechnical = ({
   String model,
   int elapsedMs,
@@ -76,7 +81,12 @@ class ScamCheckService {
         limit is int &&
         remaining >= 0 &&
         remaining <= limit) {
-      return (remaining: remaining, limit: limit);
+      return (
+        remaining: remaining,
+        limit: limit,
+        rankName: null,
+        resetsAt: _nonEmptyText(data['resetsAt']),
+      );
     }
     throw const ScamCheckApiException('Máy chủ trả về hạn mức không hợp lệ.');
   }

@@ -13,6 +13,7 @@ dependencies:
   flutter_secure_storage: ^9.2.2
   provider: ^6.1.5+1
   google_sign_in: 6.3.0
+  geolocator: ^13.0.4
   http: ^1.6.0
   http_parser: ^4.1.2
 

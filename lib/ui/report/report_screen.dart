@@ -7,7 +7,6 @@ import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
-import '../shared/tab_content_reveal.dart';
 import 'report_form.dart';
 import 'report_privacy_dialog.dart';
 import 'report_target_validation.dart';
@@ -20,8 +19,10 @@ class ReportScreen extends StatefulWidget {
     this.initialValue,
     this.initialDescription,
     this.initialPhoneNumber,
+    this.loadCallEvidence,
     this.onSignOut,
     this.onLightModeChanged,
+    this.embeddedInShell = false,
   });
 
   final String accessToken;
@@ -29,18 +30,27 @@ class ReportScreen extends StatefulWidget {
   final String? initialValue;
   final String? initialDescription;
   final String? initialPhoneNumber;
+  final Future<ReportCallEvidence> Function(String accessToken)?
+  loadCallEvidence;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
+  final bool embeddedInShell;
 
   @override
-  State<ReportScreen> createState() => _ReportScreenState();
+  State<ReportScreen> createState() => ReportScreenState();
 }
 
-class _ReportScreenState extends State<ReportScreen> {
+class ReportScreenState extends State<ReportScreen> {
+  bool _sending = false;
   final _formKey = GlobalKey<ReportFormState>();
 
-  Future<bool> _confirmTabChange() async {
-    if (_formKey.currentState?.hasDraft != true) return true;
+  bool get hasDraft => _formKey.currentState?.hasDraft == true;
+
+  Future<void> refreshCategories() =>
+      _formKey.currentState?.refreshCategories() ?? Future<void>.value();
+
+  Future<bool> confirmTabChange() async {
+    if (!hasDraft) return true;
 
     return await showDialog<bool>(
           context: context,
@@ -68,39 +78,69 @@ class _ReportScreenState extends State<ReportScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: const ScamShieldHeader(),
-      endDrawer: GuestMenu(onSignOut: widget.onSignOut),
-      bottomNavigationBar: ScamShieldNavigation(
-        selected: ScamShieldTab.report,
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-        confirmTabChange: _confirmTabChange,
-      ),
-      body: TabContentReveal(
-        child: SafeArea(
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: ListView(
-                padding: const EdgeInsets.all(16),
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                children: [
-                  const _ReportHero(),
-                  const SizedBox(height: 18),
-                  ReportForm(
-                    key: _formKey,
-                    initialTarget: widget.initialTarget,
-                    initialValue: widget.initialValue,
-                    initialDescription: widget.initialDescription,
-                    accessToken:
-                        context.watch<AuthState?>()?.session?.accessToken ??
-                        widget.accessToken,
-                    initialPhoneNumber: widget.initialPhoneNumber,
-                    onShowPrivacyNotice: () => showReportPrivacyNotice(context),
+      endDrawer: widget.embeddedInShell
+          ? null
+          : GuestMenu(
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
+      bottomNavigationBar: widget.embeddedInShell
+          ? null
+          : ScamShieldNavigation(
+              selected: ScamShieldTab.report,
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+              confirmTabChange: confirmTabChange,
+            ),
+      body: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              children: [
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    children: [
+                      const _ReportHero(),
+                      const SizedBox(height: 18),
+                      ReportForm(
+                        key: _formKey,
+                        pinSubmit: true,
+                        onBusyChanged: (busy) =>
+                            setState(() => _sending = busy),
+                        initialTarget: widget.initialTarget,
+                        initialValue: widget.initialValue,
+                        initialDescription: widget.initialDescription,
+                        accessToken:
+                            context.watch<AuthState?>()?.session?.accessToken ??
+                            widget.accessToken,
+                        initialPhoneNumber: widget.initialPhoneNumber,
+                        loadCallEvidence: widget.loadCallEvidence,
+                        embeddedInShell: widget.embeddedInShell,
+                        onShowPrivacyNotice: () =>
+                            showReportPrivacyNotice(context),
+                      ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(50),
+                    ),
+                    onPressed: _sending
+                        ? null
+                        : () => _formKey.currentState?.submit(),
+                    icon: const Icon(Icons.send_outlined),
+                    label: Text(_sending ? 'Đang gửi báo cáo…' : 'Gửi báo cáo'),
+                  ),
+                ),
+              ],
             ),
           ),
         ),

@@ -1,0 +1,4 @@
+Người gọi: Em gọi báo đơn hàng của anh đang bị giữ. Anh cần chuyển phí xử lý ngay để nhận bưu kiện.
+Người nhận: Tôi chưa thấy khoản phí này trên ứng dụng. Chị có thể cho tôi kiểm tra lại không?
+Người gọi: Nếu anh không thanh toán trong năm phút, đơn sẽ bị hủy. Em sẽ gửi một đường dẫn qua tin nhắn.
+Người nhận: Tôi sẽ không mở đường dẫn hay chuyển tiền. Tôi sẽ kiểm tra đơn trên ứng dụng chính thức.

@@ -5,16 +5,31 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/main_tab_controller.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/api_exception.dart';
+import '../../data/services/report_location_service.dart';
 import '../../data/services/report_service.dart';
 import '../auth/session_expired_dialog.dart';
+import '../my_reports/my_report_detail_screen.dart';
+import '../shared/scamshield_navigation.dart';
+import '../call_analysis/call_ai_analysis_card.dart';
+import '../call_analysis/call_analysis_channel.dart';
+import '../call_analysis/call_analysis_models.dart';
+import '../call_analysis/call_audio_recording_card.dart';
+import '../home/scam_check_validation.dart';
 import 'evidence_image_editor.dart';
 import 'evidence_image_redaction.dart';
 import 'report_evidence_tile.dart';
 import 'report_target_validation.dart';
 import 'report_notice.dart';
+
+typedef ReportCallEvidence = ({
+  AnalyzedCallItem recording,
+  CallAnalysisGateway gateway,
+  Future<Uri> Function()? resolveAudioUri,
+});
 
 enum _ReportTarget {
   phone(
@@ -52,7 +67,11 @@ class ReportForm extends StatefulWidget {
     this.initialValue,
     this.initialDescription,
     this.initialPhoneNumber,
+    this.loadCallEvidence,
     this.onShowPrivacyNotice,
+    this.pinSubmit = false,
+    this.onBusyChanged,
+    this.embeddedInShell = false,
   });
 
   final String accessToken;
@@ -60,7 +79,12 @@ class ReportForm extends StatefulWidget {
   final String? initialValue;
   final String? initialDescription;
   final String? initialPhoneNumber;
+  final Future<ReportCallEvidence> Function(String accessToken)?
+  loadCallEvidence;
   final VoidCallback? onShowPrivacyNotice;
+  final bool pinSubmit;
+  final ValueChanged<bool>? onBusyChanged;
+  final bool embeddedInShell;
 
   @override
   ReportFormState createState() => ReportFormState();
@@ -82,6 +106,10 @@ class ReportFormState extends State<ReportForm>
   List<ReportOption> _regions = [];
   List<ReportOption> _categories = const [];
   bool _loadingRegions = false;
+  bool _didAutoLocateRegion = false;
+  bool _locatingRegion = false;
+  bool _regionSelectedManually = false;
+  int _regionSelectionVersion = 0;
   String? _regionsError;
   bool _loadingCategories = false;
   String? _categoriesError;
@@ -91,16 +119,26 @@ class ReportFormState extends State<ReportForm>
   bool _busy = false;
   _ReportTarget? _target;
   bool _confirmed = false;
+  bool _loadingCallEvidence = false;
+  bool _keepAudio = true;
+  bool _submitted = false;
+  String? _callEvidenceError;
+  ReportCallEvidence? _callEvidence;
 
   @override
   bool get wantKeepAlive => true;
+
+  static final _recordingUuid = RegExp(
+    r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
 
   bool get hasDraft =>
       _identifier.text.isNotEmpty ||
       _description.text.isNotEmpty ||
       _files.isNotEmpty ||
       _target != null ||
-      _region != null ||
+      _regionSelectedManually ||
       _category != null ||
       _confirmed;
 
@@ -114,10 +152,13 @@ class ReportFormState extends State<ReportForm>
     final prefillPhone = widget.initialPhoneNumber?.trim() ?? '';
     if (initialTarget != null) {
       _target = _ReportTarget.values.byName(initialTarget.name);
-      _identifier.text = widget.initialValue ?? '';
+      final value = widget.initialValue ?? '';
+      _identifier.text = initialTarget == ReportTargetType.phone
+          ? formatReportPhoneInput(value)
+          : value;
     } else if (prefillPhone.isNotEmpty) {
       _target = _ReportTarget.phone;
-      _identifier.text = prefillPhone;
+      _identifier.text = formatReportPhoneInput(prefillPhone);
     }
     _description.text = widget.initialDescription ?? '';
     _identifierFocus.addListener(() {
@@ -127,6 +168,31 @@ class ReportFormState extends State<ReportForm>
     });
     _loadRegions();
     _loadCategories();
+    _loadCallEvidence();
+  }
+
+  Future<void> _loadCallEvidence() async {
+    final load = widget.loadCallEvidence;
+    if (load == null || _loadingCallEvidence || _busy) return;
+    setState(() {
+      _loadingCallEvidence = true;
+      _callEvidenceError = null;
+    });
+    try {
+      final result = await load(widget.accessToken);
+      if (!mounted || _submitted) return;
+      setState(() => _callEvidence = result);
+    } on ApiException catch (error) {
+      if (mounted) setState(() => _callEvidenceError = error.message);
+    } on Exception {
+      if (mounted) {
+        setState(
+          () => _callEvidenceError = 'Không thể tải minh chứng cuộc gọi.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingCallEvidence = false);
+    }
   }
 
   @override
@@ -147,12 +213,18 @@ class ReportFormState extends State<ReportForm>
         expiredToken: token,
       );
       if (mounted && !loggedIn && route?.isCurrent == true) {
-        Navigator.of(context).pop();
+        if (widget.embeddedInShell) {
+          context.read<MainTabController?>()?.selectTab(ScamShieldTab.check);
+        } else {
+          Navigator.of(context).pop();
+        }
       }
     } finally {
       _showingSessionExpired = false;
     }
   }
+
+  Future<void> refreshCategories() => _loadCategories();
 
   Future<void> _loadCategories() async {
     final token = widget.accessToken;
@@ -211,6 +283,34 @@ class ReportFormState extends State<ReportForm>
       }
     } finally {
       if (mounted) setState(() => _loadingRegions = false);
+    }
+    if (mounted && !_didAutoLocateRegion && _regions.isNotEmpty) {
+      _didAutoLocateRegion = true;
+      unawaited(_fillRegionFromLocation());
+    }
+  }
+
+  Future<void> _fillRegionFromLocation() async {
+    if (_region != null || _locatingRegion || _busy) return;
+    final version = _regionSelectionVersion;
+    setState(() => _locatingRegion = true);
+    try {
+      final province = await locateReportProvince();
+      if (!mounted ||
+          version != _regionSelectionVersion ||
+          _busy ||
+          province == null) {
+        return;
+      }
+      final key = _provinceKey(province);
+      final region = _regions
+          .where((option) => _provinceKey(option.name) == key)
+          .firstOrNull;
+      if (region != null) setState(() => _region = region.code);
+    } on Exception {
+      // Keep manual selection available if location cannot be resolved.
+    } finally {
+      if (mounted) setState(() => _locatingRegion = false);
     }
   }
 
@@ -290,6 +390,7 @@ class ReportFormState extends State<ReportForm>
     if (_busy) return;
     final token = widget.accessToken;
     setState(() => _busy = true);
+    widget.onBusyChanged?.call(true);
     try {
       await action();
     } on ApiException catch (error) {
@@ -310,7 +411,10 @@ class ReportFormState extends State<ReportForm>
         );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        widget.onBusyChanged?.call(_submitted);
+      }
     }
   }
 
@@ -425,7 +529,13 @@ class ReportFormState extends State<ReportForm>
         },
       ),
     );
-    if (mounted && selected != null) setState(() => _region = selected);
+    if (mounted && selected != null) {
+      setState(() {
+        _region = selected;
+        _regionSelectedManually = true;
+        _regionSelectionVersion++;
+      });
+    }
   }
 
   Future<void> _pickEvidence() => _run(() async {
@@ -474,6 +584,18 @@ class ReportFormState extends State<ReportForm>
   }
 
   Future<void> _submit() async {
+    if (_busy || _submitted) return;
+    final audio = _callEvidence;
+    final audioId =
+        _keepAudio &&
+            audio?.resolveAudioUri != null &&
+            _recordingUuid.hasMatch(audio!.recording.serverRecordingId)
+        ? audio.recording.serverRecordingId
+        : null;
+    if (_files.isEmpty && audioId == null) {
+      _message('Hãy đính kèm ít nhất một ảnh hoặc bản ghi âm.');
+      return;
+    }
     final token = widget.accessToken;
     final target = _target;
     final region = _region;
@@ -486,15 +608,12 @@ class ReportFormState extends State<ReportForm>
         category == null ||
         identifier.isEmpty ||
         description.isEmpty ||
-        !_confirmed ||
-        _files.isEmpty) {
-      _message(
-        'Vui lòng điền đủ thông tin, chọn tệp minh chứng và xác nhận báo cáo.',
-      );
+        !_confirmed) {
+      _message('Vui lòng điền đủ thông tin và xác nhận báo cáo.');
       return;
     }
     await _run(() async {
-      final code = await _service.submit(
+      final report = await _service.submit(
         token,
         {
           'threatType': switch (target) {
@@ -502,11 +621,14 @@ class ReportFormState extends State<ReportForm>
             _ReportTarget.website => 'URL',
             _ReportTarget.bank => 'BANK_ACCOUNT',
           },
-          'targetIdentifier': identifier,
+          'targetIdentifier': target == _ReportTarget.phone
+              ? normalizeScamCheckPhone(identifier)
+              : identifier,
           'regionCode': region,
           'category': category,
           'description': description,
           'isConfirmed': true,
+          'audioRecordingId': ?audioId,
         },
         [for (final file in _files) file.evidence],
         originalImages: {
@@ -518,21 +640,44 @@ class ReportFormState extends State<ReportForm>
       _identifier.clear();
       _description.clear();
       setState(() {
+        _submitted = !widget.embeddedInShell;
         _files.clear();
+        _callEvidence = null;
+        _callEvidenceError = null;
         _identifierTouched = false;
         _identifierDebounce = null;
         _attemptedSubmit = false;
         _target = null;
         _confirmed = false;
         _region = null;
+        _regionSelectedManually = false;
         _category = null;
       });
       _message(
-        'Đã gửi báo cáo $code. Vui lòng theo dõi kết quả kiểm duyệt.',
+        'Đã gửi báo cáo ${report.code}. Vui lòng theo dõi kết quả kiểm duyệt.',
         success: true,
       );
+      final detailRoute = MaterialPageRoute<void>(
+        builder: (_) =>
+            MyReportDetailScreen(reportId: report.id, accessToken: token),
+      );
+      final navigator = Navigator.of(context);
+      if (widget.embeddedInShell) {
+        navigator.push(detailRoute);
+      } else {
+        navigator.pushReplacement(detailRoute);
+      }
     });
   }
+
+  void submit() => _submitPressed();
+
+  Widget buildSubmitButton() => FilledButton.icon(
+    onPressed: _busy || _submitted ? null : _submitPressed,
+    style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+    icon: const Icon(Icons.send_outlined),
+    label: Text(_busy ? 'Đang gửi báo cáo…' : 'Gửi báo cáo'),
+  );
 
   String? get _identifierWarning => reportTargetTypeWarning(
     _target == null ? null : ReportTargetType.values.byName(_target!.name),
@@ -749,7 +894,9 @@ class ReportFormState extends State<ReportForm>
                     decoration:
                         _decoration(
                           context,
-                          hint: 'Chọn tỉnh/thành',
+                          hint: _locatingRegion
+                              ? 'Đang xác định tỉnh/thành…'
+                              : 'Chọn tỉnh/thành',
                           hintMaxLines: 1,
                           icon: Icons.location_on_outlined,
                         ).copyWith(
@@ -835,9 +982,22 @@ class ReportFormState extends State<ReportForm>
                   ),
                 ),
                 const SizedBox(height: 12),
-                const _RequiredLabel(
-                  'Tệp minh chứng (Ảnh chụp đoạn chat, biên lai)',
+                const _RequiredLabel('Minh chứng'),
+                const SizedBox(height: 6),
+                ReportNotice(
+                  icon: Icons.info_outline,
+                  color: colors.onSurfaceVariant,
+                  content: const TextSpan(
+                    text: 'PNG, JPG hoặc PDF · Tối đa 5 tệp, 5 MB mỗi tệp',
+                  ),
                 ),
+                const SizedBox(height: 8),
+                ReportNotice.privacy(
+                  color: colors.primary,
+                  background: panelFill,
+                  onLearnMore: widget.onShowPrivacyNotice,
+                ),
+                const SizedBox(height: 8),
                 _requireTarget(
                   OutlinedButton.icon(
                     onPressed: _busy || _files.length >= 5
@@ -856,20 +1016,67 @@ class ReportFormState extends State<ReportForm>
                         ? null
                         : () => setState(() => _files.removeAt(index)),
                   ),
-                const SizedBox(height: 6),
-                ReportNotice(
-                  icon: Icons.info_outline,
-                  color: colors.onSurfaceVariant,
-                  content: const TextSpan(
-                    text: 'PNG, JPG hoặc PDF · Tối đa 5 tệp, 5 MB mỗi tệp',
+                if (_loadingCallEvidence)
+                  const ListTile(
+                    leading: SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    title: Text(
+                      'Đang kiểm tra bản ghi đồng bộ. Bạn vẫn có thể gửi báo cáo kèm ảnh.',
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                ReportNotice.privacy(
-                  color: colors.primary,
-                  background: panelFill,
-                  onLearnMore: widget.onShowPrivacyNotice,
-                ),
+                if (_callEvidenceError case final error?)
+                  ListTile(
+                    title: Text(error),
+                    trailing: TextButton(
+                      onPressed: _busy ? null : _loadCallEvidence,
+                      child: const Text('Thử lại'),
+                    ),
+                  ),
+                if (_callEvidence case final callEvidence?) ...[
+                  const SizedBox(height: 8),
+                  if (callEvidence.resolveAudioUri != null &&
+                      _recordingUuid.hasMatch(
+                        callEvidence.recording.serverRecordingId,
+                      ))
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Đính kèm bản ghi âm'),
+                      subtitle: Text(
+                        _keepAudio
+                            ? 'Bản ghi sẽ được gửi cùng báo cáo.'
+                            : 'Bản ghi đã được bỏ khỏi báo cáo.',
+                      ),
+                      value: _keepAudio,
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(() => _keepAudio = value),
+                    )
+                  else
+                    TextButton(
+                      onPressed: _busy ? null : _loadCallEvidence,
+                      child: const Text('Bản ghi chưa sẵn sàng. Kiểm tra lại'),
+                    ),
+                  if (_keepAudio) ...[
+                    const SizedBox(height: 6),
+                    CallAudioRecordingCard(
+                      key: ValueKey(callEvidence.recording.id),
+                      record: callEvidence.recording,
+                      gateway: callEvidence.gateway,
+                      resolveAudioUri: callEvidence.resolveAudioUri,
+                      canPlay: callEvidence.resolveAudioUri != null,
+                    ),
+                  ],
+                ],
+                if (_callEvidence case final callEvidence?
+                    when _keepAudio &&
+                        (callEvidence.recording.summary.trim().isNotEmpty ||
+                            callEvidence.recording.scamType.trim().isNotEmpty ||
+                            callEvidence.recording.riskScore.isFinite)) ...[
+                  const SizedBox(height: 12),
+                  CallAiAnalysisCard(record: callEvidence.recording),
+                ],
                 const SizedBox(height: 12),
                 const Divider(),
                 const _StepTitle(3, 'Xác nhận & Gửi'),
@@ -918,16 +1125,7 @@ class ReportFormState extends State<ReportForm>
                   ),
                 ),
                 const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _submitPressed,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(50),
-                    disabledBackgroundColor: const Color(0xFFE1E9F7),
-                    disabledForegroundColor: const Color(0xFF465B7D),
-                  ),
-                  icon: const Icon(Icons.send_outlined),
-                  label: Text(_busy ? 'Đang xử lý...' : 'Gửi báo cáo'),
-                ),
+                if (!widget.pinSubmit) buildSubmitButton(),
               ],
             ),
           ),
@@ -948,6 +1146,12 @@ String _regionSearchKey(String value) => value
     .replaceAll('đ', 'd')
     .replaceAll(RegExp(r'[\u0300-\u036f]'), '')
     .replaceAll(RegExp(r'\s+'), ' ');
+
+String _provinceKey(String value) => _regionSearchKey(value)
+    .replaceAll(RegExp(r'[^a-z]+'), ' ')
+    .trim()
+    .replaceFirst(RegExp(r'^(tinh|thanh pho|tp|city of) '), '')
+    .replaceFirst(RegExp(r' (province|city)$'), '');
 
 const _labelStyle = TextStyle(fontSize: 14, fontWeight: FontWeight.w700);
 

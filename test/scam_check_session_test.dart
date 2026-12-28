@@ -55,7 +55,12 @@ void main() {
         final quota = await repository.refreshQuota(
           accessToken: 'account-token',
         );
-        expect(quota, (remaining: 9, limit: 10));
+        expect(quota, (
+          remaining: 9,
+          limit: 10,
+          rankName: null,
+          resetsAt: null,
+        ));
         final result = await repository.analyze(
           'MESSAGE',
           'Nội dung cần kiểm tra',
