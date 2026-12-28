@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
-    [string]$SourcePath = 'C:\Users\USER\Downloads\scamshield_logo.png',
-    [string]$RepoRoot = ''
+    [string]$SourcePath = '',
+    [string]$RepoRoot = '',
+    [switch]$SplashOnly
 )
 
 Set-StrictMode -Version Latest
@@ -11,6 +12,10 @@ if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
     $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 } else {
     $RepoRoot = (Resolve-Path $RepoRoot).Path
+}
+
+if ([string]::IsNullOrWhiteSpace($SourcePath)) {
+    $SourcePath = Join-Path $RepoRoot 'assets\images\scamshield_logo.png'
 }
 
 if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
@@ -159,6 +164,41 @@ public static class ScamShieldBrandIconImaging
         }
     }
 
+    public static void RenderSplashBranding(
+        int width,
+        int height,
+        string text,
+        string textColorHex,
+        float fontSizePx,
+        string outputPath)
+    {
+        using (Bitmap canvas = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+        {
+            using (Graphics graphics = Graphics.FromImage(canvas))
+            {
+                graphics.CompositingQuality = CompositingQuality.HighQuality;
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                graphics.Clear(Color.Transparent);
+
+                Color textColor = ColorTranslator.FromHtml(textColorHex);
+                using (Font font = new Font("Segoe UI", fontSizePx, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (SolidBrush brush = new SolidBrush(textColor))
+                using (StringFormat format = new StringFormat())
+                {
+                    format.Alignment = StringAlignment.Center;
+                    format.LineAlignment = StringAlignment.Center;
+                    RectangleF bounds = new RectangleF(0, 0, width, height);
+                    graphics.DrawString(text, font, brush, bounds, format);
+                }
+            }
+
+            canvas.Save(outputPath, ImageFormat.Png);
+        }
+    }
+
     private static void ConvertToMonochromeWhite(Bitmap bitmap)
     {
         int width = bitmap.Width;
@@ -225,7 +265,25 @@ $Specs = @(
     # 5. Android notification large icon
     @{ Path = 'android/app/src/main/res/drawable-nodpi/ic_notification_logo.png'; Size = 192; FillRatio = 0.92; Mode = 'Transparent'; BackgroundHex = $null }
 
-    # 6. iOS AppIcon.appiconset (all 15 PNGs, opaque white background, Format24bppRgb)
+    # 6. Android splash center logos (legacy < API 31: 96dp; Android 12+ API 31+: 288dp safe circle)
+    @{ Path = 'android/app/src/main/res/drawable-mdpi/launch_logo.png'; Size = 96; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-hdpi/launch_logo.png'; Size = 144; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xhdpi/launch_logo.png'; Size = 192; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xxhdpi/launch_logo.png'; Size = 288; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xxxhdpi/launch_logo.png'; Size = 384; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+
+    @{ Path = 'android/app/src/main/res/drawable-mdpi/launch_logo_android12.png'; Size = 288; FillRatio = 0.42; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-hdpi/launch_logo_android12.png'; Size = 432; FillRatio = 0.42; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xhdpi/launch_logo_android12.png'; Size = 576; FillRatio = 0.42; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xxhdpi/launch_logo_android12.png'; Size = 864; FillRatio = 0.42; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'android/app/src/main/res/drawable-xxxhdpi/launch_logo_android12.png'; Size = 1152; FillRatio = 0.42; Mode = 'Transparent'; BackgroundHex = $null }
+
+    # 7. iOS LaunchImage.imageset (96pt @1x/@2x/@3x, transparent background)
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchImage.imageset/LaunchImage.png'; Size = 96; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchImage.imageset/LaunchImage@2x.png'; Size = 192; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchImage.imageset/LaunchImage@3x.png'; Size = 288; FillRatio = 0.94; Mode = 'Transparent'; BackgroundHex = $null }
+
+    # 8. iOS AppIcon.appiconset (all 15 PNGs, opaque white background, Format24bppRgb)
     @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@1x.png'; Size = 20; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
     @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@2x.png'; Size = 40; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
     @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-20x20@3x.png'; Size = 60; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
@@ -243,16 +301,47 @@ $Specs = @(
     @{ Path = 'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png'; Size = 1024; FillRatio = 0.78; Mode = 'SolidBackground'; BackgroundHex = '#FFFFFF' }
 )
 
+$BrandingSpecs = @(
+    # Android 12+ branding slot is 200x80dp; reused for legacy Android & iOS bottom branding.
+    @{ Path = 'android/app/src/main/res/drawable-mdpi/launch_branding.png'; Width = 200; Height = 80; FontSize = 22.0; ColorHex = '#187858' }
+    @{ Path = 'android/app/src/main/res/drawable-hdpi/launch_branding.png'; Width = 300; Height = 120; FontSize = 33.0; ColorHex = '#187858' }
+    @{ Path = 'android/app/src/main/res/drawable-xhdpi/launch_branding.png'; Width = 400; Height = 160; FontSize = 44.0; ColorHex = '#187858' }
+    @{ Path = 'android/app/src/main/res/drawable-xxhdpi/launch_branding.png'; Width = 600; Height = 240; FontSize = 66.0; ColorHex = '#187858' }
+    @{ Path = 'android/app/src/main/res/drawable-xxxhdpi/launch_branding.png'; Width = 800; Height = 320; FontSize = 88.0; ColorHex = '#187858' }
+
+    @{ Path = 'android/app/src/main/res/drawable-night-mdpi/launch_branding.png'; Width = 200; Height = 80; FontSize = 22.0; ColorHex = '#4CC998' }
+    @{ Path = 'android/app/src/main/res/drawable-night-hdpi/launch_branding.png'; Width = 300; Height = 120; FontSize = 33.0; ColorHex = '#4CC998' }
+    @{ Path = 'android/app/src/main/res/drawable-night-xhdpi/launch_branding.png'; Width = 400; Height = 160; FontSize = 44.0; ColorHex = '#4CC998' }
+    @{ Path = 'android/app/src/main/res/drawable-night-xxhdpi/launch_branding.png'; Width = 600; Height = 240; FontSize = 66.0; ColorHex = '#4CC998' }
+    @{ Path = 'android/app/src/main/res/drawable-night-xxxhdpi/launch_branding.png'; Width = 800; Height = 320; FontSize = 88.0; ColorHex = '#4CC998' }
+
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchBranding.imageset/LaunchBranding.png'; Width = 200; Height = 80; FontSize = 22.0; ColorHex = '#187858' }
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchBranding.imageset/LaunchBranding@2x.png'; Width = 400; Height = 160; FontSize = 44.0; ColorHex = '#187858' }
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchBranding.imageset/LaunchBranding@3x.png'; Width = 600; Height = 240; FontSize = 66.0; ColorHex = '#187858' }
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchBranding.imageset/LaunchBrandingDark.png'; Width = 200; Height = 80; FontSize = 22.0; ColorHex = '#4CC998' }
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchBranding.imageset/LaunchBrandingDark@2x.png'; Width = 400; Height = 160; FontSize = 44.0; ColorHex = '#4CC998' }
+    @{ Path = 'ios/Runner/Assets.xcassets/LaunchBranding.imageset/LaunchBrandingDark@3x.png'; Width = 600; Height = 240; FontSize = 66.0; ColorHex = '#4CC998' }
+)
+
 $sourceBitmap = [System.Drawing.Bitmap]::new($SourcePath)
 try {
     $bounds = [ScamShieldBrandIconImaging]::MeasureAlphaBounds($sourceBitmap, [byte]5)
     Write-Host ("Source: {0} ({1}x{2}, {3})" -f $SourcePath, $sourceBitmap.Width, $sourceBitmap.Height, $sourceBitmap.PixelFormat)
     Write-Host ("Opaque bounds (alpha > 5): x={0}..{1}, y={2}..{3} ({4}x{5})" -f $bounds.Left, ($bounds.Right - 1), $bounds.Top, ($bounds.Bottom - 1), $bounds.Width, $bounds.Height)
 
+    $resolvedSource = (Resolve-Path -LiteralPath $SourcePath).Path
     $generatedCount = 0
-    foreach ($spec in $Specs) {
+    $iconSpecs = if ($SplashOnly) {
+        $Specs | Where-Object { $_.Path -match 'launch_logo|LaunchImage' }
+    } else {
+        $Specs
+    }
+    foreach ($spec in $iconSpecs) {
         $relPath = $spec.Path
         $targetPath = Join-Path $RepoRoot ($relPath -replace '/', '\')
+        if ([string]::Equals($resolvedSource, $targetPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
         $parentDir = Split-Path -Parent $targetPath
         if (-not (Test-Path -LiteralPath $parentDir)) {
             [void](New-Item -ItemType Directory -Path $parentDir -Force)
@@ -282,7 +371,38 @@ try {
         }
     }
 
-    Write-Host ("Generated {0} icon assets." -f $generatedCount)
+    foreach ($spec in $BrandingSpecs) {
+        $relPath = $spec.Path
+        $targetPath = Join-Path $RepoRoot ($relPath -replace '/', '\')
+        $parentDir = Split-Path -Parent $targetPath
+        if (-not (Test-Path -LiteralPath $parentDir)) {
+            [void](New-Item -ItemType Directory -Path $parentDir -Force)
+        }
+
+        $tempPath = "$targetPath.tmp.png"
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force
+        }
+
+        try {
+            [ScamShieldBrandIconImaging]::RenderSplashBranding(
+                [int]$spec.Width,
+                [int]$spec.Height,
+                'ScamShield VN',
+                [string]$spec.ColorHex,
+                [float]$spec.FontSize,
+                $tempPath
+            )
+            Move-Item -LiteralPath $tempPath -Destination $targetPath -Force
+            $generatedCount++
+        } finally {
+            if (Test-Path -LiteralPath $tempPath) {
+                Remove-Item -LiteralPath $tempPath -Force
+            }
+        }
+    }
+
+    Write-Host ("Generated {0} icon and splash assets." -f $generatedCount)
 } finally {
     $sourceBitmap.Dispose()
 }

@@ -26,6 +26,7 @@ import 'package:scamshield_mobile/ui/call_analysis/call_block_dialog.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_history_ttl_picker.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_recording_picker_sheet.dart';
 import 'package:scamshield_mobile/ui/report/report_screen.dart';
+import 'package:scamshield_mobile/ui/shared/collapsible_scroll_fab.dart';
 import 'package:scamshield_mobile/ui/shared/scamshield_navigation.dart';
 
 class _DelayedAuthRepository extends AuthRepository {
@@ -2505,18 +2506,25 @@ void main() {
       );
       expect(fabFinder, findsOneWidget);
       expect(find.text('Đã chặn (2)'), findsOneWidget);
-      expect(tester.widget<FloatingActionButton>(fabFinder).isExtended, isTrue);
+      expect(tester.widget<CollapsibleScrollFab>(fabFinder).isExtended, isTrue);
 
       await tester.drag(find.byType(ListView), const Offset(0, -350));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<FloatingActionButton>(fabFinder).isExtended,
+        tester.widget<CollapsibleScrollFab>(fabFinder).isExtended,
         isFalse,
       );
 
       await tester.drag(find.byType(ListView), const Offset(0, 260));
       await tester.pumpAndSettle();
-      expect(tester.widget<FloatingActionButton>(fabFinder).isExtended, isTrue);
+      expect(tester.widget<CollapsibleScrollFab>(fabFinder).isExtended, isTrue);
+
+      await tester.drag(find.byType(ListView), const Offset(0, -260));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CollapsibleScrollFab>(fabFinder).isExtended,
+        isFalse,
+      );
     },
   );
 

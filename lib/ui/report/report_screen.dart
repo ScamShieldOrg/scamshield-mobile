@@ -7,7 +7,6 @@ import '../../core/theme/app_theme.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
-import '../shared/tab_content_reveal.dart';
 import 'report_form.dart';
 import 'report_privacy_dialog.dart';
 import 'report_target_validation.dart';
@@ -23,6 +22,7 @@ class ReportScreen extends StatefulWidget {
     this.loadCallEvidence,
     this.onSignOut,
     this.onLightModeChanged,
+    this.embeddedInShell = false,
   });
 
   final String accessToken;
@@ -34,17 +34,23 @@ class ReportScreen extends StatefulWidget {
   loadCallEvidence;
   final VoidCallback? onSignOut;
   final ValueChanged<bool>? onLightModeChanged;
+  final bool embeddedInShell;
 
   @override
-  State<ReportScreen> createState() => _ReportScreenState();
+  State<ReportScreen> createState() => ReportScreenState();
 }
 
-class _ReportScreenState extends State<ReportScreen> {
+class ReportScreenState extends State<ReportScreen> {
   bool _sending = false;
   final _formKey = GlobalKey<ReportFormState>();
 
-  Future<bool> _confirmTabChange() async {
-    if (_formKey.currentState?.hasDraft != true) return true;
+  bool get hasDraft => _formKey.currentState?.hasDraft == true;
+
+  Future<void> refreshCategories() =>
+      _formKey.currentState?.refreshCategories() ?? Future<void>.value();
+
+  Future<bool> confirmTabChange() async {
+    if (!hasDraft) return true;
 
     return await showDialog<bool>(
           context: context,
@@ -72,13 +78,20 @@ class _ReportScreenState extends State<ReportScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: const ScamShieldHeader(),
-      endDrawer: GuestMenu(onSignOut: widget.onSignOut),
-      bottomNavigationBar: ScamShieldNavigation(
-        selected: ScamShieldTab.report,
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-        confirmTabChange: _confirmTabChange,
-      ),
+      endDrawer: widget.embeddedInShell
+          ? null
+          : GuestMenu(
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
+      bottomNavigationBar: widget.embeddedInShell
+          ? null
+          : ScamShieldNavigation(
+              selected: ScamShieldTab.report,
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+              confirmTabChange: confirmTabChange,
+            ),
       body: SafeArea(
         child: Align(
           alignment: Alignment.topCenter,
@@ -107,6 +120,7 @@ class _ReportScreenState extends State<ReportScreen> {
                             widget.accessToken,
                         initialPhoneNumber: widget.initialPhoneNumber,
                         loadCallEvidence: widget.loadCallEvidence,
+                        embeddedInShell: widget.embeddedInShell,
                         onShowPrivacyNotice: () =>
                             showReportPrivacyNotice(context),
                       ),

@@ -1,13 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/android_permissions.dart';
 import '../../app/protection_sync_model.dart';
 import '../../core/config/api_config.dart';
 import '../../core/theme/app_theme.dart';
+import '../shared/collapsible_scroll_fab.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_navigation.dart';
 import '../shared/tab_content_reveal.dart';
@@ -55,6 +55,7 @@ class CallAnalysisScreen extends StatefulWidget {
     this.permissionGateway,
     this.initialOpenBlockedHistory = false,
     this.initialExpandedBlockedNumber,
+    this.embeddedInShell = false,
   });
 
   final String? accessToken;
@@ -64,6 +65,7 @@ class CallAnalysisScreen extends StatefulWidget {
   final AndroidPermissionGateway? permissionGateway;
   final bool initialOpenBlockedHistory;
   final String? initialExpandedBlockedNumber;
+  final bool embeddedInShell;
 
   @override
   State<CallAnalysisScreen> createState() => _CallAnalysisScreenState();
@@ -81,7 +83,8 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
   CallFilterTab _filter = CallFilterTab.all;
   String _searchQuery = '';
   bool _loading = true;
-  bool _fabExtended = true;
+  final ScrollFabVisibilityTracker _fabVisibilityTracker =
+      ScrollFabVisibilityTracker();
   bool _didAutoOpenBlockedHistory = false;
   bool _blockedHistorySheetOpen = false;
 
@@ -214,20 +217,8 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
   }
 
   bool _handleListScrollNotification(ScrollNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    if (notification is UserScrollNotification) {
-      if (notification.direction == ScrollDirection.reverse &&
-          notification.metrics.maxScrollExtent > 0 &&
-          _fabExtended) {
-        setState(() => _fabExtended = false);
-      } else if (notification.direction == ScrollDirection.forward &&
-          !_fabExtended) {
-        setState(() => _fabExtended = true);
-      }
-    } else if (notification is ScrollUpdateNotification &&
-        notification.metrics.pixels <= 8 &&
-        !_fabExtended) {
-      setState(() => _fabExtended = true);
+    if (_fabVisibilityTracker.handleScrollNotification(notification)) {
+      setState(() {});
     }
     return false;
   }
@@ -433,33 +424,32 @@ class _CallAnalysisScreenState extends State<CallAnalysisScreen>
 
     return Scaffold(
       extendBody: true,
-      endDrawer: GuestMenu(
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
-      bottomNavigationBar: ScamShieldNavigation(
-        selected: ScamShieldTab.callAnalysis,
-        onSignOut: widget.onSignOut,
-        onLightModeChanged: widget.onLightModeChanged,
-      ),
-      floatingActionButton: FloatingActionButton.extended(
+      endDrawer: widget.embeddedInShell
+          ? null
+          : GuestMenu(
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
+      bottomNavigationBar: widget.embeddedInShell
+          ? null
+          : ScamShieldNavigation(
+              selected: ScamShieldTab.callAnalysis,
+              onSignOut: widget.onSignOut,
+              onLightModeChanged: widget.onLightModeChanged,
+            ),
+      floatingActionButton: CollapsibleScrollFab(
         key: const Key('call_analysis_blocked_history_fab'),
-        isExtended: _fabExtended,
+        isExtended: _fabVisibilityTracker.isExtended,
         onPressed: _openBlockedHistorySheet,
         tooltip: 'Lịch sử cuộc gọi đã chặn',
         backgroundColor: isDark
             ? const Color(0xFF223859)
             : const Color(0xFFDCEBFF),
         foregroundColor: isDark ? const Color(0xFF9ACCFF) : AppTheme.navyMid,
-        elevation: 3,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         icon: const Icon(Icons.phone_disabled_rounded),
         label: Text(
           blockedCount > 0 ? 'Đã chặn ($blockedCount)' : 'Đã chặn',
-          style: const TextStyle(
-            fontWeight: FontWeight.w700,
-            fontFeatures: [FontFeature.tabularFigures()],
-          ),
+          style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
         ),
       ),
       body: SafeArea(

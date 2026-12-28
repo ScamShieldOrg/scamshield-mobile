@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../app/android_permissions.dart';
@@ -25,12 +28,17 @@ class SmsWatcherSettingsSheet extends StatefulWidget {
       _SmsWatcherSettingsSheetState();
 }
 
-class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
+class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet>
+    with WidgetsBindingObserver {
+  late SmsAnalysisSnapshot _snapshot;
   late bool _smsEnabled;
   late bool _autoUnwatchOnScam;
   late SmsNotificationInterval _notificationInterval;
   late bool _zaloEnabled;
   late final TextEditingController _whitelistController;
+  late List<String> _savedWhitelist;
+  StreamSubscription<String>? _eventSub;
+  int _saveGeneration = 0;
   bool _zaloWhitelistExpanded = false;
   bool _saving = false;
   String? _errorMessage;
@@ -38,19 +46,70 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
   @override
   void initState() {
     super.initState();
-    _smsEnabled = widget.initialSnapshot.smsEnabled;
-    _autoUnwatchOnScam = widget.initialSnapshot.autoUnwatchOnScam;
-    _notificationInterval = widget.initialSnapshot.notificationInterval;
-    _zaloEnabled = widget.initialSnapshot.zaloEnabled;
+    WidgetsBinding.instance.addObserver(this);
+    _snapshot = widget.initialSnapshot;
+    _smsEnabled = _snapshot.smsEnabled;
+    _autoUnwatchOnScam = _snapshot.autoUnwatchOnScam;
+    _notificationInterval = _snapshot.notificationInterval;
+    _zaloEnabled = _snapshot.zaloEnabled;
+    _savedWhitelist = List<String>.unmodifiable(_snapshot.zaloWhitelist);
     _whitelistController = TextEditingController(
-      text: widget.initialSnapshot.zaloWhitelist.join(', '),
+      text: _snapshot.zaloWhitelist.join(', '),
     );
+    _eventSub = widget.gateway.events.listen((event) {
+      if (event == 'records_changed') {
+        _refreshFromExternalChange();
+      }
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshFromExternalChange();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _eventSub?.cancel();
+    if (_hasPendingWhitelistChanges) {
+      unawaited(_flushPendingWhitelistOnClose());
+    }
     _whitelistController.dispose();
     super.dispose();
+  }
+
+  bool get _hasPendingWhitelistChanges =>
+      !listEquals(_parseWhitelist(), _savedWhitelist);
+
+  Future<void> _refreshFromExternalChange() async {
+    final generation = _saveGeneration;
+    try {
+      await widget.permissionController.refresh();
+    } catch (_) {}
+    try {
+      await _reloadLocal(generation);
+    } catch (_) {}
+  }
+
+  Future<void> _reloadLocal(int generation) async {
+    final fresh = await widget.gateway.getStatus();
+    await widget.onChanged();
+    if (!mounted || generation != _saveGeneration) return;
+    final hadPendingWhitelist = _hasPendingWhitelistChanges;
+    setState(() {
+      _snapshot = fresh;
+      _smsEnabled = fresh.smsEnabled;
+      _autoUnwatchOnScam = fresh.autoUnwatchOnScam;
+      _notificationInterval = fresh.notificationInterval;
+      _zaloEnabled = fresh.zaloEnabled;
+      _savedWhitelist = List<String>.unmodifiable(fresh.zaloWhitelist);
+      if (!hadPendingWhitelist) {
+        _whitelistController.text = fresh.zaloWhitelist.join(', ');
+      }
+    });
   }
 
   List<String> _parseWhitelist() {
@@ -59,6 +118,22 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
         .map((entry) => entry.trim())
         .where((entry) => entry.isNotEmpty)
         .toList(growable: false);
+  }
+
+  Future<void> _flushPendingWhitelistOnClose() async {
+    final targetWhitelist = _parseWhitelist();
+    try {
+      final saved = await widget.gateway.saveSettings(
+        smsEnabled: _smsEnabled,
+        zaloEnabled: _zaloEnabled,
+        zaloWhitelist: targetWhitelist,
+        autoUnwatchOnScam: _autoUnwatchOnScam,
+        notificationIntervalMinutes: _notificationInterval.minutes,
+      );
+      if (saved) {
+        await widget.onChanged();
+      }
+    } catch (_) {}
   }
 
   Future<void> _openNotificationListenerSettings() async {
@@ -81,44 +156,60 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
     }
   }
 
-  Future<void> _saveSettings() async {
-    if (_saving) return;
-    setState(() {
-      _saving = true;
-      _errorMessage = null;
-    });
+  Future<void> _persistSettings() async {
+    final generation = ++_saveGeneration;
+    final targetSmsEnabled = _smsEnabled;
+    final targetZaloEnabled = _zaloEnabled;
+    final targetWhitelist = _parseWhitelist();
+    final targetAutoUnwatch = _autoUnwatchOnScam;
+    final targetInterval = _notificationInterval;
+    if (mounted) {
+      setState(() {
+        _saving = true;
+        _errorMessage = null;
+      });
+    }
     try {
       final saved = await widget.gateway.saveSettings(
-        smsEnabled: _smsEnabled,
-        zaloEnabled: _zaloEnabled,
-        zaloWhitelist: _parseWhitelist(),
-        autoUnwatchOnScam: _autoUnwatchOnScam,
-        notificationIntervalMinutes: _notificationInterval.minutes,
+        smsEnabled: targetSmsEnabled,
+        zaloEnabled: targetZaloEnabled,
+        zaloWhitelist: targetWhitelist,
+        autoUnwatchOnScam: targetAutoUnwatch,
+        notificationIntervalMinutes: targetInterval.minutes,
       );
-      if (!mounted) return;
-      if (!saved) {
-        setState(() {
-          _errorMessage =
-              'Không thể lưu cài đặt phân tích tin nhắn. Vui lòng thử lại.';
-        });
+      if (!mounted) {
+        if (saved) {
+          await widget.onChanged();
+        }
         return;
       }
-      await widget.onChanged();
-      if (!mounted) return;
-      ScaffoldMessenger.maybeOf(context)
-        ?..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('Đã lưu cài đặt phân tích tin nhắn.')),
-        );
-      Navigator.of(context).pop();
+      if (!saved) {
+        if (generation == _saveGeneration) {
+          setState(() {
+            _smsEnabled = _snapshot.smsEnabled;
+            _autoUnwatchOnScam = _snapshot.autoUnwatchOnScam;
+            _notificationInterval = _snapshot.notificationInterval;
+            _zaloEnabled = _snapshot.zaloEnabled;
+            _errorMessage =
+                'Không thể lưu cài đặt phân tích tin nhắn. Vui lòng thử lại.';
+          });
+        }
+        return;
+      }
+      _savedWhitelist = List<String>.unmodifiable(targetWhitelist);
+      await _reloadLocal(generation);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _saveGeneration) return;
       setState(() {
+        _smsEnabled = _snapshot.smsEnabled;
+        _autoUnwatchOnScam = _snapshot.autoUnwatchOnScam;
+        _notificationInterval = _snapshot.notificationInterval;
+        _zaloEnabled = _snapshot.zaloEnabled;
         _errorMessage =
             'Không thể lưu cài đặt phân tích tin nhắn. Vui lòng thử lại.';
       });
     } finally {
-      if (mounted) {
+      if (mounted && generation == _saveGeneration) {
         setState(() => _saving = false);
       }
     }
@@ -140,13 +231,13 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
         final usePermSnapshot = permSnapshot != null && permSnapshot.supported;
         final smsOk = usePermSnapshot
             ? permSnapshot.sms.isGranted
-            : widget.initialSnapshot.smsPermissionGranted;
+            : _snapshot.smsPermissionGranted;
         final notifOk = usePermSnapshot
             ? permSnapshot.notifications.isGranted
-            : widget.initialSnapshot.notificationPermissionGranted;
+            : _snapshot.notificationPermissionGranted;
         final listenerOk = usePermSnapshot
             ? permSnapshot.notificationListener.isGranted
-            : widget.initialSnapshot.notificationListenerEnabled;
+            : _snapshot.notificationListenerEnabled;
         final whitelistCount = _parseWhitelist().length;
 
         return Padding(
@@ -194,7 +285,10 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                           value: _smsEnabled,
                           onChanged: _saving
                               ? null
-                              : (value) => setState(() => _smsEnabled = value),
+                              : (value) {
+                                  setState(() => _smsEnabled = value);
+                                  unawaited(_persistSettings());
+                                },
                         ),
                         Divider(height: 16, color: borderColor),
                         Padding(
@@ -233,9 +327,10 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                               SmsNotificationIntervalPicker(
                                 value: _notificationInterval,
                                 enabled: !_saving,
-                                onChanged: (next) => setState(
-                                  () => _notificationInterval = next,
-                                ),
+                                onChanged: (next) {
+                                  setState(() => _notificationInterval = next);
+                                  unawaited(_persistSettings());
+                                },
                               ),
                             ],
                           ),
@@ -261,8 +356,10 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                           value: _autoUnwatchOnScam,
                           onChanged: _saving
                               ? null
-                              : (value) =>
-                                    setState(() => _autoUnwatchOnScam = value),
+                              : (value) {
+                                  setState(() => _autoUnwatchOnScam = value);
+                                  unawaited(_persistSettings());
+                                },
                         ),
                         const SizedBox(height: 6),
                         Wrap(
@@ -370,10 +467,18 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                                 tooltip: 'Cài đặt danh sách bỏ qua',
                                 onPressed: _saving
                                     ? null
-                                    : () => setState(
-                                        () => _zaloWhitelistExpanded =
-                                            !_zaloWhitelistExpanded,
-                                      ),
+                                    : () {
+                                        final collapsing =
+                                            _zaloWhitelistExpanded;
+                                        setState(
+                                          () => _zaloWhitelistExpanded =
+                                              !_zaloWhitelistExpanded,
+                                        );
+                                        if (collapsing &&
+                                            _hasPendingWhitelistChanges) {
+                                          unawaited(_persistSettings());
+                                        }
+                                      },
                                 visualDensity: VisualDensity.compact,
                                 constraints: const BoxConstraints(
                                   minWidth: 36,
@@ -396,8 +501,10 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                                 value: _zaloEnabled,
                                 onChanged: _saving
                                     ? null
-                                    : (value) =>
-                                          setState(() => _zaloEnabled = value),
+                                    : (value) {
+                                        setState(() => _zaloEnabled = value);
+                                        unawaited(_persistSettings());
+                                      },
                               ),
                             ],
                           ),
@@ -419,6 +526,11 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                                     controller: _whitelistController,
                                     enabled: !_saving,
                                     onChanged: (_) => setState(() {}),
+                                    onSubmitted: (_) {
+                                      if (_hasPendingWhitelistChanges) {
+                                        unawaited(_persistSettings());
+                                      }
+                                    },
                                     decoration: InputDecoration(
                                       labelText:
                                           'Danh sách Zalo bỏ qua (phân cách bằng dấu phẩy)',
@@ -514,36 +626,6 @@ class _SmsWatcherSettingsSheetState extends State<SmsWatcherSettingsSheet> {
                     ),
                   ),
                 ],
-                const SizedBox(height: 16),
-                FilledButton(
-                  key: const Key('sms_settings_save_button'),
-                  onPressed: _saving ? null : _saveSettings,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: isDark
-                        ? const Color(0xFF9ACCFF)
-                        : AppTheme.navy,
-                    foregroundColor: isDark
-                        ? const Color(0xFF0B2545)
-                        : Colors.white,
-                    minimumSize: const Size.fromHeight(48),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                  child: _saving
-                      ? const SizedBox(
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2.2),
-                        )
-                      : const Text(
-                          'Lưu cài đặt',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                ),
               ],
             ),
           ),
