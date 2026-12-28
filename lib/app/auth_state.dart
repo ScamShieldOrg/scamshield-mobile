@@ -134,6 +134,7 @@ class AuthState extends ChangeNotifier {
 
     final ready = Completer<void>();
     var emittedCached = false;
+    String? cachedAccessToken;
     SessionRevalidationResult? revalidationResult;
 
     final restoreFuture = _authRepository.supportsOptimisticRestore
@@ -144,6 +145,7 @@ class AuthState extends ChangeNotifier {
                 return;
               }
               emittedCached = true;
+              cachedAccessToken = cached.accessToken;
               _session = cached;
               _status = AuthStatus.authenticated;
               _isInitializing = false;
@@ -162,6 +164,7 @@ class AuthState extends ChangeNotifier {
             return;
           }
           if (emittedCached) {
+            if (_session?.accessToken != cachedAccessToken) return;
             switch (revalidationResult) {
               case SessionRevalidationUpdated(:final session):
                 if (_session != null &&

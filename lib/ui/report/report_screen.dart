@@ -120,6 +120,7 @@ class ReportScreenState extends State<ReportScreen> {
                             widget.accessToken,
                         initialPhoneNumber: widget.initialPhoneNumber,
                         loadCallEvidence: widget.loadCallEvidence,
+                        embeddedInShell: widget.embeddedInShell,
                         onShowPrivacyNotice: () =>
                             showReportPrivacyNotice(context),
                       ),

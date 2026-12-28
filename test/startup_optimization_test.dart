@@ -423,6 +423,86 @@ void main() {
         expect((await storage.readSession())?.refreshToken, 'cached-refresh');
       },
     );
+
+    for (final staleStatus in [200, 401]) {
+      test(
+        'delayed startup revalidation ($staleStatus) does not overwrite credentials renewed meanwhile',
+        () async {
+          final gate = Completer<void>();
+          final refreshTokensUsed = <String?>[];
+          final storage = InMemorySessionStorageService();
+          await storage.saveSession(cachedSession);
+
+          http.Response profile() => http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {
+                'id': 7,
+                'username': 'member@test.vn',
+                'fullName': 'Cached Name',
+                'role': 'REGISTERED_USER',
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+
+          final authState = AuthState(
+            authRepository: AuthRepository(
+              storageService: storage,
+              apiService: AuthApiService(
+                baseUrl: 'http://localhost:8080/api',
+                client: MockClient((request) async {
+                  if (request.url.path.endsWith('/auth/refresh-token')) {
+                    refreshTokensUsed.add(request.headers['Cookie']);
+                    return http.Response(
+                      jsonEncode({
+                        'isSuccess': true,
+                        'data': {'accessToken': 'renewed-access'},
+                      }),
+                      200,
+                      headers: {
+                        'content-type': 'application/json; charset=utf-8',
+                        'set-cookie': 'refreshToken=renewed-refresh; Path=/',
+                      },
+                    );
+                  }
+                  if (request.headers['Authorization'] ==
+                      'Bearer cached-access') {
+                    await gate.future;
+                    return staleStatus == 200
+                        ? profile()
+                        : http.Response('{}', 401);
+                  }
+                  return profile();
+                }),
+              ),
+            ),
+          );
+          addTearDown(authState.dispose);
+
+          await authState.initialize();
+          expect(authState.session?.accessToken, 'cached-access');
+
+          final renewedToken = await authState.resolveAccessToken(
+            'cached-access',
+            rejected: true,
+          );
+          expect(renewedToken, 'renewed-access');
+
+          gate.complete();
+          await authState.pendingRevalidation;
+
+          final stored = await storage.readSession();
+          expect(stored?.accessToken, 'renewed-access');
+          expect(stored?.refreshToken, 'renewed-refresh');
+          expect(authState.status, AuthStatus.authenticated);
+          expect(authState.session?.accessToken, 'renewed-access');
+          expect(authState.session?.refreshToken, 'renewed-refresh');
+          expect(refreshTokensUsed, ['refreshToken=cached-refresh']);
+        },
+      );
+    }
   });
 
   group('ScamCheckCard deferred quota load', () {
@@ -1236,6 +1316,102 @@ void main() {
                   'data': [
                     {'code': 'IMPERSONATION', 'name': 'Giả danh'},
                   ],
+                }),
+                200,
+                headers: {'content-type': 'application/json; charset=utf-8'},
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {'remaining': 9, 'limit': 10, 'used': 1},
+              }),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        );
+      },
+    );
+
+    testWidgets(
+      'embedded ReportForm selects Kiểm tra instead of popping HomeScreen when session-expired dialog is cancelled',
+      (tester) async {
+        tester.view.physicalSize = const Size(400, 840);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final smsGateway = _CountingSmsGateway();
+        final callGateway = _StubCallGateway();
+        final tabController = MainTabController();
+        final authState =
+            AuthState(
+              authRepository: AuthRepository(
+                storageService: InMemorySessionStorageService(),
+              ),
+            )..setAuthenticatedSession(
+              const AuthSession(
+                accessToken: 'expired-member-token',
+                user: AuthUser(
+                  id: 7,
+                  username: 'member@test.vn',
+                  role: 'REGISTERED_USER',
+                ),
+                rememberMe: true,
+              ),
+            );
+        addTearDown(() {
+          smsGateway.dispose();
+          callGateway.dispose();
+          tabController.dispose();
+          authState.dispose();
+        });
+
+        await http.runWithClient(
+          () async {
+            await tester.pumpWidget(
+              MultiProvider(
+                providers: [
+                  ChangeNotifierProvider<AuthState>.value(value: authState),
+                  ChangeNotifierProvider<MainTabController>.value(
+                    value: tabController,
+                  ),
+                  Provider<SmsAnalysisGateway>.value(value: smsGateway),
+                  Provider<CallAnalysisGateway>.value(value: callGateway),
+                ],
+                child: const MaterialApp(home: HomeScreen()),
+              ),
+            );
+            await tester.pumpAndSettle();
+
+            await tester.tap(
+              find.descendant(
+                of: find.byType(ScamShieldNavigation),
+                matching: find.text('Báo cáo'),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(find.text('Phiên đăng nhập đã hết hạn'), findsOneWidget);
+
+            await tester.tap(find.text('Hủy'));
+            await tester.pumpAndSettle();
+
+            expect(find.byType(HomeScreen), findsOneWidget);
+            expect(tabController.currentTab, ScamShieldTab.check);
+          },
+          () => MockClient((request) async {
+            if (request.url.path.endsWith('/user/reports/categories')) {
+              return http.Response('{}', 401);
+            }
+            if (request.url.path.endsWith('/dashboard/filters')) {
+              return http.Response(
+                jsonEncode({
+                  'isSuccess': true,
+                  'data': {
+                    'regions': [
+                      {'code': 'HN', 'name': 'Hà Nội'},
+                    ],
+                  },
                 }),
                 200,
                 headers: {'content-type': 'application/json; charset=utf-8'},

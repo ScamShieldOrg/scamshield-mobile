@@ -266,12 +266,14 @@ class AuthRepository {
         accessToken: tokens.accessToken,
         refreshToken: tokens.refreshToken,
       );
-      if (epoch != _sessionEpoch) return null;
-      if (session.rememberMe &&
-          !await _saveSessionIfUnchanged(renewed, epoch)) {
-        return null;
-      }
-      return renewed;
+      var committed = false;
+      await _serializeStorage(() async {
+        if (epoch != _sessionEpoch) return;
+        _sessionEpoch++;
+        if (session.rememberMe) await _storageService.saveSession(renewed);
+        committed = true;
+      });
+      return committed ? renewed : null;
     } on ApiException catch (error) {
       if (!_isAuthRejection(error)) rethrow;
       await _clearSessionIfUnchanged(epoch);
