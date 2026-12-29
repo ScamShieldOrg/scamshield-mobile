@@ -350,6 +350,32 @@ void main() {
         expect(find.text('0/5'), findsOneWidget);
         expect(find.byType(ScamCheckResultCard), findsOneWidget);
         expect(find.text('Giả mạo ngân hàng (Phishing SMS)'), findsOneWidget);
+
+        // Submitted bubble copy button copies submitted text & shows SnackBar
+        final copied = <String>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+              if (call.method == 'Clipboard.setData') {
+                final args = call.arguments as Map<dynamic, dynamic>?;
+                final text = args?['text']?.toString();
+                if (text != null) copied.add(text);
+              }
+              return null;
+            });
+        addTearDown(() {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(SystemChannels.platform, null);
+        });
+
+        final copyBtn = find.byKey(
+          const Key('scam_check_copy_submitted_button'),
+        );
+        expect(copyBtn, findsOneWidget);
+        await tester.tap(copyBtn);
+        await tester.pumpAndSettle();
+        expect(copied, isNotEmpty);
+        expect(copied.single, contains('Vietcombank'));
+        expect(find.text('Đã sao chép nội dung.'), findsOneWidget);
       }, () => client);
     },
   );

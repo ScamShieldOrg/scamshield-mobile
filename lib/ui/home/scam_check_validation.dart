@@ -40,9 +40,9 @@ bool isScamCheckBankAccount(String input) =>
 
 enum ScamCheckType {
   text('Tin nhắn', 'Phân tích', 'MESSAGE'),
-  url('URL', 'Kiểm tra liên kết', 'URL'),
+  url('Đường dẫn', 'Kiểm tra liên kết', 'URL'),
   phone('Số điện thoại', 'Tra cứu số này', 'PHONE'),
-  bankAccount('Tài khoản ngân hàng', 'Tra cứu tài khoản', 'BANK_ACCOUNT');
+  bankAccount('Số tài khoản', 'Tra cứu tài khoản', 'BANK_ACCOUNT');
 
   const ScamCheckType(this.label, this.submitLabel, this.apiType);
 

@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../data/services/scam_check_service.dart';
 import '../shared/annotated_sensitive_text.dart';
@@ -7,11 +10,61 @@ import '../shared/tier2_analysis_panel.dart';
 import 'scam_check_phone_warning.dart';
 import 'scam_check_validation.dart';
 
+const Map<String, ({String name, String hotline})> _bankHotlines = {
+  'VIETCOMBANK': (name: 'Vietcombank', hotline: '1900 54 54 13'),
+  'BIDV': (name: 'BIDV', hotline: '1900 9247'),
+  'MB': (name: 'MB Bank', hotline: '1900 54 54 26'),
+  'TECHCOMBANK': (name: 'Techcombank', hotline: '1800 58 88 22'),
+  'AGRIBANK': (name: 'Agribank', hotline: '1900 55 88 18'),
+  'ACB': (name: 'ACB', hotline: '1900 54 54 86'),
+  'VPBANK': (name: 'VPBank', hotline: '1900 54 54 15'),
+};
+
+int? normalizeConfidencePercent(num? confidence) {
+  if (confidence == null ||
+      !confidence.isFinite ||
+      confidence < 0 ||
+      confidence > 100) {
+    return null;
+  }
+  final pct = confidence <= 1 ? (confidence * 100).round() : confidence.round();
+  return pct.clamp(0, 100);
+}
+
+({String name, String hotline})? _matchBankHotline({
+  required String? senderHeader,
+  required String? scamType,
+  required String rawExplanation,
+  required String? checkedMessage,
+}) {
+  final haystack =
+      '${senderHeader ?? ''} ${scamType ?? ''} $rawExplanation ${checkedMessage ?? ''}'
+          .toLowerCase();
+  if (haystack.contains('vcb') || haystack.contains('vietcombank')) {
+    return _bankHotlines['VIETCOMBANK'];
+  }
+  if (haystack.contains('bidv')) return _bankHotlines['BIDV'];
+  if (haystack.contains('techcombank') || haystack.contains('tcb')) {
+    return _bankHotlines['TECHCOMBANK'];
+  }
+  if (haystack.contains('mbbank') ||
+      RegExp(r'\bmb\b', caseSensitive: false).hasMatch(haystack)) {
+    return _bankHotlines['MB'];
+  }
+  if (haystack.contains('agribank')) return _bankHotlines['AGRIBANK'];
+  if (RegExp(r'\bacb\b', caseSensitive: false).hasMatch(haystack)) {
+    return _bankHotlines['ACB'];
+  }
+  if (haystack.contains('vpbank')) return _bankHotlines['VPBANK'];
+  return null;
+}
+
 class ScamCheckResultCard extends StatelessWidget {
   const ScamCheckResultCard({
     super.key,
     required this.result,
     required this.inputLabel,
+    this.inputType,
     this.checkedPhone,
     this.checkedMessage,
     this.isStale = false,
@@ -21,6 +74,7 @@ class ScamCheckResultCard extends StatelessWidget {
 
   final ScamCheckResult result;
   final String inputLabel;
+  final ScamCheckType? inputType;
   final String? checkedPhone;
   final String? checkedMessage;
   final bool isStale;
@@ -70,6 +124,31 @@ class ScamCheckResultCard extends StatelessWidget {
     final unknown = verdict == 'UNKNOWN';
     final isTrusted = isSafeRiskLevel(verdict);
     final isDangerous = isScamRiskLevel(verdict);
+    final isSuspicious = verdict == 'SUSPICIOUS';
+    final isAtRisk = isDangerous || isSuspicious;
+    final isCuratedOnly =
+        inputType == ScamCheckType.phone ||
+        inputType == ScamCheckType.bankAccount ||
+        (inputType == null &&
+            (inputLabel == 'Số điện thoại' ||
+                inputLabel == 'Số tài khoản' ||
+                inputLabel == 'Tài khoản ngân hàng'));
+    final isCommunitySignal = result.decidedByStage == 'COMMUNITY_SIGNAL';
+    final statusPillLabel = switch (verdict) {
+      'SCAM_RISK' || 'DANGEROUS' => 'Nguy cơ cao · Dừng lại',
+      'SUSPICIOUS' => 'Đáng ngờ · Cần kiểm chứng',
+      'LOW_RISK' || 'SAFE' => 'An toàn · Rủi ro thấp',
+      _ => 'Chưa đủ căn cứ',
+    };
+    final riskZoneLabel = switch (verdict) {
+      'SCAM_RISK' || 'DANGEROUS' => 'Rủi ro cao',
+      'SUSPICIOUS' => 'Cần cảnh giác',
+      'LOW_RISK' || 'SAFE' => 'Rủi ro thấp',
+      _ => 'Chưa đủ căn cứ',
+    };
+    final confidencePct = unknown
+        ? null
+        : normalizeConfidencePercent(result.confidence);
     final action = redBlacklist ? onAppeal : onReport;
     final primary =
         redBlacklist ||
@@ -230,6 +309,9 @@ class ScamCheckResultCard extends StatelessWidget {
       matched: matched,
       redBlacklist: redBlacklist,
       isDirectoryWhitelist: isDirectoryWhitelist,
+      isCommunitySignal: isCommunitySignal,
+      isCuratedOnly: isCuratedOnly,
+      brandIdentity: resolvedTier2?.brandIdentity,
       allUrls: allUrls,
       isOfficialUrl: isOfficialUrl,
       allPhones: allPhones,
@@ -243,6 +325,55 @@ class ScamCheckResultCard extends StatelessWidget {
       technicalSummary: technicalSummary,
       rawExplanation: rawExplanation,
     );
+
+    final matchedBankHotline = !isCuratedOnly && isAtRisk
+        ? _matchBankHotline(
+            senderHeader: resolvedTier2?.brandIdentity?.senderHeader,
+            scamType: scamType,
+            rawExplanation: rawExplanation,
+            checkedMessage: message,
+          )
+        : null;
+
+    final provenanceStage = (result.decidedByStage ?? '').toUpperCase();
+    final isTier2Provenance =
+        panelData.isTier2Council ||
+        panelData.tierExecuted == 2 ||
+        panelData.executionProvenance == 'TIER2_FORENSIC_COUNCIL';
+    final provenanceLabel = isTier2Provenance
+        ? 'Chuyên gia AI đa chiều'
+        : (isCuratedOnly ||
+              provenanceStage == 'BLACKLIST' ||
+              provenanceStage == 'WHITELIST' ||
+              provenanceStage == 'COMMUNITY_SIGNAL')
+        ? 'Tra cứu tài nguyên'
+        : unknown
+        ? 'Thận trọng'
+        : 'Phân tích nhanh';
+    final provenanceIcon = isTier2Provenance
+        ? Icons.balance_rounded
+        : unknown
+        ? Icons.warning_amber_rounded
+        : Icons.bolt_rounded;
+    final provenanceElapsedMs =
+        panelData.elapsedMs ?? result.technical?.elapsedMs;
+    final cacheBadgeLabel = provenanceStage == 'CACHE_TIER2'
+        ? 'AI chuyên gia đã kiểm tra'
+        : provenanceStage.startsWith('CACHE')
+        ? 'Kết quả bộ nhớ đệm'
+        : null;
+
+    String buildShareSummary() {
+      final lines = <String>[
+        '[ScamShield] Kết quả kiểm tra ($inputLabel): $title',
+        if (scamType != null) 'Phân loại: $scamType',
+        if (score != null) 'Điểm rủi ro: ${score.round()}/100 ($riskZoneLabel)',
+        if (confidencePct != null) 'Độ tin cậy AI: $confidencePct%',
+        if (explanation.isNotEmpty) 'Nhận định: $explanation',
+        if (steps.isNotEmpty) 'Khuyến nghị: ${steps.first}',
+      ];
+      return lines.join('\n');
+    }
 
     final header = Color.alphaBlend(
       accent.withValues(alpha: 0.09),
@@ -307,22 +438,29 @@ class ScamCheckResultCard extends StatelessWidget {
                     ],
                   ),
                 ),
+              _ProvenanceStrip(
+                label: provenanceLabel,
+                icon: provenanceIcon,
+                elapsedMs: provenanceElapsedMs,
+                cacheBadgeLabel: cacheBadgeLabel,
+                isTier2: isTier2Provenance,
+              ),
               ColoredBox(
                 color: header,
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
                           Container(
-                            padding: const EdgeInsets.all(8),
+                            padding: const EdgeInsets.all(6),
                             decoration: BoxDecoration(
                               color: accent.withValues(alpha: 0.13),
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(9),
                             ),
-                            child: Icon(icon, color: accent, size: 20),
+                            child: Icon(icon, color: accent, size: 18),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -335,41 +473,112 @@ class ScamCheckResultCard extends StatelessWidget {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 6),
                       Text(
                         title,
                         style: theme.textTheme.titleLarge?.copyWith(
                           color: colors.onSurface,
                           fontWeight: FontWeight.w800,
-                          height: 1.18,
+                          height: 1.15,
                         ),
                       ),
-                      if (scamType != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          scamType,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: headerAccent,
-                            height: 1.35,
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            key: const Key('scam_check_status_pill'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.3),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: accent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    statusPillLabel,
+                                    style: theme.textTheme.labelMedium
+                                        ?.copyWith(
+                                          color: accent,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                      ],
+                          if (scamType != null)
+                            Container(
+                              key: const Key('scam_check_scam_type_badge'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colors.surface,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: colors.outlineVariant,
+                                ),
+                              ),
+                              child: Text(
+                                scamType,
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: colors.onSurface,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
               ),
-              if (score != null)
+              if (score != null || confidencePct != null)
                 Padding(
                   padding: EdgeInsets.fromLTRB(16, 12, 16, hasDetails ? 0 : 16),
-                  child: _RiskScore(score: score, accent: accent),
+                  child: _DualMetricsSection(
+                    score: score,
+                    riskZoneLabel: riskZoneLabel,
+                    confidencePct: confidencePct,
+                    accent: accent,
+                  ),
+                ),
+              if (matchedBankHotline != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: _BankEmergencyHotlineCard(
+                    bankName: matchedBankHotline.name,
+                    hotline: matchedBankHotline.hotline,
+                  ),
                 ),
               if (hasDetails)
                 Padding(
                   padding: EdgeInsets.fromLTRB(
-                    16,
-                    16,
-                    16,
-                    action != null ? 0 : 16,
+                    14,
+                    10,
+                    14,
+                    action != null ? 0 : 10,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -435,7 +644,7 @@ class ScamCheckResultCard extends StatelessWidget {
                               in redBlacklist
                                   ? explanation.split('\n')
                                   : [explanation]) ...[
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 5),
                             _PlainParagraph(
                               text: paragraph,
                               style: theme.textTheme.bodyMedium,
@@ -471,16 +680,29 @@ class ScamCheckResultCard extends StatelessWidget {
                     ],
                   ),
                 ),
-              if (action != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                  child: _ResultFollowUp(
-                    appeal: redBlacklist,
-                    showHint: redBlacklist || unknown,
-                    primary: primary,
-                    onPressed: action,
-                  ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                child: _ResultFollowUp(
+                  appeal: redBlacklist,
+                  showHint: action != null && (redBlacklist || unknown),
+                  primary: primary,
+                  onPressed: action,
+                  onCopySummary: () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: buildShareSummary()),
+                    );
+                    if (!context.mounted) return;
+                    final messenger = ScaffoldMessenger.maybeOf(context);
+                    messenger
+                      ?..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        const SnackBar(
+                          content: Text('Đã sao chép tóm tắt kết quả.'),
+                        ),
+                      );
+                  },
                 ),
+              ),
             ],
           ),
         ),
@@ -531,7 +753,14 @@ class ScamCheckResultCard extends StatelessWidget {
       tierExecuted: specialists.isNotEmpty ? 2 : 1,
       leadModel: technical?.model ?? 'ScamShield Core',
       elapsedMs: technical?.elapsedMs,
-      consensusRatio: technical?.consensus,
+      consensusRatio:
+          computeSpecialistConsensus(
+            specialists,
+            technical?.aiVerdict ?? verdict,
+          ) ??
+          (technical?.consensus != null && !technical!.consensus!.contains('%')
+              ? technical.consensus
+              : null),
       aiVerdict: technical?.aiVerdict ?? verdict,
       finalSynthesis: technical?.synthesis,
       specialists: specialists,
@@ -546,6 +775,9 @@ class ScamCheckResultCard extends StatelessWidget {
     required ({String type, String value})? matched,
     required bool redBlacklist,
     required bool isDirectoryWhitelist,
+    required bool isCommunitySignal,
+    required bool isCuratedOnly,
+    required BrandIdentitySignal? brandIdentity,
     required List<String> allUrls,
     required bool isOfficialUrl,
     required List<String> allPhones,
@@ -588,23 +820,31 @@ class ScamCheckResultCard extends StatelessWidget {
             ? 'Trùng khớp danh sách cảnh báo (${matched.value}).'
             : isDirectoryWhitelist
             ? 'Trùng khớp tài nguyên tổ chức / ngân hàng chính thức đã xác minh.'
+            : isCommunitySignal
+            ? 'Chưa nằm trong Blacklist xác minh, nhưng có phản ánh tham khảo từ nguồn cộng đồng (chưa xác minh).'
             : matched != null
             ? matched.value
+            : isCuratedOnly
+            ? 'Chưa có trong danh sách cảnh báo lẫn tài nguyên xác minh (loại này chỉ tra cứu tài nguyên, không dùng AI).'
             : 'Chưa nằm trong danh sách đen quốc gia và không thuộc tài nguyên cổng chính thức.',
         dotTone: redBlacklist
             ? Tier2SignalDotTone.danger
             : isDirectoryWhitelist
             ? Tier2SignalDotTone.safe
+            : isCommunitySignal
+            ? Tier2SignalDotTone.warning
             : Tier2SignalDotTone.neutral,
         statusBadge: redBlacklist
             ? 'Cảnh báo'
             : isDirectoryWhitelist
             ? 'Đã xác minh'
+            : isCommunitySignal
+            ? 'Cảnh báo cộng đồng'
             : matched != null
             ? 'Có đối tượng khớp'
             : 'Chưa ghi nhận',
       ),
-      if (allUrls.isNotEmpty || allPhones.isNotEmpty)
+      if (!isCuratedOnly && (allUrls.isNotEmpty || allPhones.isNotEmpty))
         Tier2SignalItem(
           title: 'Liên kết & số điện thoại trích xuất',
           description: '',
@@ -720,115 +960,530 @@ class ScamCheckResultCard extends StatelessWidget {
             ],
           ),
         ),
-      Tier2SignalItem(
-        title: 'Phân tích ngữ cảnh & ngôn ngữ AI',
-        description: aiDescription,
-        dotTone: isDangerous
-            ? Tier2SignalDotTone.danger
-            : verdict == 'SUSPICIOUS'
-            ? Tier2SignalDotTone.warning
-            : isTrusted
-            ? Tier2SignalDotTone.safe
-            : Tier2SignalDotTone.neutral,
-        statusBadge: score == null ? null : '${score.round()}/100',
-        badgeTone: Tier2SignalDotTone.neutral,
-        extraWidget: allUrgencyKeywords.isEmpty
-            ? null
-            : Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final kw in allUrgencyKeywords)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: roseBg,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        '“$kw”',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: roseFg,
+      if (!isCuratedOnly)
+        Tier2SignalItem(
+          title: 'Phân tích ngữ cảnh & ngôn ngữ AI',
+          description: aiDescription,
+          dotTone: isDangerous
+              ? Tier2SignalDotTone.danger
+              : verdict == 'SUSPICIOUS'
+              ? Tier2SignalDotTone.warning
+              : isTrusted
+              ? Tier2SignalDotTone.safe
+              : Tier2SignalDotTone.neutral,
+          statusBadge: score == null ? null : '${score.round()}/100',
+          badgeTone: Tier2SignalDotTone.neutral,
+          extraWidget: allUrgencyKeywords.isEmpty
+              ? null
+              : Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final kw in allUrgencyKeywords)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: roseBg,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '“$kw”',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: roseFg,
+                          ),
                         ),
                       ),
-                    ),
-                ],
-              ),
-      ),
+                  ],
+                ),
+        ),
+      if (!isCuratedOnly && brandIdentity != null)
+        Tier2SignalItem(
+          title: brandIdentity.senderHeader != null
+              ? '${brandIdentity.isRegisteredBrandname ? 'Đầu số thương hiệu' : 'Số gửi chưa định danh'} (${brandIdentity.senderHeader})'
+              : (brandIdentity.isRegisteredBrandname
+                    ? 'Đầu số thương hiệu'
+                    : 'Số gửi chưa định danh'),
+          description: brandIdentity.isRegisteredBrandname
+              ? 'Đầu số đã được nhà mạng tại Việt Nam định danh chính thức.'
+              : 'Không phải đầu số thương hiệu chính thức của ngân hàng hay cơ quan nhà nước.',
+          dotTone: brandIdentity.isRegisteredBrandname
+              ? Tier2SignalDotTone.safe
+              : Tier2SignalDotTone.warning,
+          statusBadge: brandIdentity.isRegisteredBrandname
+              ? 'Đã định danh'
+              : 'Chưa định danh',
+        ),
     ];
   }
 }
 
-class _RiskScore extends StatelessWidget {
-  const _RiskScore({required this.score, required this.accent});
+class _ProvenanceStrip extends StatelessWidget {
+  const _ProvenanceStrip({
+    required this.label,
+    required this.icon,
+    required this.elapsedMs,
+    required this.cacheBadgeLabel,
+    required this.isTier2,
+  });
 
-  final num score;
+  final String label;
+  final IconData icon;
+  final int? elapsedMs;
+  final String? cacheBadgeLabel;
+  final bool isTier2;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final iconColor = isTier2
+        ? (isDark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7))
+        : (isDark ? const Color(0xFFFBBF24) : const Color(0xFFD97706));
+
+    return Container(
+      key: const Key('scam_check_provenance_strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        border: Border(bottom: BorderSide(color: colors.outlineVariant)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 14, color: iconColor),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurface,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (cacheBadgeLabel != null)
+                  Container(
+                    key: const Key('scam_check_cache_badge'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0x296366F1)
+                          : const Color(0x1A6366F1),
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(
+                        color: isDark
+                            ? const Color(0x4D818CF8)
+                            : const Color(0x406366F1),
+                      ),
+                    ),
+                    child: Text(
+                      cacheBadgeLabel!,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: isDark
+                            ? const Color(0xFFC7D2FE)
+                            : const Color(0xFF3730A3),
+                        fontWeight: FontWeight.w600,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (elapsedMs != null && elapsedMs! > 0) ...[
+            const SizedBox(width: 8),
+            Text(
+              '~${elapsedMs}ms',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+                fontFamily: 'monospace',
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DualMetricsSection extends StatelessWidget {
+  const _DualMetricsSection({
+    required this.score,
+    required this.riskZoneLabel,
+    required this.confidencePct,
+    required this.accent,
+  });
+
+  final num? score;
+  final String riskZoneLabel;
+  final int? confidencePct;
   final Color accent;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    return Semantics(
-      label: 'Điểm rủi ro',
-      value: '${score.round()} trên 100',
-      excludeSemantics: true,
+    final isDark = theme.brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      decoration: BoxDecoration(
+        color: isDark
+            ? colors.surfaceContainerLow
+            : colors.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: colors.outlineVariant.withValues(alpha: isDark ? 0.55 : 0.7),
+        ),
+      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 2,
-            children: [
-              Text('Điểm rủi ro', style: theme.textTheme.titleSmall),
-              Text.rich(
+          if (score != null)
+            _RiskScore(score: score!, zoneLabel: riskZoneLabel, accent: accent),
+          if (confidencePct != null) ...[
+            if (score != null) const SizedBox(height: 10),
+            Container(
+              key: const Key('scam_check_confidence_pill'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+              decoration: BoxDecoration(
+                color: colors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: colors.outlineVariant),
+              ),
+              child: Text.rich(
                 TextSpan(
-                  text: '${score.round()}',
                   children: [
                     TextSpan(
-                      text: ' / 100',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: colors.onSurfaceVariant,
+                      text: 'Độ tin cậy AI: ',
+                      style: TextStyle(color: colors.onSurfaceVariant),
+                    ),
+                    TextSpan(
+                      text: '$confidencePct%',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: colors.onSurface,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
                   ],
                 ),
-                style: theme.textTheme.headlineSmall?.copyWith(
-                  color: accent,
-                  fontWeight: FontWeight.w800,
-                ),
+                style: theme.textTheme.labelMedium,
               ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              for (var segment = 0; segment < 5; segment++) ...[
-                if (segment > 0) const SizedBox(width: 4),
-                Expanded(
-                  child: LinearProgressIndicator(
-                    value: ((score - 20 * segment) / 20).clamp(0.0, 1.0),
-                    minHeight: 5,
-                    color: accent,
-                    backgroundColor: colors.outlineVariant,
-                    borderRadius: BorderRadius.circular(5),
-                    stopIndicatorRadius: 0,
-                    trackGap: 0,
-                  ),
-                ),
-              ],
-            ],
-          ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Điểm rủi ro: mức độ nguy hiểm · Độ tin cậy AI: mức chắc chắn của kết luận',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
+                fontSize: 11.5,
+                height: 1.35,
+              ),
+            ),
+          ],
         ],
       ),
     );
+  }
+}
+
+class _BankEmergencyHotlineCard extends StatelessWidget {
+  const _BankEmergencyHotlineCard({
+    required this.bankName,
+    required this.hotline,
+  });
+
+  final String bankName;
+  final String hotline;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final bg = isDark ? const Color(0x2BF43F5E) : const Color(0x14E11D48);
+    final border = isDark ? const Color(0x55FB7185) : const Color(0x45E11D48);
+    final fg = isDark ? const Color(0xFFFECDD3) : const Color(0xFF9F1239);
+
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        key: const Key('scam_check_bank_hotline_button'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: () async {
+          await Clipboard.setData(ClipboardData(text: hotline));
+          if (!context.mounted) return;
+          final messenger = ScaffoldMessenger.maybeOf(context);
+          messenger
+            ?..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text('Đã sao chép tổng đài $bankName: $hotline'),
+              ),
+            );
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: border),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.phone_in_talk_rounded, size: 18, color: fg),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Tổng đài chính thức $bankName',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: fg,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      hotline,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: fg,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w800,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(Icons.copy_rounded, size: 16, color: fg),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RiskScore extends StatelessWidget {
+  const _RiskScore({
+    required this.score,
+    required this.zoneLabel,
+    required this.accent,
+  });
+
+  final num score;
+  final String zoneLabel;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final clampedScore = score.clamp(0, 100).round();
+    final targetRatio = (clampedScore / 100.0).clamp(0.03, 1.0);
+    final disableAnimations =
+        MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final trackColor = isDark
+        ? colors.outlineVariant.withValues(alpha: 0.45)
+        : colors.outlineVariant.withValues(alpha: 0.55);
+
+    return Semantics(
+      label: 'Điểm rủi ro',
+      value: '$clampedScore trên 100 · $zoneLabel',
+      excludeSemantics: true,
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: disableAnimations ? 1.0 : 0.0, end: 1.0),
+        duration: disableAnimations
+            ? Duration.zero
+            : const Duration(milliseconds: 560),
+        curve: Curves.easeOutCubic,
+        builder: (context, t, _) {
+          final currentRatio = (targetRatio * t).clamp(0.0, 1.0);
+          final displayScore = (clampedScore * t).round();
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 152,
+                height: 86,
+                child: Stack(
+                  alignment: Alignment.bottomCenter,
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned(
+                      top: 2,
+                      child: IgnorePointer(
+                        child: Container(
+                          width: 132,
+                          height: 82,
+                          decoration: BoxDecoration(
+                            gradient: RadialGradient(
+                              colors: [
+                                accent.withValues(alpha: isDark ? 0.22 : 0.14),
+                                accent.withValues(alpha: 0.0),
+                              ],
+                              stops: const [0.0, 0.72],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    CustomPaint(
+                      key: const Key('scam_check_risk_arc_gauge'),
+                      size: const Size(152, 86),
+                      painter: _RiskArcGaugePainter(
+                        ratio: currentRatio,
+                        activeColor: accent,
+                        trackColor: trackColor,
+                        strokeWidth: 9.0,
+                      ),
+                    ),
+                    Positioned(
+                      bottom: 4,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Text(
+                            '$displayScore',
+                            style: theme.textTheme.headlineMedium?.copyWith(
+                              color: accent,
+                              fontWeight: FontWeight.w800,
+                              height: 1.0,
+                              letterSpacing: -0.8,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Text(
+                            '/100',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: colors.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: 'Điểm rủi ro · ',
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    TextSpan(
+                      text: zoneLabel,
+                      style: TextStyle(
+                        color: accent,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                textAlign: TextAlign.center,
+                style: theme.textTheme.labelLarge,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _RiskArcGaugePainter extends CustomPainter {
+  const _RiskArcGaugePainter({
+    required this.ratio,
+    required this.activeColor,
+    required this.trackColor,
+    required this.strokeWidth,
+  });
+
+  final double ratio;
+  final Color activeColor;
+  final Color trackColor;
+  final double strokeWidth;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final radius = math.min(
+      (size.width - strokeWidth) / 2,
+      size.height - strokeWidth,
+    );
+    final center = Offset(size.width / 2, size.height - strokeWidth / 2 - 2);
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    final trackPaint = Paint()
+      ..color = trackColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..isAntiAlias = true;
+
+    canvas.drawArc(rect, math.pi, math.pi, false, trackPaint);
+
+    if (ratio > 0) {
+      final activePaint = Paint()
+        ..color = activeColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round
+        ..isAntiAlias = true;
+      canvas.drawArc(
+        rect,
+        math.pi,
+        math.pi * ratio.clamp(0.0, 1.0),
+        false,
+        activePaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RiskArcGaugePainter oldDelegate) {
+    return oldDelegate.ratio != ratio ||
+        oldDelegate.activeColor != activeColor ||
+        oldDelegate.trackColor != trackColor ||
+        oldDelegate.strokeWidth != strokeWidth;
   }
 }
 
@@ -871,7 +1526,7 @@ class _PlainParagraph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cleaned = text.replaceAll('**', '').trim();
-    return Text(cleaned, style: style?.copyWith(height: 1.45));
+    return Text(cleaned, style: style?.copyWith(height: 1.36));
   }
 }
 
@@ -881,12 +1536,14 @@ class _ResultFollowUp extends StatelessWidget {
     required this.showHint,
     required this.primary,
     required this.onPressed,
+    required this.onCopySummary,
   });
 
   final bool appeal;
   final bool showHint;
   final bool primary;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
+  final VoidCallback onCopySummary;
 
   @override
   Widget build(BuildContext context) {
@@ -897,23 +1554,54 @@ class _ResultFollowUp extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 12),
-        if (primary)
-          FilledButton.icon(
-            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-            onPressed: onPressed,
-            icon: icon,
-            label: Text(label),
+        const SizedBox(height: 6),
+        if (onPressed != null)
+          Row(
+            children: [
+              Expanded(
+                child: primary
+                    ? FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                        ),
+                        onPressed: onPressed,
+                        icon: icon,
+                        label: Text(label),
+                      )
+                    : OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                        ),
+                        onPressed: onPressed,
+                        icon: icon,
+                        label: Text(label),
+                      ),
+              ),
+              const SizedBox(width: 8),
+              Tooltip(
+                message: 'Sao chép tóm tắt',
+                child: OutlinedButton(
+                  key: const Key('scam_check_share_summary_button'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(40, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: onCopySummary,
+                  child: const Icon(Icons.share_outlined, size: 18),
+                ),
+              ),
+            ],
           )
         else
           OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
-            onPressed: onPressed,
-            icon: icon,
-            label: Text(label),
+            key: const Key('scam_check_share_summary_button'),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40)),
+            onPressed: onCopySummary,
+            icon: const Icon(Icons.share_outlined, size: 18),
+            label: const Text('Sao chép tóm tắt'),
           ),
         if (showHint) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
           DecoratedBox(
             decoration: BoxDecoration(
               color: colors.surfaceContainerLow,
@@ -921,7 +1609,7 @@ class _ResultFollowUp extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -944,7 +1632,7 @@ class _ResultFollowUp extends StatelessWidget {
                           ),
                         ],
                       ),
-                      style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
+                      style: theme.textTheme.bodySmall?.copyWith(height: 1.32),
                     ),
                   ),
                 ],

@@ -277,7 +277,7 @@ void main() {
         expect(data.isTier2Council, isTrue);
         expect(data.scanId, 'SC-20261212-ABC123');
         expect(data.leadModel, 'ForensicCouncil-v1.1 (EarlyExit)');
-        expect(data.consensusRatio, '3/3');
+        expect(data.consensusRatio, '1/3 chuyên gia đồng thuận');
         expect(data.elapsedMs, 1450);
 
         expect(data.specialists.length, 3);
@@ -337,7 +337,7 @@ void main() {
         );
 
         expect(data.isTier2Council, isTrue);
-        expect(data.consensusRatio, '0.0%');
+        expect(data.consensusRatio, '2/2 chuyên gia đồng thuận');
         expect(data.leadModel, contains('Early-Exit'));
         expect(data.elapsedMs, 680);
         expect(data.specialists.length, 2);
@@ -491,7 +491,7 @@ void main() {
           find.text('Chuyên gia AI · Tín hiệu · Kỹ thuật'),
           findsOneWidget,
         );
-        expect(find.text('3/3'), findsOneWidget);
+        expect(find.text('1/3 chuyên gia đồng thuận'), findsOneWidget);
         expect(find.text('Chuyên gia AI'), findsNothing);
         expect(find.text('Tín hiệu'), findsNothing);
         expect(find.text('Kỹ thuật'), findsNothing);
@@ -506,11 +506,13 @@ void main() {
         expect(find.text('Chuyên gia AI'), findsOneWidget);
         expect(find.text('Tín hiệu'), findsOneWidget);
         expect(find.text('Kỹ thuật'), findsOneWidget);
-        expect(find.text('3/3'), findsOneWidget);
+        expect(find.text('1/3 chuyên gia đồng thuận'), findsOneWidget);
 
         expect(find.text('Cảnh báo lừa đảo'), findsOneWidget);
         expect(find.text('Đáng ngờ'), findsOneWidget);
         expect(find.text('Góc nhìn giảm nhẹ'), findsOneWidget);
+        expect(find.text('gpt-6.1-sol'), findsOneWidget);
+        expect(find.text('gemini-3.5-flash'), findsNWidgets(2));
 
         expect(
           find.textContaining('dấu hiệu chiếm đoạt dòng tiền'),
@@ -540,6 +542,8 @@ void main() {
         expect(find.text('1200 ms'), findsOneWidget);
         expect(find.text('SC-20261212-ABC123'), findsOneWidget);
         expect(find.text('Toàn văn tổng hợp AI'), findsOneWidget);
+        expect(find.text('Điểm rủi ro AI: 95.0/100'), findsOneWidget);
+        expect(find.textContaining('Tỷ lệ đồng thuận'), findsNothing);
         expect(find.textContaining('**', findRichText: true), findsNothing);
 
         await tester.tap(find.text('Chi tiết phân tích'));
@@ -549,7 +553,69 @@ void main() {
         expect(find.text('Tín hiệu'), findsNothing);
         expect(find.text('Kỹ thuật'), findsNothing);
         expect(find.text('Mô hình thực thi'), findsNothing);
-        expect(find.text('3/3'), findsOneWidget);
+        expect(find.text('1/3 chuyên gia đồng thuận'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'renders brand_identity, visobert_token_attribution, and new Điểm rủi ro tổng hợp format in Technical tab',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(360, 780));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final payload = _canonicalScamAiDetails();
+        (payload['councilDeliberation']
+                as Map<String, dynamic>)['final_synthesis'] =
+            '**Kết luận Đánh Giá Đa Chiều Từ AI:** NGUY CƠ LỪA ĐẢO CAO.\n'
+            'Điểm rủi ro tổng hợp: 88.5/100.\n'
+            '- **Chuyên gia AI Pháp Y Tài Chính & Dòng Tiền (gpt-6.1-sol)**: Có yêu cầu chuyển khoản bất thường.';
+        final features = Map<String, dynamic>.from(
+          payload['deterministicFeatures'] as Map,
+        );
+        features['brand_identity'] = {
+          'sender_header': '0912345678',
+          'is_registered_brandname': false,
+        };
+        features['visobert_token_attribution'] = [
+          {'token': 'chuyển khoản', 'weight': 0.42},
+          {'token': 'mã OTP', 'weight': 0.31},
+        ];
+        payload['deterministicFeatures'] = features;
+
+        final data = Tier2AnalysisData.fromAiDetailsMap(
+          payload,
+          elapsedMs: 900,
+        );
+        expect(data.brandIdentity?.senderHeader, '0912345678');
+        expect(data.brandIdentity?.isRegisteredBrandname, isFalse);
+        expect(data.tokenAttributions.length, 2);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(12),
+                child: Tier2EvidenceCard(data: data, initiallyExpanded: true),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Kỹ thuật'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Điểm rủi ro AI: 88.5/100'), findsOneWidget);
+        expect(find.text('Định danh nguồn gửi (Brandname)'), findsOneWidget);
+        expect(find.text('Số gửi chưa định danh (0912345678)'), findsOneWidget);
+        expect(
+          find.text('Trọng số từ khóa (ViSoBERT Attention)'),
+          findsOneWidget,
+        );
+        expect(find.text('“chuyển khoản”'), findsOneWidget);
+        expect(find.text('+0.42'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
@@ -786,7 +852,10 @@ void main() {
             expect(result.tier2Analysis!.isTier2Council, isTrue);
             expect(result.tier2Analysis!.specialists.length, 3);
             expect(result.tier2Analysis!.sensitiveHighlights.length, 2);
-            expect(result.tier2Analysis!.consensusRatio, '3/3');
+            expect(
+              result.tier2Analysis!.consensusRatio,
+              '1/3 chuyên gia đồng thuận',
+            );
           },
           () => MockClient(
             (_) async => http.Response.bytes(

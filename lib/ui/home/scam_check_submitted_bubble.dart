@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'scam_check_validation.dart';
 import 'scam_check_web_theme.dart';
@@ -77,7 +78,32 @@ class ScamCheckSubmittedBubble extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 4),
+              if (content.trim().isNotEmpty)
+                Tooltip(
+                  message: 'Sao chép nội dung',
+                  child: IconButton(
+                    key: const Key('scam_check_copy_submitted_button'),
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: content.trim()),
+                      );
+                      if (!context.mounted) return;
+                      final messenger = ScaffoldMessenger.maybeOf(context);
+                      messenger
+                        ?..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          const SnackBar(
+                            content: Text('Đã sao chép nội dung.'),
+                          ),
+                        );
+                    },
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 17,
+                    color: ScamCheckWebTheme.mutedInk(isDark),
+                    icon: const Icon(Icons.copy_rounded),
+                  ),
+                ),
               TextButton.icon(
                 key: const Key('scam_check_reset_button'),
                 onPressed: isLoading ? null : onReset,

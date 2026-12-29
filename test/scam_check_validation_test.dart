@@ -76,7 +76,7 @@ void main() {
 
         await tester.tap(find.byKey(const Key('scam_check_mode_selector')));
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Tài khoản ngân hàng').last);
+        await tester.tap(find.text('Số tài khoản').last);
         await tester.pumpAndSettle();
         expect(
           tester.widget<TextFormField>(field).controller!.text,
@@ -98,7 +98,7 @@ void main() {
           tester.widget<TextFormField>(field).controller!.text,
           'https://example.vn',
         );
-        expect(find.byTooltip('Tự nhận diện: URL'), findsOneWidget);
+        expect(find.byTooltip('Tự nhận diện: Đường dẫn'), findsOneWidget);
         expect(submissions, isEmpty);
         final submit = find.byKey(const Key('scam_check_submit_button'));
         await tester.ensureVisible(submit);
@@ -136,6 +136,85 @@ void main() {
       }),
     );
   });
+
+  testWidgets(
+    'preserves per-type drafts when switching between manual input types',
+    (tester) async {
+      const storage = MethodChannel('scamshield/guest_session');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        storage,
+        (_) async => null,
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          storage,
+          null,
+        ),
+      );
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(child: ScamCheckCard()),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final field = find.byType(TextFormField);
+
+          // Select Tin nhắn and type draft
+          await tester.tap(find.byKey(const Key('scam_check_mode_selector')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Tin nhắn').last);
+          await tester.pumpAndSettle();
+          await tester.enterText(field, 'Tin nhắn thử nghiệm cần giữ lại');
+          await tester.pumpAndSettle();
+
+          // Switch to Đường dẫn -> starts empty, enter URL draft
+          await tester.tap(find.byKey(const Key('scam_check_mode_selector')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Đường dẫn').last);
+          await tester.pumpAndSettle();
+          expect(tester.widget<TextFormField>(field).controller!.text, isEmpty);
+          await tester.enterText(field, 'https://example.vn');
+          await tester.pumpAndSettle();
+
+          // Switch back to Tin nhắn -> restores SMS draft
+          await tester.tap(find.byKey(const Key('scam_check_mode_selector')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Tin nhắn').last);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<TextFormField>(field).controller!.text,
+            'Tin nhắn thử nghiệm cần giữ lại',
+          );
+
+          // Switch back to Đường dẫn -> restores URL draft
+          await tester.tap(find.byKey(const Key('scam_check_mode_selector')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Đường dẫn').last);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<TextFormField>(field).controller!.text,
+            'https://example.vn',
+          );
+        },
+        () => MockClient((request) async {
+          if (request.url.path.endsWith('/guest/sessions')) {
+            return http.Response(
+              '{"isSuccess":true,"data":{"sessionToken":"guest"}}',
+              200,
+            );
+          }
+          return http.Response(
+            '{"isSuccess":true,"data":{"remaining":5,"limit":5}}',
+            200,
+          );
+        }),
+      );
+    },
+  );
 
   test('accepts a domain and rejects credentials in a URL', () {
     expect(parseScamCheckLink('example.com/path')?.host, 'example.com');

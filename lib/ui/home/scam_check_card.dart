@@ -52,6 +52,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
   final _activeScrollController = ScrollController();
 
   ScamCheckType? _manualType;
+  final Map<ScamCheckType, String> _draftsByType = {};
   ScamCheckType get _type =>
       _manualType ?? inferCheckTypeFromContent(_controller.text);
 
@@ -259,6 +260,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   void _inputChanged() {
     _formKey.currentState?.clearError();
+    _draftsByType[_type] = _controller.text;
     if (_controller.text.isNotEmpty && _undoSnapshot != null) {
       _clearUndoSnapshot();
     }
@@ -267,6 +269,45 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
         _scanError = null;
       }
     });
+  }
+
+  void _handleModeChanged(ScamCheckType? nextType) {
+    final previousManual = _manualType;
+    final currentText = _controller.text;
+    if (previousManual == nextType) return;
+
+    if (previousManual != null) {
+      _draftsByType[previousManual] = currentText;
+    } else if (currentText.isNotEmpty) {
+      _draftsByType[_type] = currentText;
+    }
+
+    _manualType = nextType;
+
+    String? restoredText;
+    if (nextType != null) {
+      final savedForNext = _draftsByType[nextType] ?? '';
+      if (previousManual != null) {
+        restoredText = savedForNext;
+      } else if (savedForNext.isNotEmpty && savedForNext != currentText) {
+        restoredText = savedForNext;
+      } else if (currentText.isNotEmpty &&
+          getScamCheckFormatError(currentText, nextType) != null) {
+        restoredText = savedForNext;
+      }
+    }
+
+    if (restoredText != null && restoredText != currentText) {
+      _clearUndoSnapshot();
+      _controller.value = _formatPhoneInput(
+        TextEditingValue(
+          text: restoredText,
+          selection: TextSelection.collapsed(offset: restoredText.length),
+        ),
+      );
+    }
+
+    _inputChanged();
   }
 
   void _handleClear() {
@@ -317,6 +358,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
 
   void _handleReset() {
     _clearUndoSnapshot();
+    _draftsByType.clear();
     _controller.clear();
     _manualType = null;
     _formKey.currentState?.clearError();
@@ -618,10 +660,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
       formatPhoneInput: _formatPhoneInput,
       validate: _validate,
       onInputChanged: _inputChanged,
-      onModeChanged: (type) {
-        _manualType = type;
-        _inputChanged();
-      },
+      onModeChanged: _handleModeChanged,
       onPaste: _paste,
       onClear: _handleClear,
       onUndoClear: _handleUndoClear,
@@ -677,6 +716,7 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
               ScamCheckResultCard(
                 result: result,
                 inputLabel: resultType.label,
+                inputType: resultType,
                 checkedMessage: resultType == ScamCheckType.text
                     ? resultContent
                     : null,
