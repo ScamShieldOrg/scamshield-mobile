@@ -136,6 +136,8 @@ class _Tier2EvidenceCardState extends State<Tier2EvidenceCard> {
       widget.data.leadModel.isNotEmpty ||
       (widget.data.finalSynthesis?.trim().isNotEmpty ?? false) ||
       widget.data.elapsedMs != null ||
+      widget.data.brandIdentity != null ||
+      widget.data.tokenAttributions.isNotEmpty ||
       widget.extraTechnicalDetails.isNotEmpty;
 
   List<({_EvidenceTab id, String label, String? badge})> get _tabs => [
@@ -267,47 +269,53 @@ class _Tier2EvidenceCardState extends State<Tier2EvidenceCard> {
                                     color: colors.onSurfaceVariant,
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                          if (!isExpanded &&
-                              widget.data.isTier2Council &&
-                              consensus.isNotEmpty) ...[
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: skyStyle.bg,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: skyStyle.border),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.balance_rounded,
-                                    size: 13,
-                                    color: skyStyle.fg,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    consensus,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: skyStyle.fg,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
+                                if (!isExpanded &&
+                                    widget.data.isTier2Council &&
+                                    consensus.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: skyStyle.bg,
+                                      borderRadius: BorderRadius.circular(6),
+                                      border: Border.all(
+                                        color: skyStyle.border,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.balance_rounded,
+                                          size: 13,
+                                          color: skyStyle.fg,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Flexible(
+                                          child: Text(
+                                            consensus,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: skyStyle.fg,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
                                       ],
                                     ),
                                   ),
                                 ],
-                              ),
+                              ],
                             ),
-                          ],
+                          ),
                           const SizedBox(width: 6),
                           AnimatedRotation(
                             turns: isExpanded ? 0.5 : 0.0,
@@ -386,15 +394,19 @@ class _Tier2EvidenceCardState extends State<Tier2EvidenceCard> {
                                       color: skyStyle.fg,
                                     ),
                                     const SizedBox(width: 4),
-                                    Text(
-                                      consensus,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: skyStyle.fg,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
+                                    Flexible(
+                                      child: Text(
+                                        consensus,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: skyStyle.fg,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -657,24 +669,53 @@ class _SpecialistAccordionTile extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: stanceStyle.bg,
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: stanceStyle.border),
-                        ),
-                        child: Text(
-                          stanceLabel,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: stanceStyle.fg,
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: stanceStyle.bg,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: stanceStyle.border),
+                            ),
+                            child: Text(
+                              stanceLabel,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: stanceStyle.fg,
+                              ),
+                            ),
                           ),
-                        ),
+                          if (specialist.modelUsed != null &&
+                              specialist.modelUsed!.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: detailBg,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: detailBorder),
+                              ),
+                              child: Text(
+                                specialist.modelUsed!,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontFamily: 'monospace',
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),
@@ -744,30 +785,6 @@ class _SpecialistAccordionTile extends StatelessWidget {
                     color: colors.onSurface.withValues(alpha: 0.9),
                   ),
                 ),
-                if (specialist.modelUsed != null &&
-                    specialist.modelUsed!.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.surface,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: detailBorder),
-                    ),
-                    child: Text(
-                      specialist.modelUsed!,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontFamily: 'monospace',
-                        fontWeight: FontWeight.w600,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ),
           ),
@@ -1007,7 +1024,7 @@ class _TechnicalTabPanel extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          if (parsed.verdictBadge != null || parsed.consensusRate != null) ...[
+          if (parsed.verdictBadge != null || parsed.aiRiskScore != null) ...[
             Wrap(
               spacing: 8,
               runSpacing: 6,
@@ -1032,7 +1049,7 @@ class _TechnicalTabPanel extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (parsed.consensusRate != null)
+                if (parsed.aiRiskScore != null)
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
@@ -1044,7 +1061,7 @@ class _TechnicalTabPanel extends StatelessWidget {
                       border: Border.all(color: skyStyle.border),
                     ),
                     child: Text(
-                      'Đồng thuận: ${parsed.consensusRate}',
+                      'Điểm rủi ro AI: ${parsed.aiRiskScore}',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -1149,6 +1166,198 @@ class _TechnicalTabPanel extends StatelessWidget {
                 ),
               ),
         ],
+        if (data.brandIdentity case final brand?) ...[
+          Divider(height: 24, color: borderColor),
+          _TechnicalBrandIdentitySection(
+            brand: brand,
+            brightness: brightness,
+            borderColor: borderColor,
+            mutedInk: mutedInk,
+          ),
+        ],
+        if (data.tokenAttributions.isNotEmpty) ...[
+          Divider(height: 24, color: borderColor),
+          _TechnicalTokenAttributionSection(
+            tokens: data.tokenAttributions,
+            brightness: brightness,
+            borderColor: borderColor,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _TechnicalBrandIdentitySection extends StatelessWidget {
+  const _TechnicalBrandIdentitySection({
+    required this.brand,
+    required this.brightness,
+    required this.borderColor,
+    required this.mutedInk,
+  });
+
+  final BrandIdentitySignal brand;
+  final Brightness brightness;
+  final Color borderColor;
+  final Color mutedInk;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final toneStyle = _toneStyle(
+      brand.isRegisteredBrandname
+          ? Tier2SignalDotTone.safe
+          : Tier2SignalDotTone.warning,
+      brightness,
+    );
+    final baseLabel = brand.isRegisteredBrandname
+        ? 'Đầu số thương hiệu'
+        : 'Số gửi chưa định danh';
+    final title = brand.senderHeader != null
+        ? '$baseLabel (${brand.senderHeader})'
+        : baseLabel;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(
+              brand.isRegisteredBrandname
+                  ? Icons.verified_outlined
+                  : Icons.badge_outlined,
+              size: 15,
+              color: toneStyle.fg,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'Định danh nguồn gửi (Brandname)',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: colors.onSurface,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: toneStyle.bg,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: toneStyle.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: toneStyle.fg,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                brand.isRegisteredBrandname
+                    ? 'Đầu số đã được nhà mạng tại Việt Nam định danh chính thức.'
+                    : 'Không phải đầu số thương hiệu chính thức của ngân hàng hay cơ quan nhà nước.',
+                style: TextStyle(fontSize: 12, height: 1.4, color: mutedInk),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TechnicalTokenAttributionSection extends StatelessWidget {
+  const _TechnicalTokenAttributionSection({
+    required this.tokens,
+    required this.brightness,
+    required this.borderColor,
+  });
+
+  final List<TokenAttribution> tokens;
+  final Brightness brightness;
+  final Color borderColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final dangerStyle = _toneStyle(Tier2SignalDotTone.danger, brightness);
+    final topTokens = tokens.take(8).toList(growable: false);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Trọng số từ khóa (ViSoBERT Attention)',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: colors.onSurface,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final item in topTokens)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(7),
+                  border: Border.all(color: borderColor),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        '“${item.token}”',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontFamily: 'monospace',
+                          color: colors.onSurface,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: dangerStyle.bg,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        '+${item.weight.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          fontWeight: FontWeight.w700,
+                          color: dangerStyle.fg,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ],
     );
   }

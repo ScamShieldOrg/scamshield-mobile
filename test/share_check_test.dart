@@ -369,9 +369,9 @@ void main() {
           await tester.ensureVisible(modeFinder);
           await tester.tap(modeFinder);
           await tester.pumpAndSettle();
-          await tester.tap(find.text('URL').last);
+          await tester.tap(find.text('Đường dẫn').last);
           await tester.pumpAndSettle();
-          expect(find.byTooltip('URL'), findsOneWidget);
+          expect(find.byTooltip('Đường dẫn'), findsOneWidget);
 
           // Navigate away to LoginScreen to simulate being on another screen.
           await tester.tap(find.text('Menu'));

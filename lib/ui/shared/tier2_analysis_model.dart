@@ -211,18 +211,66 @@ class ParsedSynthesisSpecialist {
 }
 
 @immutable
+class BrandIdentitySignal {
+  const BrandIdentitySignal({
+    this.senderHeader,
+    required this.isRegisteredBrandname,
+  });
+
+  final String? senderHeader;
+  final bool isRegisteredBrandname;
+}
+
+@immutable
+class TokenAttribution {
+  const TokenAttribution({required this.token, required this.weight});
+
+  final String token;
+  final double weight;
+}
+
+@immutable
 class ParsedSynthesisBlock {
   const ParsedSynthesisBlock({
     this.verdictBadge,
-    this.consensusRate,
+    this.aiRiskScore,
     this.specialists = const [],
     this.plainLines = const [],
   });
 
   final String? verdictBadge;
-  final String? consensusRate;
+  final String? aiRiskScore;
   final List<ParsedSynthesisSpecialist> specialists;
   final List<String> plainLines;
+}
+
+String? computeSpecialistConsensus(
+  List<SpecialistAssessment> specialists,
+  String? riskLevel,
+) {
+  if (specialists.isEmpty) return null;
+  final target = _targetStanceForRiskLevel(riskLevel);
+  if (target == null) return null;
+  final matching = specialists.where((s) => s.stance == target).length;
+  return '$matching/${specialists.length} chuyên gia đồng thuận';
+}
+
+SpecialistStance? _targetStanceForRiskLevel(String? riskLevel) {
+  final normalized = (riskLevel ?? '').trim().toUpperCase();
+  return switch (normalized) {
+    'DANGEROUS' ||
+    'HIGH_RISK' ||
+    'SCAM_RISK' ||
+    'SCAM' ||
+    'HIGH' => SpecialistStance.scam,
+    'SUSPICIOUS' || 'MEDIUM_RISK' || 'WARNING' => SpecialistStance.suspicious,
+    'SAFE' ||
+    'LOW_RISK' ||
+    'HAM' ||
+    'WHITELIST' ||
+    'BENIGN' => SpecialistStance.benign,
+    _ => null,
+  };
 }
 
 @immutable
@@ -242,6 +290,9 @@ class Tier2AnalysisData {
     this.detectedPhones = const [],
     this.isOfficialHotline = false,
     this.urgencyKeywords = const [],
+    this.brandIdentity,
+    this.tokenAttributions = const [],
+    this.executionProvenance,
   });
 
   final int tierExecuted;
@@ -258,6 +309,9 @@ class Tier2AnalysisData {
   final List<String> detectedPhones;
   final bool isOfficialHotline;
   final List<String> urgencyKeywords;
+  final BrandIdentitySignal? brandIdentity;
+  final List<TokenAttribution> tokenAttributions;
+  final String? executionProvenance;
 
   bool get isTier2Council => specialists.isNotEmpty;
 
@@ -278,6 +332,9 @@ class Tier2AnalysisData {
     List<String>? detectedPhones,
     bool? isOfficialHotline,
     List<String>? urgencyKeywords,
+    BrandIdentitySignal? brandIdentity,
+    List<TokenAttribution>? tokenAttributions,
+    String? executionProvenance,
   }) {
     return Tier2AnalysisData(
       tierExecuted: tierExecuted ?? this.tierExecuted,
@@ -294,6 +351,9 @@ class Tier2AnalysisData {
       detectedPhones: detectedPhones ?? this.detectedPhones,
       isOfficialHotline: isOfficialHotline ?? this.isOfficialHotline,
       urgencyKeywords: urgencyKeywords ?? this.urgencyKeywords,
+      brandIdentity: brandIdentity ?? this.brandIdentity,
+      tokenAttributions: tokenAttributions ?? this.tokenAttributions,
+      executionProvenance: executionProvenance ?? this.executionProvenance,
     );
   }
 
@@ -366,18 +426,20 @@ class Tier2AnalysisData {
 
     final scanId = _nonEmpty(aiDetails['scanId'] ?? aiDetails['scan_id']);
 
-    final rawConsensus =
+    final computedConsensus = computeSpecialistConsensus(
+      specialists,
+      aiVerdict,
+    );
+    final fallbackRatio =
         _nonEmpty(
           deliberation?['consensus_ratio'] ?? deliberation?['consensusRatio'],
         ) ??
-        _nonEmpty(
-          auditMap?['consensusRatio'] ?? auditMap?['consensus_ratio'],
-        ) ??
-        (rawSynthesis != null ? _extractConsensusFromText(rawSynthesis) : null);
-
-    final consensusRatio = rawConsensus == null
-        ? null
-        : _normalizeConsensusText(rawConsensus);
+        _nonEmpty(auditMap?['consensusRatio'] ?? auditMap?['consensus_ratio']);
+    final safeFallbackRatio =
+        fallbackRatio != null && !fallbackRatio.contains('%')
+        ? _normalizeConsensusText(fallbackRatio)
+        : null;
+    final consensusRatio = computedConsensus ?? safeFallbackRatio;
 
     final sensitiveHighlights = _parseSensitiveHighlights(
       deliberation?['sensitive_highlights'] ??
@@ -393,6 +455,16 @@ class Tier2AnalysisData {
     );
     final urgencyAnalysis = _readMap(
       features?['urgency_indicators'] ?? features?['urgencyIndicators'],
+    );
+    final brandIdentity = _parseBrandIdentity(
+      features?['brand_identity'] ?? features?['brandIdentity'],
+    );
+    final tokenAttributions = _parseTokenAttributions(
+      features?['visobert_token_attribution'] ??
+          features?['visobertTokenAttribution'],
+    );
+    final executionProvenance = _nonEmpty(
+      aiDetails['executionProvenance'] ?? aiDetails['execution_provenance'],
     );
 
     final detectedUrls = _readStringList(
@@ -431,6 +503,9 @@ class Tier2AnalysisData {
       detectedPhones: detectedPhones,
       isOfficialHotline: isOfficialHotline,
       urgencyKeywords: urgencyKeywords,
+      brandIdentity: brandIdentity,
+      tokenAttributions: tokenAttributions,
+      executionProvenance: executionProvenance,
     );
   }
 
@@ -445,7 +520,7 @@ class Tier2AnalysisData {
       trimmedSummary,
       fallbackVerdict: verdict,
     );
-    final consensus = _extractConsensusFromText(trimmedSummary);
+    final consensus = computeSpecialistConsensus(specialists, verdict);
     final hasEarlyExit = RegExp(
       r'early[\s-]*exit',
       caseSensitive: false,
@@ -465,9 +540,7 @@ class Tier2AnalysisData {
       elapsedMs: aiLatencyMs != null && aiLatencyMs > 0
           ? aiLatencyMs.round()
           : null,
-      consensusRatio: consensus == null
-          ? null
-          : _normalizeConsensusText(consensus),
+      consensusRatio: consensus,
       aiVerdict: _nonEmpty(verdict),
       finalSynthesis: trimmedSummary.isNotEmpty ? trimmedSummary : null,
       specialists: specialists,
@@ -503,14 +576,14 @@ ParsedSynthesisBlock parseSynthesisBlock(String raw) {
   final bodyRaw = sanitized.substring(splitIdx);
 
   final statusPart = headerRaw.split(
-    RegExp(r'Tỷ lệ đồng thuận', caseSensitive: false),
+    RegExp(r'Điểm rủi ro tổng hợp|Tỷ lệ đồng thuận', caseSensitive: false),
   )[0];
   final verdictText = statusPart
       .replaceAll('**', '')
       .replaceAll(RegExp(r'\.\s*$'), '')
       .trim();
 
-  final consensusRate = _extractConsensusFromText(headerRaw);
+  final aiRiskScore = _extractAiRiskScoreFromText(headerRaw);
 
   final specRegex = RegExp(
     r'[-*•]\s*\*\*(.*?)\*\*\s*:\s*([\s\S]*?)(?=(?:[-*•]\s*\*\*|$))',
@@ -536,7 +609,7 @@ ParsedSynthesisBlock parseSynthesisBlock(String raw) {
 
   return ParsedSynthesisBlock(
     verdictBadge: verdictText.isEmpty ? null : verdictText,
-    consensusRate: consensusRate,
+    aiRiskScore: aiRiskScore,
     specialists: specialists,
   );
 }
@@ -852,12 +925,61 @@ SpecialistRole _classifySpecialistRole(String title) {
   return (rawRole, null);
 }
 
-String? _extractConsensusFromText(String text) {
-  final match = RegExp(
-    r'Tỷ lệ đồng thuận[^:.]*:\s*\**\s*(\d+(?:[.,]\d+)?\s*%|\d+\s*/\s*\d+)',
+String? _extractAiRiskScoreFromText(String text) {
+  final compositeMatch = RegExp(
+    r'Điểm rủi ro tổng hợp[^:.\r\n]*:\s*\**\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*100)?',
     caseSensitive: false,
   ).firstMatch(text);
-  return match?.group(1)?.replaceAll(RegExp(r'\s+'), '').trim();
+  if (compositeMatch != null) {
+    final raw = compositeMatch.group(1)!.replaceAll(',', '.').trim();
+    return '$raw/100';
+  }
+  final legacyMatch = RegExp(
+    r'Tỷ lệ đồng thuận điều chỉnh[^:.\r\n]*:\s*\**\s*(\d+(?:[.,]\d+)?)\s*%',
+    caseSensitive: false,
+  ).firstMatch(text);
+  if (legacyMatch != null) {
+    final raw = legacyMatch.group(1)!.replaceAll(',', '.').trim();
+    return '$raw/100';
+  }
+  return null;
+}
+
+BrandIdentitySignal? _parseBrandIdentity(Object? raw) {
+  final map = _readMap(raw);
+  if (map == null) return null;
+  final rawSender = _nonEmpty(map['sender_header'] ?? map['senderHeader']);
+  final senderHeader =
+      rawSender != null &&
+          rawSender.toLowerCase() != 'undefined' &&
+          rawSender.toLowerCase() != 'null'
+      ? rawSender
+      : null;
+  final isRegistered =
+      (map['is_registered_brandname'] ?? map['isRegisteredBrandname']) == true;
+  if (senderHeader == null &&
+      map['is_registered_brandname'] == null &&
+      map['isRegisteredBrandname'] == null) {
+    return null;
+  }
+  return BrandIdentitySignal(
+    senderHeader: senderHeader,
+    isRegisteredBrandname: isRegistered,
+  );
+}
+
+List<TokenAttribution> _parseTokenAttributions(Object? raw) {
+  if (raw is! List<Object?>) return const [];
+  final items = <TokenAttribution>[];
+  for (final entry in raw) {
+    final map = _readMap(entry);
+    if (map == null) continue;
+    final token = _nonEmpty(map['token']);
+    final weight = map['weight'];
+    if (token == null || weight is! num || !weight.isFinite) continue;
+    items.add(TokenAttribution(token: token, weight: weight.toDouble()));
+  }
+  return items;
 }
 
 String _normalizeConsensusText(String raw) => raw

@@ -238,4 +238,66 @@ void main() {
       expect(caught!.statusCode, status);
     }
   });
+
+  test(
+    'analyze preserves confidence (0..1 and 0..100) and never parses % synthesis as consensus',
+    () async {
+      await http.runWithClient(
+        () async {
+          final result = await ScamCheckService().analyze(
+            'guest-token',
+            'MESSAGE',
+            'Chuyển khoản gấp để xác minh tài khoản',
+          );
+          expect(result.confidence, 92);
+          expect(result.riskScore, 88);
+          expect(result.technical?.consensus, isNot(contains('%')));
+          expect(
+            result.tier2Analysis?.consensusRatio,
+            '2/2 chuyên gia đồng thuận',
+          );
+        },
+        () => MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {
+                  'verdict': 'DANGEROUS',
+                  'decidedByStage': 'AI',
+                  'aiDetails': {
+                    'tierExecuted': 2,
+                    'verdict': {
+                      'riskLevel': 'DANGEROUS',
+                      'riskScore': 88,
+                      'confidence': 92,
+                      'summary': 'Dấu hiệu lừa đảo.',
+                    },
+                    'councilAudit': {'leadModel': 'ForensicCouncil-v1.1'},
+                    'councilDeliberation': {
+                      'cyber_banking_specialist': {
+                        'stance': 'SCAM',
+                        'rationale': 'Yêu cầu chuyển tiền bất thường.',
+                        'model_used': 'gpt-6.1-sol',
+                      },
+                      'psycho_teencode_specialist': {
+                        'stance': 'SCAM',
+                        'rationale': 'Tạo áp lực gấp gáp.',
+                        'model_used': 'gemini-3.5-flash',
+                      },
+                      'final_synthesis':
+                          '**Kết luận Đánh Giá Đa Chiều Từ AI:** NGUY CƠ LỪA ĐẢO CAO.\n'
+                          'Tỷ lệ đồng thuận điều chỉnh: 91.5%.',
+                    },
+                  },
+                },
+              }),
+            ),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      );
+    },
+  );
 }

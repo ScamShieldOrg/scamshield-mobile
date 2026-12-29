@@ -156,15 +156,12 @@ class ScamCheckService {
           ? deliberation['final_synthesis'] ?? deliberation['finalSynthesis']
           : null,
     );
-    final consensus = synthesis == null
-        ? null
-        : RegExp(
-            r'Tỷ lệ đồng thuận[^:.]*:\s*\**\s*(\d+(?:[.,]\d+)?\s*%)',
-            caseSensitive: false,
-          ).firstMatch(synthesis)?.group(1);
-    final auditRatio = _nonEmptyText(
+    final rawAuditRatio = _nonEmptyText(
       audit is Map ? audit['consensusRatio'] : null,
     );
+    final auditRatio = rawAuditRatio != null && !rawAuditRatio.contains('%')
+        ? rawAuditRatio
+        : null;
     final tier2Analysis = ai is Map
         ? Tier2AnalysisData.fromAiDetailsMap(
             ai.map((key, value) => MapEntry(key.toString(), value)),
@@ -182,7 +179,7 @@ class ScamCheckService {
         aiVerdict: _nonEmptyText(
           aiVerdict is Map ? aiVerdict['riskLevel'] : null,
         ),
-        consensus: consensus ?? auditRatio,
+        consensus: tier2Analysis?.consensusRatio ?? auditRatio,
         synthesis: synthesis,
       ),
       tier2Analysis: tier2Analysis,
@@ -200,7 +197,11 @@ class ScamCheckService {
       technicalExplanation: technicalExplanation is String
           ? technicalExplanation
           : null,
-      confidence: confidence is num && confidence >= 0 && confidence <= 1
+      confidence:
+          confidence is num &&
+              confidence.isFinite &&
+              confidence >= 0 &&
+              confidence <= 100
           ? confidence
           : null,
       riskScore:
