@@ -379,4 +379,207 @@ void main() {
       }, () => client);
     },
   );
+
+  testWidgets(
+    'collapses bottom composer smoothly when scrolling down a result and expands when scrolling back up or resetting',
+    (tester) async {
+      _mockGuestSessionChannel();
+      await tester.binding.setSurfaceSize(const Size(390, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/guest/sessions')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'sessionToken': 'guest-scroll'},
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/guest/quota')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'remaining': 5, 'limit': 5},
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'isSuccess': true, 'data': {}}), 200);
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          MaterialApp(theme: AppTheme.light, home: const HomeScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        // Trigger the quick demo bank SMS result (tall enough to scroll on 390x640).
+        await tester.tap(find.byKey(const Key('starter_chip_bank-sms')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('scam_check_submit_button')));
+        await tester.pumpAndSettle();
+
+        final dockAnimated = find.byKey(
+          const Key('scam_check_bottom_dock_animated'),
+        );
+        final activeScroller = find.descendant(
+          of: find.byKey(const Key('scam_check_active_layout')),
+          matching: find.byType(SingleChildScrollView),
+        );
+        expect(tester.getSize(dockAnimated).height, greaterThan(50));
+
+        // Scroll down to read result -> composer collapses smoothly.
+        await tester.drag(activeScroller.first, const Offset(0, -160));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(dockAnimated).height, 0);
+
+        // Scroll back up -> composer expands smoothly.
+        await tester.drag(activeScroller.first, const Offset(0, 120));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(dockAnimated).height, greaterThan(50));
+
+        // Collapse again, then scroll to top and tap Kiểm tra mới -> returns to idle with expanded dock.
+        await tester.drag(activeScroller.first, const Offset(0, -160));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(dockAnimated).height, 0);
+
+        await tester.drag(activeScroller.first, const Offset(0, 260));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Kiểm tra mới'));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(dockAnimated).height, greaterThan(50));
+      }, () => client);
+    },
+  );
+
+  testWidgets(
+    'dismisses keyboard focus when leaving check screen via Menu drawer',
+    (tester) async {
+      _mockGuestSessionChannel();
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/guest/sessions')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'sessionToken': 'guest-focus'},
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/guest/quota')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'remaining': 5, 'limit': 5},
+            }),
+            200,
+          );
+        }
+        return http.Response(jsonEncode({'isSuccess': true, 'data': {}}), 200);
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          MaterialApp(theme: AppTheme.light, home: const HomeScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        final inputField = find.byKey(const Key('scam_check_input_field'));
+        await tester.tap(inputField);
+        await tester.pump();
+        final editable = tester.widget<EditableText>(
+          find.descendant(of: inputField, matching: find.byType(EditableText)),
+        );
+        expect(editable.focusNode.hasFocus, isTrue);
+
+        await tester.tap(find.text('Menu'));
+        await tester.pumpAndSettle();
+        expect(editable.focusNode.hasFocus, isFalse);
+      }, () => client);
+    },
+  );
+
+  testWidgets(
+    'collapses and expands bottom composer via overscroll on a short Tier-1 result',
+    (tester) async {
+      _mockGuestSessionChannel();
+      await tester.binding.setSurfaceSize(const Size(390, 960));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/guest/sessions')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'sessionToken': 'guest-short-tier1'},
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/guest/quota')) {
+          return http.Response(
+            jsonEncode({
+              'isSuccess': true,
+              'data': {'remaining': 5, 'limit': 5},
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/scam-checks')) {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'isSuccess': true,
+                'data': {
+                  'verdict': 'SCAM_RISK',
+                  'riskScore': 95,
+                  'scamType': 'Lừa đảo giả mạo',
+                  'guidance': 'Tuyệt đối không chuyển tiền.',
+                },
+              }),
+            ),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response(jsonEncode({'isSuccess': true, 'data': {}}), 200);
+      });
+
+      await http.runWithClient(() async {
+        await tester.pumpWidget(
+          MaterialApp(theme: AppTheme.light, home: const HomeScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('scam_check_input_field')),
+          'Công an Thủ Đức đây. Ra đồn đóng tiền phạt gấp.',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('scam_check_submit_button')));
+        await tester.pumpAndSettle();
+
+        final dockAnimated = find.byKey(
+          const Key('scam_check_bottom_dock_animated'),
+        );
+        final activeScroller = find.descendant(
+          of: find.byKey(const Key('scam_check_active_layout')),
+          matching: find.byType(SingleChildScrollView),
+        );
+        expect(tester.getSize(dockAnimated).height, greaterThan(50));
+
+        // Drag down (overscroll) on short result -> collapses and stays collapsed.
+        await tester.drag(activeScroller.first, const Offset(0, -120));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(dockAnimated).height, 0);
+
+        // Drag up (overscroll) -> expands back.
+        await tester.drag(activeScroller.first, const Offset(0, 120));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(dockAnimated).height, greaterThan(50));
+      }, () => client);
+    },
+  );
 }

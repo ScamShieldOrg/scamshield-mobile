@@ -24,6 +24,7 @@ import 'package:scamshield_mobile/data/services/session_storage_service.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/dispute/submit_dispute_screen.dart';
+import 'package:scamshield_mobile/ui/shared/collapsible_scroll_fab.dart';
 import 'package:scamshield_mobile/ui/shared/guest_menu.dart';
 import 'package:scamshield_mobile/ui/shared/tab_content_reveal.dart';
 import 'package:scamshield_mobile/ui/shared/tab_skeleton.dart';
@@ -988,11 +989,24 @@ void main() {
         );
         expect(watchedRowOpacity.opacity, closeTo(0.56, 0.001));
 
-        // Inline manual watch action card
-        await tester.enterText(
-          find.byKey(const Key('add_watched_sms_input')),
-          'BoCT-KMTTQG',
+        // Sheet opens collapsed at 0.58 without search field; dragging up to 0.90 reveals it
+        expect(find.byKey(const Key('add_watched_sms_input')), findsNothing);
+        await tester.drag(
+          find.byKey(const Key('add_watched_sms_drag_handle')),
+          const Offset(0, -320),
         );
+        await tester.pumpAndSettle();
+
+        final searchFieldFinder = find.byKey(
+          const Key('add_watched_sms_input'),
+        );
+        expect(searchFieldFinder, findsOneWidget);
+        final searchField = tester.widget<TextField>(searchFieldFinder);
+        expect(searchField.decoration?.hintText, 'Nhập số, đầu số hoặc tên');
+        expect(searchField.decoration?.hintStyle?.fontWeight, FontWeight.w400);
+
+        // Inline manual watch action card
+        await tester.enterText(searchFieldFinder, 'BoCT-KMTTQG');
         await tester.pumpAndSettle();
         expect(
           find.byKey(const Key('add_watched_manual_action_card')),
@@ -1156,6 +1170,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Đã chọn 2 đầu số'), findsOneWidget);
         expect(find.text('Theo dõi (2) đầu số'), findsOneWidget);
+        await tester.drag(
+          find.byKey(const Key('add_watched_sms_drag_handle')),
+          const Offset(0, -320),
+        );
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const Key('recent_sms_selected_tick_0987654321')),
           findsOneWidget,
@@ -1661,6 +1680,8 @@ void main() {
         );
         expect(whitelistField, findsOneWidget);
 
+        expect(find.byKey(const Key('sms_settings_save_button')), findsNothing);
+
         await tester.enterText(whitelistField, 'Gia đình, Mẹ, Công ty');
         await tester.pumpAndSettle();
         expect(find.text('Đang bỏ qua 3 mục'), findsOneWidget);
@@ -1669,28 +1690,32 @@ void main() {
         await tester.pumpAndSettle();
         expect(whitelistField, findsNothing);
 
-        final saveButton = find.byKey(const Key('sms_settings_save_button'));
-        await tester.ensureVisible(saveButton);
-        await tester.tap(saveButton);
+        // Editing whitelist and dismissing the sheet directly also auto-saves on close.
+        await tester.tap(gearButton);
+        await tester.pumpAndSettle();
+        await tester.enterText(whitelistField, 'Gia đình, Mẹ, Công ty, Sếp');
+        await tester.pumpAndSettle();
+        Navigator.of(
+          tester.element(find.byKey(const Key('sms_watcher_settings_sheet'))),
+        ).pop();
         await tester.pumpAndSettle();
 
-        expect(smsGateway.saveSettingsCalls, hasLength(1));
-        final saved = smsGateway.saveSettingsCalls.single;
+        expect(smsGateway.saveSettingsCalls, isNotEmpty);
+        final saved = smsGateway.saveSettingsCalls.last;
         expect(saved.smsEnabled, isTrue);
         expect(saved.zaloEnabled, isTrue);
-        expect(saved.zaloWhitelist, ['Gia đình', 'Mẹ', 'Công ty']);
+        expect(saved.zaloWhitelist, ['Gia đình', 'Mẹ', 'Công ty', 'Sếp']);
       },
     );
 
-    testWidgets('Tabs switch before verification and ignore late results', (
+    testWidgets('Tabs switch immediately without blocking on verifySession', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(360, 740);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      final report = Completer<void>();
-      final sms = Completer<void>();
-      final repo = _FakeAuthRepository()..checks.addAll([report, sms]);
+      final unexpectedVerify = Completer<void>();
+      final repo = _FakeAuthRepository()..checks.add(unexpectedVerify);
       final auth = AuthState(authRepository: repo)
         ..setAuthenticatedSession(
           const AuthSession(accessToken: 'jwt-member', user: registeredUser),
@@ -1714,35 +1739,41 @@ void main() {
           ),
         ),
       );
-      final tabLabels = {
-        ScamShieldTab.report: 'Báo cáo',
-        ScamShieldTab.smsAnalysis: 'Tin nhắn',
-      };
-      for (final tab in [ScamShieldTab.report, ScamShieldTab.smsAnalysis]) {
-        await tester.tap(
-          find.descendant(
-            of: find.byType(ScamShieldNavigation),
-            matching: find.text(tabLabels[tab]!),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 500));
-        await tester.pump();
-        expect(
-          tester
-              .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
-              .selected,
-          tab,
-        );
-        expect(find.byType(TabSkeleton), findsOneWidget);
-      }
-      expect(find.byType(SmsAnalysisScreen), findsNothing);
-      sms.complete();
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ScamShieldNavigation),
+          matching: find.text('Báo cáo'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
+            .selected,
+        ScamShieldTab.report,
+      );
+      expect(find.byType(TabSkeleton), findsNothing);
+      expect(repo.checks, hasLength(1));
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ScamShieldNavigation),
+          matching: find.text('Tin nhắn'),
+        ),
+      );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      expect(
+        tester
+            .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
+            .selected,
+        ScamShieldTab.smsAnalysis,
+      );
       expect(find.byType(SmsAnalysisScreen), findsOneWidget);
       expect(find.byType(TabSkeleton), findsOneWidget);
-      report.complete();
+      expect(repo.checks, hasLength(1));
+
       status.complete();
       await tester.pump();
       await tester.pump();
@@ -2928,7 +2959,8 @@ void main() {
           findsOneWidget,
         );
 
-        // Toggle auto-unwatch switch ON.
+        // Toggle auto-unwatch switch ON -> auto-saves without a save button.
+        expect(find.byKey(const Key('sms_settings_save_button')), findsNothing);
         final autoUnwatchSwitch = find.byKey(
           const Key('sms_settings_auto_unwatch_switch'),
         );
@@ -2936,14 +2968,13 @@ void main() {
         await tester.tap(autoUnwatchSwitch);
         await tester.pumpAndSettle();
 
-        // Save settings.
-        final saveButton = find.byKey(const Key('sms_settings_save_button'));
-        await tester.ensureVisible(saveButton);
-        await tester.tap(saveButton);
+        Navigator.of(
+          tester.element(find.byKey(const Key('sms_watcher_settings_sheet'))),
+        ).pop();
         await tester.pumpAndSettle();
 
-        expect(smsGateway.saveSettingsCalls, hasLength(1));
-        final saved = smsGateway.saveSettingsCalls.single;
+        expect(smsGateway.saveSettingsCalls, hasLength(2));
+        final saved = smsGateway.saveSettingsCalls.last;
         expect(saved.autoUnwatchOnScam, isTrue);
         expect(saved.notificationIntervalMinutes, 240);
       },
@@ -4173,12 +4204,11 @@ void main() {
           findsOneWidget,
         );
 
-        final saveButtonFinder = find.byKey(
-          const Key('sms_settings_save_button'),
+        expect(find.byKey(const Key('sms_settings_save_button')), findsNothing);
+        final smsSwitchFinder = find.byKey(
+          const Key('sms_settings_sms_enabled_switch'),
         );
-        await tester.ensureVisible(saveButtonFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(saveButtonFinder);
+        await tester.tap(smsSwitchFinder);
         await tester.pumpAndSettle();
 
         expect(
@@ -4191,6 +4221,7 @@ void main() {
           ),
           findsOneWidget,
         );
+        expect(tester.widget<SwitchListTile>(smsSwitchFinder).value, isTrue);
         expect(
           find.byKey(const Key('sms_watcher_settings_sheet')),
           findsOneWidget,
@@ -4265,6 +4296,64 @@ void main() {
         expect(
           find.byKey(const Key('sms_notification_interval_picker_popover')),
           findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'SMS watched FAB collapses and re-expands reliably across repeated scroll cycles',
+      (tester) async {
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final senders = List<WatchedSmsSenderSummary>.generate(
+          20,
+          (i) => WatchedSmsSenderSummary(
+            source: 'SMS',
+            canonicalSender: '098765${(1000 + i).toString()}',
+            rawSender: '098765${(1000 + i).toString()}',
+            isWatched: true,
+            messageCount: 1,
+            latestBodyPreview: 'Tin nhắn kiểm tra số $i',
+            latestReceivedAtMs: nowMs - i * 60000,
+          ),
+        );
+        final gateway = _FakeSmsAnalysisGateway(watchedSenders: senders);
+        addTearDown(gateway.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: SmsAnalysisScreen(gateway: gateway),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final fabFinder = find.byKey(const Key('sms_add_watched_fab'));
+        final listFinder = find.byType(ListView);
+        expect(fabFinder, findsOneWidget);
+        expect(
+          tester.widget<CollapsibleScrollFab>(fabFinder).isExtended,
+          isTrue,
+        );
+
+        await tester.drag(listFinder, const Offset(0, -350));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CollapsibleScrollFab>(fabFinder).isExtended,
+          isFalse,
+        );
+
+        await tester.drag(listFinder, const Offset(0, 220));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CollapsibleScrollFab>(fabFinder).isExtended,
+          isTrue,
+        );
+
+        await tester.drag(listFinder, const Offset(0, -260));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<CollapsibleScrollFab>(fabFinder).isExtended,
+          isFalse,
         );
       },
     );

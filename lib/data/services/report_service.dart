@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
@@ -15,6 +15,21 @@ class ReportService {
   ReportService({this.resolveToken});
 
   final SessionTokenResolver? resolveToken;
+
+  static const Duration _regionsCacheTtl = Duration(minutes: 30);
+
+  static ({List<ReportOption> items, DateTime fetchedAt})? _cachedRegions;
+
+  static void clearCache({bool includeRegions = false}) {
+    if (includeRegions) {
+      _cachedRegions = null;
+    }
+  }
+
+  @visibleForTesting
+  static void clearAllCacheForTesting() {
+    _cachedRegions = null;
+  }
 
   Map<String, dynamic> _body(http.Response response) {
     if (response.statusCode == 401) {
@@ -48,11 +63,23 @@ class ReportService {
     return _options(_body(response)['data']);
   }
 
-  Future<List<ReportOption>> regions() async {
+  Future<List<ReportOption>> regions({bool forceRefresh = false}) async {
+    final cached = _cachedRegions;
+    if (!forceRefresh &&
+        cached != null &&
+        DateTime.now().difference(cached.fetchedAt) < _regionsCacheTtl) {
+      return cached.items;
+    }
     final response = await http
         .get(ApiConfig.endpoint('/dashboard/filters'))
         .timeout(const Duration(seconds: 20));
-    return _options(_body(response)['data']?['regions']);
+    final items = List<ReportOption>.unmodifiable(
+      _options(_body(response)['data']?['regions']),
+    );
+    if (items.isNotEmpty) {
+      _cachedRegions = (items: items, fetchedAt: DateTime.now());
+    }
+    return items;
   }
 
   List<ReportOption> _options(dynamic data) {
