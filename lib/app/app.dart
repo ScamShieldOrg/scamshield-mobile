@@ -7,6 +7,7 @@ import 'package:scamshield_mobile/app/protection_sync_model.dart';
 import 'package:scamshield_mobile/ui/shared/protection_options.dart';
 import 'package:scamshield_mobile/app/android_permissions.dart';
 import 'package:scamshield_mobile/app/auth_state.dart';
+import 'package:scamshield_mobile/app/main_tab_controller.dart';
 import 'package:scamshield_mobile/app/share_check_channel.dart';
 import 'package:scamshield_mobile/app/user_quota_state.dart';
 import 'package:scamshield_mobile/core/config/api_config.dart';
@@ -22,12 +23,14 @@ import 'package:scamshield_mobile/ui/call_analysis/call_analysis_models.dart';
 import 'package:scamshield_mobile/ui/call_analysis/call_analysis_screen.dart';
 import 'package:scamshield_mobile/ui/home/home_screen.dart';
 import 'package:scamshield_mobile/ui/onboarding/terms_consent_screen.dart';
+import 'package:scamshield_mobile/ui/shared/scam_shield_startup_splash.dart';
+import 'package:scamshield_mobile/ui/shared/scamshield_navigation.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_channel.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_detail_screen.dart';
 import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_models.dart';
-import 'package:scamshield_mobile/ui/sms_analysis/sms_analysis_screen.dart';
 import '../data/services/dispute_api_service.dart';
 import '../data/services/my_reports_api_service.dart';
+import '../data/services/report_service.dart';
 import '../data/services/user_quota_api_service.dart';
 
 sealed class _DeferredLaunchAction {
@@ -107,7 +110,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   late final MyReportsRepository _myReportsRepository;
   late final ValueNotifier<ThemeMode> _themeMode;
   late final AuthState _authState;
+  late final MainTabController _mainTabController;
   late final ProtectionSyncModel _sync;
+  String? _lastMainTabAccountId;
   bool _asking = false;
 
   Future<bool> _prompt(String owner) async {
@@ -140,6 +145,8 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   bool _replayingDeferredAction = false;
   bool _openingBlockedHistory = false;
   bool _openingSmsAnalysis = false;
+  bool _firstFrameDrawn = false;
+  bool _pendingPostFrameAuthSync = false;
   bool _callerIdConfigured = false;
   bool _hasSyncedCallAuth = false;
   String? _lastSyncedAccountKey;
@@ -165,6 +172,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     WidgetsBinding.instance.addObserver(this);
     _authRepository = widget.authRepository ?? AuthRepository();
     _authState = AuthState(authRepository: _authRepository);
+    _mainTabController = MainTabController();
     _sync = ProtectionSyncModel(_authState, _prompt);
     _sync.listenForChanges();
     _authState.addListener(_onAuthStateChanged);
@@ -203,8 +211,14 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     _subscribeCallEvents();
     _subscribeSmsEvents();
     _subscribeShareCheckEvents();
-    _configureNativeCallerIdIfPermitted();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _firstFrameDrawn = true;
+      _configureNativeCallerIdIfPermitted();
+      if (_pendingPostFrameAuthSync) {
+        _pendingPostFrameAuthSync = false;
+        _flushAuthSync();
+      }
       _consumePendingShare();
       _consumePendingOpenCall();
       _consumePendingOpenSms();
@@ -291,6 +305,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
     _permissionController.dispose();
     _shareCheckController.dispose();
     _authState.removeListener(_onAuthStateChanged);
+    _mainTabController.dispose();
     _sync.dispose();
     _authState.dispose();
     _themeMode.dispose();
@@ -413,6 +428,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
 
   void _applyShareCheckEvent(SharedCheckEvent event) {
     if (!mounted || !_shareCheckController.shouldAccept(event)) return;
+    _mainTabController.selectTab(ScamShieldTab.check);
     final navigator = _navigatorKey.currentState;
     if (navigator != null) {
       navigator.popUntil((route) => route.isFirst);
@@ -609,16 +625,8 @@ class _ScamShieldAppState extends State<ScamShieldApp>
       final navigator = _navigatorKey.currentState;
       if (navigator == null) return;
 
+      _mainTabController.selectTab(ScamShieldTab.smsAnalysis);
       navigator.popUntil((route) => route.isFirst);
-      await navigator.push<void>(
-        MaterialPageRoute<void>(
-          settings: const RouteSettings(name: '/sms_analysis'),
-          builder: (_) => SmsAnalysisScreen(
-            accessToken: _authState.session?.accessToken,
-            gateway: widget.smsAnalysisGateway,
-          ),
-        ),
-      );
     } catch (_) {
       return;
     } finally {
@@ -707,6 +715,24 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   void _onAuthStateChanged() {
+    final currentAccountId = _authState.isAuthenticated
+        ? (_authState.user?.id?.toString() ?? _authState.user?.username)
+        : null;
+    if (currentAccountId != _lastMainTabAccountId) {
+      if (_lastMainTabAccountId != null || currentAccountId == null) {
+        _mainTabController.resetProtectedTabs();
+        ReportService.clearCache();
+      }
+      _lastMainTabAccountId = currentAccountId;
+    }
+    if (!_firstFrameDrawn) {
+      _pendingPostFrameAuthSync = true;
+      return;
+    }
+    _flushAuthSync();
+  }
+
+  void _flushAuthSync() {
     _sync.sessionChanged();
     _syncNativeCallAuth(_authState);
     _syncNativeSmsAuth(_authState);
@@ -807,6 +833,9 @@ class _ScamShieldAppState extends State<ScamShieldApp>
   }
 
   void _configureNativeCallerIdIfPermitted() {
+    if (!_firstFrameDrawn) {
+      return;
+    }
     final permSnapshot = _permissionController.snapshot;
     if (permSnapshot == null ||
         permSnapshot.requiresTermsGate ||
@@ -903,7 +932,11 @@ class _ScamShieldAppState extends State<ScamShieldApp>
         Provider<UserQuotaRepository>.value(value: _userQuotaRepository),
         Provider<DisputeRepository>.value(value: _disputeRepository),
         Provider<MyReportsRepository>.value(value: _myReportsRepository),
+        Provider<CallAnalysisGateway>.value(value: widget.callAnalysisGateway),
         Provider<SmsAnalysisGateway>.value(value: widget.smsAnalysisGateway),
+        ChangeNotifierProvider<MainTabController>.value(
+          value: _mainTabController,
+        ),
         ChangeNotifierProvider<ProtectionSyncModel>.value(value: _sync),
         ChangeNotifierProvider<AuthState>.value(value: _authState),
         ChangeNotifierProvider<AndroidPermissionController>.value(
@@ -955,9 +988,7 @@ class _ScamShieldAppState extends State<ScamShieldApp>
                               controller: _permissionController,
                               onConfirmed: _handleTermsConfirmed,
                             )
-                          : const Scaffold(
-                              body: Center(child: CircularProgressIndicator()),
-                            ),
+                          : const ScamShieldStartupSplash(),
                     ),
                   ],
                 );

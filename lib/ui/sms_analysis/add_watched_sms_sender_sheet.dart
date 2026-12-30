@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -78,6 +77,11 @@ enum _MultiSelectKind { unwatched, watched }
 
 class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     with WidgetsBindingObserver {
+  static const double _initialExtent = 0.58;
+  static const double _minExtent = 0.40;
+  static const double _maxExtent = 0.90;
+  static const double _expandedThreshold = 0.78;
+
   final _inputController = TextEditingController();
   final _inputFocusNode = FocusNode();
   final _messengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -87,6 +91,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
   _MultiSelectKind? _selectionKind;
   final Set<String> _selectedCanonicals = <String>{};
 
+  bool _isExpanded = false;
   String _query = '';
   bool _loading = true;
   bool _loadFailed = false;
@@ -162,6 +167,20 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     _inputController.dispose();
     _inputFocusNode.dispose();
     super.dispose();
+  }
+
+  bool _onDraggableNotification(DraggableScrollableNotification notification) {
+    _updateExpandedState(notification.extent);
+    return false;
+  }
+
+  void _updateExpandedState(double extent) {
+    final nextExpanded = extent >= _expandedThreshold;
+    if (nextExpanded == _isExpanded) return;
+    if (!nextExpanded) {
+      _inputFocusNode.unfocus();
+    }
+    setState(() => _isExpanded = nextExpanded);
   }
 
   Future<void> _refreshSnapshot() async {
@@ -573,13 +592,8 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
     final colors = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
     final media = MediaQuery.of(context);
-    final viewInsetsBottom = media.viewInsets.bottom;
-    final safeBottom = viewInsetsBottom > 0 ? 0.0 : media.padding.bottom;
-    final availableHeight = math.max(
-      0.0,
-      media.size.height - media.padding.top - viewInsetsBottom - 16,
-    );
-    final sheetHeight = math.min(availableHeight, media.size.height * 0.88);
+    final bottomInset = media.padding.bottom;
+    final safeBottom = media.viewInsets.bottom > 0 ? 0.0 : bottomInset;
 
     final surfaceColor = isDark ? const Color(0xFF171F30) : Colors.white;
     final dividerColor = isDark ? const Color(0xFF233047) : AppTheme.border;
@@ -587,18 +601,20 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
         ? const Color(0xFF1A2438)
         : const Color(0xFFEEF1F6);
 
-    final validation = validateManualSmsSender(_query);
-    final filteredRecent = _query.trim().isEmpty
+    final activeQuery = _isExpanded ? _query : '';
+    final validation = validateManualSmsSender(activeQuery);
+    final filteredRecent = activeQuery.trim().isEmpty
         ? _recentItems
         : _recentItems
-              .where((item) => item.matchesQuery(_query))
+              .where((item) => item.matchesQuery(activeQuery))
               .toList(growable: false);
     final exactMatchesRecent =
         validation.isValid &&
         _recentItems.any(
           (item) => item.canonicalSender == validation.canonicalSender,
         );
-    final showManualPanel = validation.isValid && !exactMatchesRecent;
+    final showManualPanel =
+        _isExpanded && validation.isValid && !exactMatchesRecent;
     final manualAlreadyWatched =
         showManualPanel &&
         _snapshot.isSenderWatched(validation.canonicalSender);
@@ -615,157 +631,220 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
         visibleEligibleCanonicals.isNotEmpty &&
         visibleEligibleCanonicals.every(_selectedCanonicals.contains);
 
-    return AnimatedPadding(
-      duration: const Duration(milliseconds: 140),
-      curve: Curves.easeOut,
-      padding: EdgeInsets.only(bottom: viewInsetsBottom),
-      child: SizedBox(
-        height: sheetHeight,
-        child: Container(
-          key: const Key('add_watched_sms_sender_sheet'),
-          decoration: BoxDecoration(
-            color: surfaceColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.12),
-                blurRadius: 20,
-                offset: const Offset(0, -4),
+    return NotificationListener<DraggableScrollableNotification>(
+      onNotification: _onDraggableNotification,
+      child: DraggableScrollableSheet(
+        key: const Key('add_watched_sms_draggable_sheet'),
+        initialChildSize: _initialExtent,
+        minChildSize: _minExtent,
+        maxChildSize: _maxExtent,
+        snap: true,
+        snapSizes: const [_initialExtent, _maxExtent],
+        expand: false,
+        builder: (sheetContext, scrollController) {
+          return Container(
+            key: const Key('add_watched_sms_sender_sheet'),
+            decoration: BoxDecoration(
+              color: surfaceColor,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(24),
               ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: ScaffoldMessenger(
-            key: _messengerKey,
-            child: Scaffold(
-              backgroundColor: Colors.transparent,
-              resizeToAvoidBottomInset: false,
-              body: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeader(colors, isDark),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-                    child: TextField(
-                      key: const Key('add_watched_sms_input'),
-                      controller: _inputController,
-                      focusNode: _inputFocusNode,
-                      keyboardType: TextInputType.text,
-                      textInputAction: TextInputAction.done,
-                      onChanged: (value) => setState(() => _query = value),
-                      onSubmitted: (_) {
-                        if (showManualPanel && !manualAlreadyWatched) {
-                          _watchManualSender(validation);
-                        }
-                      },
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: 'Nhập số, đầu số hoặc tên (VD: MobiFone)',
-                        prefixIcon: Icon(
-                          Icons.sms_outlined,
-                          size: 20,
-                          color: colors.onSurfaceVariant,
-                        ),
-                        suffixIcon: _query.isNotEmpty
-                            ? IconButton(
-                                key: const Key('add_watched_sms_clear_input'),
-                                tooltip: 'Xóa nội dung nhập',
-                                icon: const Icon(Icons.close_rounded, size: 18),
-                                onPressed: () {
-                                  _inputController.clear();
-                                  setState(() => _query = '');
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.12),
+                  blurRadius: 20,
+                  offset: const Offset(0, -4),
+                ),
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: ScaffoldMessenger(
+              key: _messengerKey,
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                resizeToAvoidBottomInset: true,
+                bottomNavigationBar: multiSelectActive
+                    ? _buildBottomCtaBar(
+                        isDark: isDark,
+                        dividerColor: dividerColor,
+                        safeBottom: safeBottom,
+                      )
+                    : null,
+                body: CustomScrollView(
+                  controller: scrollController,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildHeader(colors, isDark),
+                          if (_isExpanded)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                              child: TextField(
+                                key: const Key('add_watched_sms_input'),
+                                controller: _inputController,
+                                focusNode: _inputFocusNode,
+                                keyboardType: TextInputType.text,
+                                textInputAction: TextInputAction.done,
+                                onChanged: (value) =>
+                                    setState(() => _query = value),
+                                onSubmitted: (_) {
+                                  if (showManualPanel &&
+                                      !manualAlreadyWatched) {
+                                    _watchManualSender(validation);
+                                  }
                                 },
-                              )
-                            : null,
-                        filled: true,
-                        fillColor: inputFill,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(14),
-                          borderSide: BorderSide.none,
-                        ),
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: 'Nhập số, đầu số hoặc tên',
+                                  hintStyle: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w400,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                  prefixIcon: Icon(
+                                    Icons.sms_outlined,
+                                    size: 20,
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                  suffixIcon: _query.isNotEmpty
+                                      ? IconButton(
+                                          key: const Key(
+                                            'add_watched_sms_clear_input',
+                                          ),
+                                          tooltip: 'Xóa nội dung nhập',
+                                          icon: const Icon(
+                                            Icons.close_rounded,
+                                            size: 18,
+                                          ),
+                                          onPressed: () {
+                                            _inputController.clear();
+                                            setState(() => _query = '');
+                                          },
+                                        )
+                                      : null,
+                                  filled: true,
+                                  fillColor: inputFill,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 12,
+                                  ),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (_isExpanded && validation.isInvalid)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                              child: Text(
+                                validation.errorMessage ?? '',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: isDark
+                                      ? const Color(0xFFFCA5A5)
+                                      : AppTheme.error,
+                                ),
+                              ),
+                            ),
+                          Divider(height: 1, color: dividerColor),
+                        ],
                       ),
                     ),
-                  ),
-                  if (validation.isInvalid)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                      child: Text(
-                        validation.errorMessage ?? '',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: isDark
-                              ? const Color(0xFFFCA5A5)
-                              : AppTheme.error,
-                        ),
-                      ),
-                    ),
-                  Divider(height: 1, color: dividerColor),
-                  Expanded(
-                    child: ListView(
+                    SliverPadding(
                       padding: EdgeInsets.only(
                         top: 10,
                         bottom: multiSelectActive ? 16 : safeBottom + 20,
                       ),
-                      children: [
-                        if (showManualPanel)
+                      sliver: SliverList(
+                        delegate: SliverChildListDelegate([
+                          if (showManualPanel)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                              child: manualAlreadyWatched
+                                  ? _ManualAlreadyWatchedNotice(
+                                      displaySender: validation.displaySender,
+                                    )
+                                  : _ManualWatchActionCard(
+                                      displaySender: validation.displaySender,
+                                      busy: _submitting,
+                                      onWatch: () =>
+                                          _watchManualSender(validation),
+                                    ),
+                            ),
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                            child: manualAlreadyWatched
-                                ? _ManualAlreadyWatchedNotice(
-                                    displaySender: validation.displaySender,
-                                  )
-                                : _ManualWatchActionCard(
-                                    displaySender: validation.displaySender,
-                                    busy: _submitting,
-                                    onWatch: () =>
-                                        _watchManualSender(validation),
-                                  ),
-                          ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 2, 12, 6),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  multiSelectActive
-                                      ? 'Đã chọn ${_selectedCanonicals.length} đầu số'
-                                      : 'Đầu số SMS gần đây',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    color: multiSelectActive
-                                        ? (isDark
-                                              ? const Color(0xFF9ACCFF)
-                                              : AppTheme.navy)
-                                        : colors.onSurfaceVariant,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
+                            padding: const EdgeInsets.fromLTRB(16, 2, 12, 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    multiSelectActive
+                                        ? 'Đã chọn ${_selectedCanonicals.length} đầu số'
+                                        : 'Đầu số SMS gần đây',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: multiSelectActive
+                                          ? (isDark
+                                                ? const Color(0xFF9ACCFF)
+                                                : AppTheme.navy)
+                                          : colors.onSurfaceVariant,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
                                   ),
                                 ),
-                              ),
-                              if (multiSelectActive) ...[
-                                if (visibleEligibleCanonicals.isNotEmpty)
+                                if (multiSelectActive) ...[
+                                  if (visibleEligibleCanonicals.isNotEmpty)
+                                    TextButton(
+                                      key: const Key(
+                                        'add_watched_select_all_button',
+                                      ),
+                                      onPressed: _submitting
+                                          ? null
+                                          : () => _toggleSelectAllVisible(
+                                              visibleEligibleCanonicals,
+                                              allSelected:
+                                                  allVisibleEligibleSelected,
+                                            ),
+                                      style: TextButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 4,
+                                        ),
+                                        minimumSize: Size.zero,
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                        visualDensity: VisualDensity.compact,
+                                      ),
+                                      child: Text(
+                                        allVisibleEligibleSelected
+                                            ? 'Bỏ chọn hết'
+                                            : 'Chọn hết',
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
                                   TextButton(
                                     key: const Key(
-                                      'add_watched_select_all_button',
+                                      'add_watched_clear_selection',
                                     ),
                                     onPressed: _submitting
                                         ? null
-                                        : () => _toggleSelectAllVisible(
-                                            visibleEligibleCanonicals,
-                                            allSelected:
-                                                allVisibleEligibleSelected,
-                                          ),
+                                        : () =>
+                                              setState(_clearMultiSelectState),
                                     style: TextButton.styleFrom(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
@@ -776,118 +855,89 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
                                           MaterialTapTargetSize.shrinkWrap,
                                       visualDensity: VisualDensity.compact,
                                     ),
-                                    child: Text(
-                                      allVisibleEligibleSelected
-                                          ? 'Bỏ chọn hết'
-                                          : 'Chọn hết',
-                                      style: const TextStyle(
+                                    child: const Text(
+                                      'Bỏ chọn',
+                                      style: TextStyle(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w700,
                                       ),
                                     ),
                                   ),
-                                TextButton(
-                                  key: const Key('add_watched_clear_selection'),
-                                  onPressed: _submitting
-                                      ? null
-                                      : () => setState(_clearMultiSelectState),
-                                  style: TextButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    minimumSize: Size.zero,
-                                    tapTargetSize:
-                                        MaterialTapTargetSize.shrinkWrap,
-                                    visualDensity: VisualDensity.compact,
-                                  ),
-                                  child: const Text(
-                                    'Bỏ chọn',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        if (_loading)
-                          const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 36),
-                            child: Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  CircularProgressIndicator(),
-                                  SizedBox(height: 12),
-                                  Text('Đang tải danh sách đầu số SMS...'),
                                 ],
-                              ),
+                              ],
                             ),
-                          )
-                        else if (_loadFailed)
-                          _buildLoadError(colors)
-                        else if (!_smsPermissionGranted)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                            child: _SmsPermissionPromptCard(
-                              requesting: _requestingPermission,
-                              onRequestPermission: _requestSmsPermission,
-                            ),
-                          )
-                        else if (filteredRecent.isEmpty)
-                          _buildEmptyRecent(
-                            colors,
-                            showManualPanel: showManualPanel,
-                          )
-                        else
-                          for (var i = 0; i < filteredRecent.length; i++) ...[
-                            if (i > 0)
-                              Divider(
-                                height: 1,
-                                indent: 70,
-                                endIndent: 16,
-                                color: dividerColor,
+                          ),
+                          if (_loading)
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 36),
+                              child: Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    CircularProgressIndicator(),
+                                    SizedBox(height: 12),
+                                    Text('Đang tải danh sách đầu số SMS...'),
+                                  ],
+                                ),
                               ),
-                            _RecentSmsSenderRow(
-                              item: filteredRecent[i],
-                              alreadyWatched: _snapshot.isSenderWatched(
-                                filteredRecent[i].canonicalSender,
+                            )
+                          else if (_loadFailed)
+                            _buildLoadError(colors)
+                          else if (!_smsPermissionGranted)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                              child: _SmsPermissionPromptCard(
+                                requesting: _requestingPermission,
+                                onRequestPermission: _requestSmsPermission,
                               ),
-                              selectionKind: activeSelectionKind,
-                              selected:
-                                  activeSelectionKind ==
-                                      _kindForItem(filteredRecent[i]) &&
-                                  _selectedCanonicals.contains(
-                                    filteredRecent[i].canonicalSender,
-                                  ),
-                              disabled: _submitting,
-                              onTap: () => _toggleSelection(filteredRecent[i]),
-                              onLongPress: () =>
-                                  _enterMultiSelect(filteredRecent[i]),
-                              onWatch: () =>
-                                  _watchSingleRecentItem(filteredRecent[i]),
-                              onUnwatch: () => _confirmAndUnwatchRecentItem(
-                                filteredRecent[i],
+                            )
+                          else if (filteredRecent.isEmpty)
+                            _buildEmptyRecent(
+                              colors,
+                              showManualPanel: showManualPanel,
+                            )
+                          else
+                            for (var i = 0; i < filteredRecent.length; i++) ...[
+                              if (i > 0)
+                                Divider(
+                                  height: 1,
+                                  indent: 70,
+                                  endIndent: 16,
+                                  color: dividerColor,
+                                ),
+                              _RecentSmsSenderRow(
+                                item: filteredRecent[i],
+                                alreadyWatched: _snapshot.isSenderWatched(
+                                  filteredRecent[i].canonicalSender,
+                                ),
+                                selectionKind: activeSelectionKind,
+                                selected:
+                                    activeSelectionKind ==
+                                        _kindForItem(filteredRecent[i]) &&
+                                    _selectedCanonicals.contains(
+                                      filteredRecent[i].canonicalSender,
+                                    ),
+                                disabled: _submitting,
+                                onTap: () =>
+                                    _toggleSelection(filteredRecent[i]),
+                                onLongPress: () =>
+                                    _enterMultiSelect(filteredRecent[i]),
+                                onWatch: () =>
+                                    _watchSingleRecentItem(filteredRecent[i]),
+                                onUnwatch: () => _confirmAndUnwatchRecentItem(
+                                  filteredRecent[i],
+                                ),
                               ),
-                            ),
-                          ],
-                      ],
+                            ],
+                        ]),
+                      ),
                     ),
-                  ),
-                  if (multiSelectActive)
-                    _buildBottomCtaBar(
-                      isDark: isDark,
-                      dividerColor: dividerColor,
-                      safeBottom: safeBottom,
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -898,6 +948,7 @@ class _AddWatchedSmsSenderSheetState extends State<AddWatchedSmsSenderSheet>
       children: [
         Center(
           child: Container(
+            key: const Key('add_watched_sms_drag_handle'),
             margin: const EdgeInsets.only(top: 10, bottom: 6),
             width: 38,
             height: 4,

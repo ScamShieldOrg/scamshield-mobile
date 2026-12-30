@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../data/models/api_exception.dart';
@@ -25,6 +27,7 @@ class AuthState extends ChangeNotifier {
   AuthSession? get session => _session;
   AuthUser? get user => _session?.user;
   bool get isAuthenticated => _session != null;
+  bool get isInitializing => _isInitializing;
   bool get isBusy => _isInitializing || _isSigningOut;
   bool get isLoginScreenOpen => _activeLoginScreenCount > 0;
 
@@ -38,8 +41,12 @@ class AuthState extends ChangeNotifier {
 
   final _previousTokens = <String>{};
   Future<AuthSession?>? _renewal;
+  Future<void>? _revalidationFuture;
   bool _refreshRejected = false;
   bool _disposed = false;
+
+  @visibleForTesting
+  Future<void>? get pendingRevalidation => _revalidationFuture;
 
   static const _expired = ApiException(
     'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
@@ -124,25 +131,88 @@ class AuthState extends ChangeNotifier {
     final generation = _sessionGeneration;
     _isInitializing = true;
     _notifySessionListeners();
-    try {
-      final restored = await _authRepository.restoreSession();
-      if (generation != _sessionGeneration) {
-        return;
-      }
-      _session = restored;
-      _status = restored != null
-          ? AuthStatus.authenticated
-          : AuthStatus.unauthenticated;
-    } catch (_) {
-      if (generation != _sessionGeneration) {
-        return;
-      }
-      _session = null;
-      _status = AuthStatus.unauthenticated;
-    } finally {
-      _isInitializing = false;
-      _notifySessionListeners();
-    }
+
+    final ready = Completer<void>();
+    var emittedCached = false;
+    String? cachedAccessToken;
+    SessionRevalidationResult? revalidationResult;
+
+    final restoreFuture = _authRepository.supportsOptimisticRestore
+        ? _authRepository.restoreSessionWithCache(
+            onCachedSession: (cached) {
+              if (generation != _sessionGeneration) {
+                if (!ready.isCompleted) ready.complete();
+                return;
+              }
+              emittedCached = true;
+              cachedAccessToken = cached.accessToken;
+              _session = cached;
+              _status = AuthStatus.authenticated;
+              _isInitializing = false;
+              _notifySessionListeners();
+              if (!ready.isCompleted) ready.complete();
+            },
+            onRevalidated: (result) {
+              revalidationResult = result;
+            },
+          )
+        : _authRepository.restoreSession();
+
+    final backgroundFuture = restoreFuture
+        .then((restored) {
+          if (generation != _sessionGeneration) {
+            return;
+          }
+          if (emittedCached) {
+            if (_session?.accessToken != cachedAccessToken) return;
+            switch (revalidationResult) {
+              case SessionRevalidationUpdated(:final session):
+                if (_session != null &&
+                    _session!.accessToken != session.accessToken) {
+                  _previousTokens.add(_session!.accessToken);
+                }
+                _session = session;
+                _status = AuthStatus.authenticated;
+                _notifySessionListeners();
+              case SessionRevalidationRejected():
+                _previousTokens.clear();
+                _renewal = null;
+                _refreshRejected = false;
+                _session = null;
+                _status = AuthStatus.unauthenticated;
+                _notifySessionListeners();
+              case SessionRevalidationPreserved():
+              case SessionRevalidationUnconfirmed():
+              case SessionRevalidationStale():
+              case null:
+                break;
+            }
+            return;
+          }
+          _session = restored;
+          _status = restored != null
+              ? AuthStatus.authenticated
+              : AuthStatus.unauthenticated;
+          _isInitializing = false;
+          _notifySessionListeners();
+        })
+        .catchError((Object _) {
+          if (generation != _sessionGeneration || emittedCached) {
+            return;
+          }
+          _session = null;
+          _status = AuthStatus.unauthenticated;
+          _isInitializing = false;
+          _notifySessionListeners();
+        })
+        .whenComplete(() {
+          if (!ready.isCompleted) {
+            ready.complete();
+          }
+        });
+
+    _revalidationFuture = backgroundFuture;
+    await ready.future;
   }
 
   void setAuthenticatedSession(AuthSession session) {

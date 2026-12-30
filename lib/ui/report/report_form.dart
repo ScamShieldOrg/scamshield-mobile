@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
+import '../../app/main_tab_controller.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/api_exception.dart';
@@ -12,6 +13,7 @@ import '../../data/services/report_location_service.dart';
 import '../../data/services/report_service.dart';
 import '../auth/session_expired_dialog.dart';
 import '../my_reports/my_report_detail_screen.dart';
+import '../shared/scamshield_navigation.dart';
 import '../call_analysis/call_ai_analysis_card.dart';
 import '../call_analysis/call_analysis_channel.dart';
 import '../call_analysis/call_analysis_models.dart';
@@ -69,6 +71,7 @@ class ReportForm extends StatefulWidget {
     this.onShowPrivacyNotice,
     this.pinSubmit = false,
     this.onBusyChanged,
+    this.embeddedInShell = false,
   });
 
   final String accessToken;
@@ -81,6 +84,7 @@ class ReportForm extends StatefulWidget {
   final VoidCallback? onShowPrivacyNotice;
   final bool pinSubmit;
   final ValueChanged<bool>? onBusyChanged;
+  final bool embeddedInShell;
 
   @override
   ReportFormState createState() => ReportFormState();
@@ -209,12 +213,18 @@ class ReportFormState extends State<ReportForm>
         expiredToken: token,
       );
       if (mounted && !loggedIn && route?.isCurrent == true) {
-        Navigator.of(context).pop();
+        if (widget.embeddedInShell) {
+          context.read<MainTabController?>()?.selectTab(ScamShieldTab.check);
+        } else {
+          Navigator.of(context).pop();
+        }
       }
     } finally {
       _showingSessionExpired = false;
     }
   }
+
+  Future<void> refreshCategories() => _loadCategories();
 
   Future<void> _loadCategories() async {
     final token = widget.accessToken;
@@ -630,7 +640,7 @@ class ReportFormState extends State<ReportForm>
       _identifier.clear();
       _description.clear();
       setState(() {
-        _submitted = true;
+        _submitted = !widget.embeddedInShell;
         _files.clear();
         _callEvidence = null;
         _callEvidenceError = null;
@@ -647,12 +657,16 @@ class ReportFormState extends State<ReportForm>
         'Đã gửi báo cáo ${report.code}. Vui lòng theo dõi kết quả kiểm duyệt.',
         success: true,
       );
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute<void>(
-          builder: (_) =>
-              MyReportDetailScreen(reportId: report.id, accessToken: token),
-        ),
+      final detailRoute = MaterialPageRoute<void>(
+        builder: (_) =>
+            MyReportDetailScreen(reportId: report.id, accessToken: token),
       );
+      final navigator = Navigator.of(context);
+      if (widget.embeddedInShell) {
+        navigator.push(detailRoute);
+      } else {
+        navigator.pushReplacement(detailRoute);
+      }
     });
   }
 
