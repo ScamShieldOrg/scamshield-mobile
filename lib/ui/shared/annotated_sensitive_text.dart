@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'tier2_analysis_model.dart';
 
@@ -378,6 +379,7 @@ class AnnotatedTextLine extends StatelessWidget {
     }
 
     final brightness = Theme.of(context).brightness;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Text.rich(
       TextSpan(
         style: baseStyle,
@@ -386,7 +388,7 @@ class AnnotatedTextLine extends StatelessWidget {
             if (!seg.isInteractive)
               TextSpan(text: seg.text)
             else
-              _buildInteractiveSpan(seg, brightness),
+              _buildInteractiveSpan(seg, brightness, reduceMotion),
         ],
       ),
     );
@@ -395,6 +397,7 @@ class AnnotatedTextLine extends StatelessWidget {
   WidgetSpan _buildInteractiveSpan(
     AnnotatedTextSegment segment,
     Brightness brightness,
+    bool reduceMotion,
   ) {
     final palette = _highlightColorsForKind(segment.kind, brightness);
     final isSelected =
@@ -408,31 +411,86 @@ class AnnotatedTextLine extends StatelessWidget {
       baseline: TextBaseline.alphabetic,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: onTapSegment == null ? null : () => onTapSegment!(segment),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          margin: const EdgeInsets.symmetric(horizontal: 1.5),
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-          decoration: BoxDecoration(
-            color: palette.chipBg,
-            borderRadius: BorderRadius.circular(4),
-            border: Border(
-              bottom: BorderSide(color: palette.underline, width: 2),
-            ),
-            boxShadow: isSelected
-                ? [
-                    BoxShadow(
-                      color: palette.underline.withValues(alpha: 0.48),
-                      spreadRadius: 1.5,
+        onTap: onTapSegment == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                onTapSegment!(segment);
+              },
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: isSelected ? 1.0 : 0.0),
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          builder: (context, progress, child) {
+            final activeBg = Color.lerp(
+              palette.chipBg,
+              palette.underline.withValues(
+                alpha: brightness == Brightness.dark ? 0.34 : 0.24,
+              ),
+              progress,
+            )!;
+            return Container(
+              margin: const EdgeInsets.symmetric(horizontal: 1.5),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                color: activeBg,
+                borderRadius: BorderRadius.circular(5),
+                boxShadow: progress > 0.05
+                    ? [
+                        BoxShadow(
+                          color: palette.underline.withValues(
+                            alpha: 0.42 * progress,
+                          ),
+                          spreadRadius: 1.2 * progress,
+                          blurRadius: 4 * progress,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: child,
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: 2.2,
+                    child: Stack(
+                      children: [
+                        Container(
+                          decoration: BoxDecoration(
+                            color: palette.underline.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                        FractionallySizedBox(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: 0.35 + (0.65 * progress),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: palette.underline,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ]
-                : null,
-          ),
+                  ),
+                ],
+              ),
+            );
+          },
           child: Text(
             segment.text,
             style: baseStyle.copyWith(
               color: palette.chipText,
-              fontWeight: FontWeight.w600,
+              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
               height: 1.3,
             ),
           ),
@@ -706,7 +764,9 @@ class _AnnotatedSensitiveMessageBoxState
           ),
         ),
         AnimatedSwitcher(
-          duration: const Duration(milliseconds: 180),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
           switchInCurve: Curves.easeOutCubic,
           switchOutCurve: Curves.easeInCubic,
           child: activeSegment != null
@@ -794,7 +854,9 @@ class _KeywordChipItem extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(999),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 140),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: palette.chipBg,

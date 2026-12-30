@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/models/my_report_models.dart';
+import '../shared/tab_skeleton.dart';
 import 'my_reports_formatting.dart';
 
 class MyReportsMetricsGrid extends StatelessWidget {
@@ -119,12 +120,14 @@ class _MetricTile extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           if (isLoading)
-            Container(
-              height: 28,
-              width: 56,
-              decoration: BoxDecoration(
-                color: colors.secondaryContainer,
-                borderRadius: BorderRadius.circular(6),
+            ShimmerSweep(
+              child: Container(
+                height: 28,
+                width: 64,
+                decoration: BoxDecoration(
+                  color: colors.secondaryContainer,
+                  borderRadius: BorderRadius.circular(6),
+                ),
               ),
             )
           else

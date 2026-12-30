@@ -181,7 +181,9 @@ class _ScamCheckComposerState extends State<ScamCheckComposer> {
         ],
         AnimatedContainer(
           key: const Key('scam_check_composer_shell'),
-          duration: const Duration(milliseconds: 160),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 160),
           curve: Curves.easeOut,
           decoration: BoxDecoration(
             color: ScamCheckWebTheme.composerSurface(isDark),
@@ -455,7 +457,12 @@ class _SendCircleButton extends StatelessWidget {
           shape: const CircleBorder(),
           child: InkWell(
             key: const Key('scam_check_submit_button'),
-            onTap: canSubmit ? onPressed : null,
+            onTap: canSubmit
+                ? () {
+                    HapticFeedback.lightImpact();
+                    onPressed();
+                  }
+                : null,
             customBorder: const CircleBorder(),
             child: SizedBox(
               width: 38,

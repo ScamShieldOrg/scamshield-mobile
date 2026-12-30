@@ -13,6 +13,7 @@ import '../dispute/submit_dispute_screen.dart';
 import '../education/education_screen.dart';
 import '../my_reports/my_reports_screen.dart';
 import '../resources/resource_screen.dart';
+import 'empty_state_card.dart';
 import 'scamshield_header.dart';
 import 'scamshield_logo.dart';
 import 'scamshield_navigation.dart';
@@ -497,7 +498,8 @@ class _SectionPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: const ScamShieldHeader(),
+      extendBody: true,
+      appBar: ScamShieldHeader(pageTitle: title),
       endDrawer: GuestMenu(
         onSignOut: onSignOut,
         onLightModeChanged: onLightModeChanged,
@@ -508,26 +510,34 @@ class _SectionPage extends StatelessWidget {
         onLightModeChanged: onLightModeChanged,
       ),
       body: SafeArea(
+        top: false,
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
           children: [
-            Text(title, style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
-            for (final (heading, description) in cards)
-              Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                child: ListTile(
-                  contentPadding: const EdgeInsets.all(16),
-                  title: Text(
-                    heading,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(description),
+            if (cards.isEmpty)
+              EmptyStateCard(
+                icon: Icons.construction_rounded,
+                tone: EmptyStateTone.emerald,
+                title: 'Tính năng đang được chuẩn bị',
+                description: 'Mục này chưa khả dụng trên ứng dụng di động.',
+                actionLabel: 'Quay lại',
+                actionIcon: Icons.arrow_back_rounded,
+                onAction: () => Navigator.of(context).maybePop(),
+              )
+            else
+              for (final (heading, description) in cards)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: EmptyStateCard(
+                    icon: Icons.upcoming_outlined,
+                    tone: EmptyStateTone.emerald,
+                    title: heading,
+                    description: description,
+                    actionLabel: 'Quay lại',
+                    actionIcon: Icons.arrow_back_rounded,
+                    onAction: () => Navigator.of(context).maybePop(),
                   ),
                 ),
-              ),
           ],
         ),
       ),

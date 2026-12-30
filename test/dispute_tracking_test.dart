@@ -15,6 +15,7 @@ import 'package:scamshield_mobile/data/models/dispute_models.dart';
 import 'package:scamshield_mobile/data/repositories/auth_repository.dart';
 import 'package:scamshield_mobile/data/repositories/dispute_repository.dart';
 import 'package:scamshield_mobile/data/repositories/user_quota_repository.dart';
+import 'package:scamshield_mobile/data/services/auth_api_service.dart';
 import 'package:scamshield_mobile/data/services/dispute_api_service.dart';
 import 'package:scamshield_mobile/data/services/session_storage_service.dart';
 import 'package:scamshield_mobile/data/services/user_quota_api_service.dart';
@@ -23,6 +24,25 @@ import 'package:scamshield_mobile/ui/dispute/dispute_tracking_viewmodel.dart';
 
 Widget _wrapTrackingScreen({AuthUser? user, http.Client? disputeClient}) {
   final authRepository = AuthRepository(
+    apiService: AuthApiService(
+      baseUrl: 'http://localhost:8080/api',
+      client: MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'isSuccess': true,
+            'data': {
+              'id': user?.id ?? 1,
+              'username': user?.username ?? 'nguyenvana@gmail.com',
+              'fullName': user?.fullName ?? 'Nguyễn Văn A',
+              'email': user?.email ?? 'nguyenvana@gmail.com',
+              'role': user?.role ?? 'REGISTERED_USER',
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    ),
     storageService: InMemorySessionStorageService(),
   );
   final authState = AuthState(authRepository: authRepository);
@@ -248,16 +268,27 @@ void main() {
         expect(find.text('#DSP-2814'), findsOneWidget);
         expect(find.text('#DSP-3091'), findsNothing);
 
-        await tester.tap(find.byKey(const ValueKey('user_menu_button')));
+        await tester.tap(find.text('Menu'));
         await tester.pumpAndSettle();
-        expect(find.text('Đăng xuất an toàn'), findsOneWidget);
-
-        await tester.tap(find.byIcon(Icons.close_rounded));
-        await tester.pumpAndSettle();
-
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('tracking_create_new_dispute_button')),
+        expect(find.byType(Drawer), findsOneWidget);
+        await tester.scrollUntilVisible(
+          find.text('Đăng xuất'),
+          150,
+          scrollable: find.descendant(
+            of: find.byType(Drawer),
+            matching: find.byType(Scrollable),
+          ),
         );
+        expect(find.text('Đăng xuất'), findsOneWidget);
+
+        Navigator.of(tester.element(find.byType(Drawer))).pop();
+        await tester.pumpAndSettle();
+
+        await tester.drag(
+          find.byType(SingleChildScrollView).first,
+          const Offset(0, -800),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey('tracking_create_new_dispute_button')),
         );

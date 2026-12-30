@@ -14,6 +14,7 @@ import '../dispute/submit_dispute_validation.dart';
 import '../report/report_screen.dart';
 import '../report/report_target_validation.dart';
 import '../shared/scamshield_navigation.dart';
+import '../shared/scamshield_toast.dart';
 import 'scam_check_composer.dart';
 import 'scam_check_error_callout.dart';
 import 'scam_check_loading_card.dart';
@@ -310,6 +311,10 @@ class _ScamCheckCardState extends State<ScamCheckCard> {
     String message, {
     Duration duration = const Duration(milliseconds: 4000),
   }) {
+    if (Overlay.maybeOf(context, rootOverlay: true) != null) {
+      ScamShieldToast.show(context, message: message, duration: duration);
+      return;
+    }
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger

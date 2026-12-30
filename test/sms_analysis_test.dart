@@ -1326,7 +1326,8 @@ void main() {
           find.byKey(const Key('watched_sender_row_0987654321')),
         );
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump();
 
         final threadFinder = find.byType(SmsSenderThreadScreen);
         expect(threadFinder, findsOneWidget);
@@ -1738,7 +1739,6 @@ void main() {
           ),
         ),
       );
-
       await tester.tap(
         find.descendant(
           of: find.byType(ScamShieldNavigation),
@@ -1761,7 +1761,9 @@ void main() {
           matching: find.text('Tin nhắn'),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
       expect(
         tester
             .widget<ScamShieldNavigation>(find.byType(ScamShieldNavigation))
