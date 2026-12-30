@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/education_hub.dart';
 import '../../data/repositories/education_repository.dart';
+import '../shared/empty_state_card.dart';
 import '../shared/guest_menu.dart';
 import '../shared/scamshield_header.dart';
 import '../shared/scamshield_navigation.dart';
@@ -126,32 +127,34 @@ class _EducationScreenState extends State<EducationScreen> {
                   ),
                 )
               else if (_failed)
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      children: [
-                        Text(
-                          'Chưa tải được cẩm nang an toàn.',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: colors.error),
-                        ),
-                        const SizedBox(height: 8),
-                        OutlinedButton.icon(
-                          onPressed: _load,
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Thử lại'),
-                        ),
-                      ],
-                    ),
-                  ),
+                EmptyStateCard(
+                  icon: Icons.wifi_off_rounded,
+                  tone: EmptyStateTone.error,
+                  title: 'Chưa tải được cẩm nang an toàn.',
+                  description:
+                      'Vui lòng kiểm tra kết nối mạng và thử tải lại danh sách tình huống phòng tránh lừa đảo.',
+                  actionLabel: 'Thử lại',
+                  actionIcon: Icons.refresh_rounded,
+                  onAction: _load,
                 )
               else if (hub != null)
                 if (hub.scenarios.isEmpty)
-                  Text(
-                    'Chưa có tình huống cho chủ đề này.',
-                    style: TextStyle(color: colors.onSurfaceVariant),
+                  EmptyStateCard(
+                    icon: Icons.menu_book_outlined,
+                    tone: EmptyStateTone.emerald,
+                    title: 'Chưa có tình huống cho chủ đề này.',
+                    description: _categoryCode != null
+                        ? 'Bạn có thể quay lại xem toàn bộ thư viện thủ đoạn hoặc tải lại dữ liệu mới nhất.'
+                        : 'Thư viện tình huống phòng tránh lừa đảo đang được cập nhật thêm nội dung mới.',
+                    actionLabel: _categoryCode != null
+                        ? 'Xem tất cả chủ đề'
+                        : 'Tải lại',
+                    actionIcon: _categoryCode != null
+                        ? Icons.filter_alt_off_outlined
+                        : Icons.refresh_rounded,
+                    onAction: _categoryCode != null
+                        ? () => _selectCategory(null)
+                        : _load,
                   )
                 else ...[
                   if (hub.totalScenarios > hub.scenarios.length)

@@ -350,6 +350,7 @@ class _WheelPopoverPickerState<T> extends State<WheelPopoverPicker<T>> {
     if (!commit) {
       widget.onPreviewChanged?.call(session.initialValue);
     } else if (session.currentValue != session.initialValue) {
+      HapticFeedback.lightImpact();
       widget.onChanged(session.currentValue);
     }
 
@@ -461,6 +462,7 @@ class _WheelPopoverPickerState<T> extends State<WheelPopoverPicker<T>> {
 
   void _handleTap() {
     if (!widget.enabled || _session != null) return;
+    HapticFeedback.selectionClick();
     _openSession(mode: _WheelInteractionMode.tapOpen, holdStartGlobalY: 0);
   }
 
@@ -556,11 +558,15 @@ class _WheelPopoverPickerState<T> extends State<WheelPopoverPicker<T>> {
       return;
     }
     if (!session.wheelController.hasClients) return;
-    session.wheelController.animateTo(
-      index * _itemExtent,
-      duration: _tapScrollDuration,
-      curve: _snapCurve,
-    );
+    if (MediaQuery.disableAnimationsOf(context)) {
+      session.wheelController.jumpTo(index * _itemExtent);
+    } else {
+      session.wheelController.animateTo(
+        index * _itemExtent,
+        duration: _tapScrollDuration,
+        curve: _snapCurve,
+      );
+    }
   }
 
   Widget _buildWheelItem({
@@ -674,7 +680,9 @@ class _WheelPopoverPickerState<T> extends State<WheelPopoverPicker<T>> {
             height: _viewportHeight,
             child: TweenAnimationBuilder<double>(
               tween: Tween<double>(begin: 0.0, end: 1.0),
-              duration: _entranceDuration,
+              duration: MediaQuery.disableAnimationsOf(overlayContext)
+                  ? Duration.zero
+                  : _entranceDuration,
               curve: Curves.easeOutCubic,
               builder: (context, progress, child) {
                 final scale = 0.90 + 0.10 * progress;

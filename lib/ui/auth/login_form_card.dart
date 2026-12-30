@@ -92,6 +92,16 @@ class _LoginFormCardState extends State<LoginFormCard> {
   Widget build(BuildContext context) {
     final viewModel = context.watch<LoginViewModel>();
     final baseTheme = Theme.of(context);
+    final colors = baseTheme.colorScheme;
+    final isDark = baseTheme.brightness == Brightness.dark;
+    final emerald = isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
+    final errorFg = isDark ? const Color(0xFFFECDD3) : AppTheme.error;
+    final errorBg = isDark ? const Color(0x2BF43F5E) : AppTheme.errorSurface;
+    final errorBorder = isDark ? const Color(0x4DFB7185) : AppTheme.errorBorder;
+    final ctaBg = isDark ? const Color(0xFF10B981) : AppTheme.navy;
+    final ctaFg = isDark ? const Color(0xFF020617) : Colors.white;
+    final googleBg = isDark ? const Color(0xFF1E293B) : Colors.white;
+
     final formTheme = baseTheme.copyWith(
       textTheme: baseTheme.textTheme.apply(fontFamily: 'sans-serif'),
     );
@@ -102,9 +112,11 @@ class _LoginFormCardState extends State<LoginFormCard> {
       data: formTheme,
       child: Card(
         margin: EdgeInsets.zero,
+        color: colors.surface,
+        elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
-          side: const BorderSide(color: AppTheme.border),
+          side: BorderSide(color: colors.outlineVariant),
         ),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
@@ -119,388 +131,401 @@ class _LoginFormCardState extends State<LoginFormCard> {
                     'Đăng Nhập',
                     style: formTheme.textTheme.headlineMedium?.copyWith(
                       fontFamily: 'sans-serif',
-                      color: AppTheme.ink,
+                      color: colors.onSurface,
                       fontWeight: FontWeight.w800,
                       letterSpacing: -0.4,
                     ),
                   ),
-                const SizedBox(height: 20),
-                if (errorMessage != null) ...[
-                  Semantics(
-                    liveRegion: true,
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppTheme.errorSurface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppTheme.errorBorder),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Padding(
-                            padding: EdgeInsets.only(top: 1),
-                            child: Icon(
-                              Icons.error_outline,
-                              size: 18,
-                              color: AppTheme.error,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              errorMessage,
-                              style: const TextStyle(
-                                fontFamily: 'sans-serif',
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: AppTheme.error,
+                  const SizedBox(height: 20),
+                  if (errorMessage != null) ...[
+                    Semantics(
+                      liveRegion: true,
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: errorBg,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: errorBorder),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 1),
+                              child: Icon(
+                                Icons.error_outline,
+                                size: 18,
+                                color: errorFg,
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                errorMessage,
+                                style: TextStyle(
+                                  fontFamily: 'sans-serif',
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: errorFg,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                  Text(
+                    'Số điện thoại hoặc Email',
+                    style: TextStyle(
+                      fontFamily: 'sans-serif',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const ValueKey('login_identifier_field'),
+                    controller: _identifierController,
+                    enabled: !isSubmitting,
+                    style: TextStyle(
+                      fontFamily: 'sans-serif',
+                      fontSize: 15,
+                      color: colors.onSurface,
+                    ),
+                    keyboardType: TextInputType.emailAddress,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const [
+                      AutofillHints.username,
+                      AutofillHints.email,
+                      AutofillHints.telephoneNumber,
+                    ],
+                    autocorrect: false,
+                    onChanged: (_) => viewModel.clearError(),
+                    onFieldSubmitted: (_) => _passwordFocusNode.requestFocus(),
+                    validator: validateLoginIdentifier,
+                    decoration: _fieldDecoration(
+                      context,
+                      hintText: 'Ví dụ: 0912345678 hoặc email@domain.vn',
+                      prefixIcon: Icons.person_outline,
                     ),
                   ),
                   const SizedBox(height: 16),
-                ],
-                const Text(
-                  'Số điện thoại hoặc Email',
-                  style: TextStyle(
-                    fontFamily: 'sans-serif',
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.ink,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  key: const ValueKey('login_identifier_field'),
-                  controller: _identifierController,
-                  enabled: !isSubmitting,
-                  style: const TextStyle(
-                    fontFamily: 'sans-serif',
-                    fontSize: 15,
-                    color: AppTheme.ink,
-                  ),
-                  keyboardType: TextInputType.emailAddress,
-                  textInputAction: TextInputAction.next,
-                  autofillHints: const [
-                    AutofillHints.username,
-                    AutofillHints.email,
-                    AutofillHints.telephoneNumber,
-                  ],
-                  autocorrect: false,
-                  onChanged: (_) => viewModel.clearError(),
-                  onFieldSubmitted: (_) => _passwordFocusNode.requestFocus(),
-                  validator: validateLoginIdentifier,
-                  decoration: _fieldDecoration(
-                    hintText: 'Ví dụ: 0912345678 hoặc email@domain.vn',
-                    prefixIcon: Icons.person_outline,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Mật khẩu bảo mật',
-                  style: TextStyle(
-                    fontFamily: 'sans-serif',
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.ink,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextFormField(
-                  key: const ValueKey('login_password_field'),
-                  controller: _passwordController,
-                  focusNode: _passwordFocusNode,
-                  enabled: !isSubmitting,
-                  style: const TextStyle(
-                    fontFamily: 'sans-serif',
-                    fontSize: 15,
-                    color: AppTheme.ink,
-                  ),
-                  obscureText: _obscurePassword,
-                  textInputAction: TextInputAction.done,
-                  autofillHints: const [AutofillHints.password],
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  onChanged: (_) => viewModel.clearError(),
-                  onFieldSubmitted: (_) => _handleSubmit(),
-                  validator: validateLoginPassword,
-                  decoration: _fieldDecoration(
-                    hintText: '••••••••••••',
-                    prefixIcon: Icons.lock_outline,
-                    suffixIcon: IconButton(
-                      tooltip: _obscurePassword
-                          ? 'Hiện mật khẩu'
-                          : 'Ẩn mật khẩu',
-                      onPressed: isSubmitting
-                          ? null
-                          : () {
-                              setState(() {
-                                _obscurePassword = !_obscurePassword;
-                              });
-                            },
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                        color: AppTheme.mutedInk,
-                        size: 20,
-                      ),
+                  Text(
+                    'Mật khẩu bảo mật',
+                    style: TextStyle(
+                      fontFamily: 'sans-serif',
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: colors.onSurface,
                     ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: Checkbox(
-                        key: const ValueKey('login_remember_checkbox'),
-                        value: viewModel.rememberMe,
-                        activeColor: AppTheme.blue,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onChanged: isSubmitting
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    key: const ValueKey('login_password_field'),
+                    controller: _passwordController,
+                    focusNode: _passwordFocusNode,
+                    enabled: !isSubmitting,
+                    style: TextStyle(
+                      fontFamily: 'sans-serif',
+                      fontSize: 15,
+                      color: colors.onSurface,
+                    ),
+                    obscureText: _obscurePassword,
+                    textInputAction: TextInputAction.done,
+                    autofillHints: const [AutofillHints.password],
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onChanged: (_) => viewModel.clearError(),
+                    onFieldSubmitted: (_) => _handleSubmit(),
+                    validator: validateLoginPassword,
+                    decoration: _fieldDecoration(
+                      context,
+                      hintText: '••••••••••••',
+                      prefixIcon: Icons.lock_outline,
+                      suffixIcon: IconButton(
+                        tooltip: _obscurePassword
+                            ? 'Hiện mật khẩu'
+                            : 'Ẩn mật khẩu',
+                        onPressed: isSubmitting
                             ? null
-                            : (value) =>
-                                  viewModel.setRememberMe(value ?? false),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: isSubmitting
-                            ? null
-                            : () => viewModel.setRememberMe(
-                                !viewModel.rememberMe,
-                              ),
-                        child: const Text(
-                          'Ghi nhớ đăng nhập',
-                          style: TextStyle(
-                            fontFamily: 'sans-serif',
-                            fontSize: 13,
-                            color: AppTheme.mutedInk,
-                            height: 1.3,
-                          ),
+                            : () {
+                                setState(() {
+                                  _obscurePassword = !_obscurePassword;
+                                });
+                              },
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          color: colors.onSurfaceVariant,
+                          size: 20,
                         ),
                       ),
-                    ),
-                    TextButton(
-                      onPressed: isSubmitting ? null : widget.onForgotPassword,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 4,
-                        ),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: AppTheme.mutedInk,
-                      ),
-                      child: const Text(
-                        'Quên mật khẩu?',
-                        style: TextStyle(
-                          fontFamily: 'sans-serif',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 18),
-                FilledButton(
-                  key: const ValueKey('login_submit_button'),
-                  onPressed: isSubmitting ? null : _handleSubmit,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(52),
-                    backgroundColor: AppTheme.navy,
-                    foregroundColor: Colors.white,
-                    disabledBackgroundColor: AppTheme.navy.withValues(
-                      alpha: 0.72,
-                    ),
-                    disabledForegroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      if (isSubmitting)
-                        const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              Colors.white,
+                      SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: Checkbox(
+                          key: const ValueKey('login_remember_checkbox'),
+                          value: viewModel.rememberMe,
+                          activeColor: emerald,
+                          checkColor: isDark
+                              ? const Color(0xFF020617)
+                              : Colors.white,
+                          side: BorderSide(color: colors.outline, width: 1.5),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          onChanged: isSubmitting
+                              ? null
+                              : (value) =>
+                                    viewModel.setRememberMe(value ?? false),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: isSubmitting
+                              ? null
+                              : () => viewModel.setRememberMe(
+                                  !viewModel.rememberMe,
+                                ),
+                          child: Text(
+                            'Ghi nhớ đăng nhập',
+                            style: TextStyle(
+                              fontFamily: 'sans-serif',
+                              fontSize: 13,
+                              color: colors.onSurfaceVariant,
+                              height: 1.3,
                             ),
                           ),
-                        )
-                      else
-                        const Icon(
-                          Icons.lock_outline,
-                          size: 18,
-                          color: AppTheme.shieldBlue,
-                        ),
-                      const SizedBox(width: 10),
-                      Text(
-                        isSubmitting ? 'Đang xử lý...' : 'Đăng Nhập',
-                        style: const TextStyle(
-                          fontFamily: 'sans-serif',
-                          fontSize: 16,
-                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      if (!isSubmitting) ...[
-                        const SizedBox(width: 8),
-                        const Icon(Icons.arrow_forward, size: 17),
+                      TextButton(
+                        onPressed: isSubmitting
+                            ? null
+                            : widget.onForgotPassword,
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          foregroundColor: emerald,
+                        ),
+                        child: const Text(
+                          'Quên mật khẩu?',
+                          style: TextStyle(
+                            fontFamily: 'sans-serif',
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  FilledButton(
+                    key: const ValueKey('login_submit_button'),
+                    onPressed: isSubmitting ? null : _handleSubmit,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                      backgroundColor: ctaBg,
+                      foregroundColor: ctaFg,
+                      disabledBackgroundColor: ctaBg.withValues(alpha: 0.72),
+                      disabledForegroundColor: ctaFg,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (isSubmitting)
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              valueColor: AlwaysStoppedAnimation<Color>(ctaFg),
+                            ),
+                          )
+                        else
+                          Icon(
+                            Icons.lock_outline,
+                            size: 18,
+                            color: isDark ? ctaFg : const Color(0xFF34D399),
+                          ),
+                        const SizedBox(width: 10),
+                        Text(
+                          isSubmitting ? 'Đang xử lý...' : 'Đăng Nhập',
+                          style: const TextStyle(
+                            fontFamily: 'sans-serif',
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (!isSubmitting) ...[
+                          const SizedBox(width: 8),
+                          const Icon(Icons.arrow_forward, size: 17),
+                        ],
                       ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                const Row(
-                  children: [
-                    Expanded(child: Divider()),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 12),
-                      child: Text(
-                        'HOẶC TIẾP TỤC VỚI',
-                        style: TextStyle(
-                          fontFamily: 'sans-serif',
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.9,
-                          color: AppTheme.mutedInk,
-                        ),
-                      ),
-                    ),
-                    Expanded(child: Divider()),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                OutlinedButton(
-                  key: const ValueKey('login_google_button'),
-                  onPressed: isSubmitting ? null : _handleGoogleSignIn,
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    backgroundColor: Colors.white,
-                    foregroundColor: AppTheme.ink,
-                    side: const BorderSide(color: AppTheme.border),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  child: const Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  const SizedBox(height: 18),
+                  Row(
                     children: [
-                      GoogleLogoIcon(size: 19),
-                      SizedBox(width: 10),
-                      Text(
-                        'Đăng nhập với Google',
-                        style: TextStyle(
-                          fontFamily: 'sans-serif',
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+                      Expanded(child: Divider(color: colors.outlineVariant)),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(
+                          'HOẶC TIẾP TỤC VỚI',
+                          style: TextStyle(
+                            fontFamily: 'sans-serif',
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.9,
+                            color: colors.onSurfaceVariant,
+                          ),
                         ),
                       ),
+                      Expanded(child: Divider(color: colors.outlineVariant)),
                     ],
                   ),
-                ),
-                const SizedBox(height: 20),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    const Text(
-                      'Chưa có tài khoản? ',
-                      style: TextStyle(
-                        fontFamily: 'sans-serif',
-                        fontSize: 13.5,
-                        color: AppTheme.mutedInk,
+                  const SizedBox(height: 16),
+                  OutlinedButton(
+                    key: const ValueKey('login_google_button'),
+                    onPressed: isSubmitting ? null : _handleGoogleSignIn,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      backgroundColor: googleBg,
+                      foregroundColor: colors.onSurface,
+                      side: BorderSide(color: colors.outlineVariant),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
                       ),
                     ),
-                    TextButton(
-                      onPressed: isSubmitting ? null : widget.onRegister,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 2,
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        GoogleLogoIcon(size: 19),
+                        SizedBox(width: 10),
+                        Text(
+                          'Đăng nhập với Google',
+                          style: TextStyle(
+                            fontFamily: 'sans-serif',
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: AppTheme.ink,
-                      ),
-                      child: const Text(
-                        'Đăng ký ngay',
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        'Chưa có tài khoản? ',
                         style: TextStyle(
                           fontFamily: 'sans-serif',
                           fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          decoration: TextDecoration.underline,
+                          color: colors.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                  ],
-                ),
-              ],
+                      TextButton(
+                        onPressed: isSubmitting ? null : widget.onRegister,
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 2,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          foregroundColor: emerald,
+                        ),
+                        child: const Text(
+                          'Đăng ký ngay',
+                          style: TextStyle(
+                            fontFamily: 'sans-serif',
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            decoration: TextDecoration.underline,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
-      ),
     );
   }
 
-  InputDecoration _fieldDecoration({
+  InputDecoration _fieldDecoration(
+    BuildContext context, {
     required String hintText,
     required IconData prefixIcon,
     Widget? suffixIcon,
   }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+    final emerald = isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
+    final fillColor = isDark ? const Color(0xFF101829) : AppTheme.page;
+    final errorFg = isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
+
     return InputDecoration(
       hintText: hintText,
       hintStyle: TextStyle(
         fontFamily: 'sans-serif',
         fontSize: 14,
-        color: AppTheme.mutedInk.withValues(alpha: 0.72),
+        color: colors.onSurfaceVariant.withValues(alpha: 0.72),
       ),
-      errorStyle: const TextStyle(
+      errorStyle: TextStyle(
         fontFamily: 'sans-serif',
         fontSize: 12,
-        color: AppTheme.error,
+        color: errorFg,
       ),
-      prefixIcon: Icon(prefixIcon, size: 19, color: AppTheme.mutedInk),
+      prefixIcon: Icon(prefixIcon, size: 19, color: colors.onSurfaceVariant),
       suffixIcon: suffixIcon,
       filled: true,
-      fillColor: AppTheme.page,
+      fillColor: fillColor,
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppTheme.border),
+        borderSide: BorderSide(color: colors.outlineVariant),
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppTheme.border),
+        borderSide: BorderSide(color: colors.outlineVariant),
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppTheme.navy, width: 1.5),
+        borderSide: BorderSide(color: emerald, width: 1.5),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppTheme.error),
+        borderSide: BorderSide(color: errorFg),
       ),
       focusedErrorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: AppTheme.error, width: 1.5),
+        borderSide: BorderSide(color: errorFg, width: 1.5),
       ),
     );
   }

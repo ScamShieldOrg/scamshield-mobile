@@ -19,11 +19,11 @@ ScamShield Mobile is a Flutter app for Android and iOS. Its Dart package name is
 
 ## Flutter UI
 
-- When changing a mobile feature that also exists on the web, review the corresponding ScamShield web app flow and adapt relevant interaction, validation, and input formatting patterns to mobile.
+- **Cross-Platform UI Sync (Mobile <-> Web):** Whenever you modify a shared user-facing feature, metric label, verdict state, validation rule, or action in `c:\scamshield-mobile`, you MUST check the corresponding feature in `c:\scamshield-app\UI` (see skill `scamshield-cross-platform-ui-sync`). Keep semantics, labels, safety context, and validation synchronized across both platforms while preserving mobile-optimized layout ergonomics (collapsed accordions, compact bottom docks, narrow-screen chips). Verify both platforms before finishing and report parity status.
 
 - Keep screens focused on layout and navigation. Extract parts with distinct responsibilities, such as forms, warning lists, and menus, into separate widgets. Reuse existing widgets where appropriate.
 - Keep input validation and business logic outside widgets so they can be tested independently. Release controllers created by a widget in its `dispose` method.
-- Use `AppTheme` for shared colors and styles. When adapting the web UI, check the web source and preserve ScamShield VN's navy, blue, and light purple-gray palette. Avoid green in the UI.
+- Use `AppTheme` for shared colors and styles. When adapting the web UI, check the web source (`scam-check-theme.ts`) and preserve ScamShield VN's primary **Shield Emerald** (`#059669`, `#10B981`, `#34D399`) brand palette paired with slate/navy neutrals and light/dark surfaces.
 - Write labels and messages in Vietnamese with diacritics. When changing a form, check its layout on narrow screens and with the keyboard open.
 - Display user-friendly error messages in clear Vietnamese with diacritics. Never expose raw technical details (such as JSON parsing errors, HTTP status codes, exception names, stack traces, or backend field/part names) to users; map technical or unknown failures to concise, actionable messages.
 - Show risk assessments only when the analysis service provides a result. Input validation confirms only that the data is in a valid format.

@@ -204,6 +204,7 @@ class _Tier2EvidenceCardState extends State<Tier2EvidenceCard> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final cardBg = isDark ? const Color(0xFF171F30) : Colors.white;
     final headerBg = isDark ? const Color(0xFF1D273B) : const Color(0xFFF6F8FC);
     final trackBg = isDark ? const Color(0xFF121928) : const Color(0xFFEAEEF5);
@@ -319,7 +320,9 @@ class _Tier2EvidenceCardState extends State<Tier2EvidenceCard> {
                           const SizedBox(width: 6),
                           AnimatedRotation(
                             turns: isExpanded ? 0.5 : 0.0,
-                            duration: const Duration(milliseconds: 180),
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 180),
                             child: Icon(
                               Icons.keyboard_arrow_down_rounded,
                               size: 20,
@@ -333,7 +336,9 @@ class _Tier2EvidenceCardState extends State<Tier2EvidenceCard> {
                 ),
               ),
             AnimatedSize(
-              duration: const Duration(milliseconds: 220),
+              duration: reduceMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 220),
               curve: Curves.easeOutCubic,
               alignment: Alignment.topCenter,
               child: isExpanded
@@ -417,7 +422,9 @@ class _Tier2EvidenceCardState extends State<Tier2EvidenceCard> {
                         Padding(
                           padding: const EdgeInsets.all(14),
                           child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 160),
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : const Duration(milliseconds: 160),
                             switchInCurve: Curves.easeOutCubic,
                             switchOutCurve: Curves.easeInCubic,
                             child: switch (currentTab) {
@@ -491,7 +498,9 @@ class _SegmentedTabPill extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(7),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 140),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
             color: selected ? surfaceColor : Colors.transparent,
@@ -561,6 +570,7 @@ class _CouncilTabPanel extends StatelessWidget {
         for (var i = 0; i < specialists.length; i++) ...[
           if (i > 0) Divider(height: 22, color: dividerColor),
           _SpecialistAccordionTile(
+            sourceIndex: i + 1,
             specialist: specialists[i],
             isOpen: openSpecialistId == specialists[i].id,
             onToggle: () => onToggle(specialists[i].id),
@@ -573,11 +583,13 @@ class _CouncilTabPanel extends StatelessWidget {
 
 class _SpecialistAccordionTile extends StatelessWidget {
   const _SpecialistAccordionTile({
+    required this.sourceIndex,
     required this.specialist,
     required this.isOpen,
     required this.onToggle,
   });
 
+  final int sourceIndex;
   final SpecialistAssessment specialist;
   final bool isOpen;
   final VoidCallback onToggle;
@@ -588,6 +600,7 @@ class _SpecialistAccordionTile extends StatelessWidget {
     final colors = theme.colorScheme;
     final brightness = theme.brightness;
     final isDark = brightness == Brightness.dark;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     final (iconData, roleTone) = switch (specialist.role) {
       SpecialistRole.finance => (
@@ -621,6 +634,12 @@ class _SpecialistAccordionTile extends StatelessWidget {
     final detailBorder = isDark
         ? const Color(0xFF2E3D58)
         : const Color(0xFFE5EAF2);
+    final provenanceTag = switch (specialist.role) {
+      SpecialistRole.finance => 'Nguồn: Tài chính',
+      SpecialistRole.psycho => 'Nguồn: Tâm lý học',
+      SpecialistRole.defender => 'Nguồn: Phản biện',
+      SpecialistRole.other => 'Nguồn: Hội đồng AI',
+    };
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -649,13 +668,44 @@ class _SpecialistAccordionTile extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        specialist.title,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: colors.onSurface,
-                        ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: roleStyle.bg,
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(color: roleStyle.border),
+                            ),
+                            child: Text(
+                              '[$sourceIndex]',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.w800,
+                                color: roleStyle.fg,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              specialist.title,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                                color: colors.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 2),
                       Text(
@@ -693,6 +743,25 @@ class _SpecialistAccordionTile extends StatelessWidget {
                               ),
                             ),
                           ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: detailBg,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: detailBorder),
+                            ),
+                            child: Text(
+                              provenanceTag,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: colors.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
                           if (specialist.modelUsed != null &&
                               specialist.modelUsed!.isNotEmpty)
                             Container(
@@ -725,7 +794,9 @@ class _SpecialistAccordionTile extends StatelessWidget {
                   padding: const EdgeInsets.only(top: 6),
                   child: AnimatedRotation(
                     turns: isOpen ? 0.5 : 0.0,
-                    duration: const Duration(milliseconds: 180),
+                    duration: reduceMotion
+                        ? Duration.zero
+                        : const Duration(milliseconds: 180),
                     child: Icon(
                       Icons.keyboard_arrow_down_rounded,
                       size: 20,
@@ -738,7 +809,9 @@ class _SpecialistAccordionTile extends StatelessWidget {
           ),
         ),
         AnimatedCrossFade(
-          duration: const Duration(milliseconds: 180),
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
           sizeCurve: Curves.easeOutCubic,
           crossFadeState: isOpen
               ? CrossFadeState.showSecond
@@ -827,12 +900,25 @@ class _SignalsTabPanel extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    margin: const EdgeInsets.only(top: 6),
-                    width: 8,
-                    height: 8,
+                    margin: const EdgeInsets.only(top: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
-                      color: dotStyle.dot,
-                      shape: BoxShape.circle,
+                      color: dotStyle.bg,
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(color: dotStyle.border),
+                    ),
+                    child: Text(
+                      '[${i + 1}]',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontFamily: 'monospace',
+                        fontWeight: FontWeight.w800,
+                        color: dotStyle.fg,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),

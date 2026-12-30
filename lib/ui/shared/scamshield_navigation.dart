@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../app/auth_state.dart';
@@ -31,6 +32,7 @@ class ScamShieldNavigation extends StatelessWidget {
   final Future<bool> Function()? confirmTabChange;
 
   Future<void> _onTabSelected(BuildContext context, ScamShieldTab tab) async {
+    HapticFeedback.selectionClick();
     if (tab == ScamShieldTab.menu) {
       final scaffold = Scaffold.of(context);
       if (scaffold.hasEndDrawer) {
@@ -237,6 +239,7 @@ class _LiquidGlassNavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fg = isSelected ? accent : inactiveColor;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     return Semantics(
       button: true,
       selected: isSelected,
@@ -249,7 +252,9 @@ class _LiquidGlassNavItem extends StatelessWidget {
           splashColor: accent.withValues(alpha: 0.12),
           highlightColor: accent.withValues(alpha: 0.08),
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 200),
             curve: Curves.easeOutCubic,
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
             decoration: BoxDecoration(

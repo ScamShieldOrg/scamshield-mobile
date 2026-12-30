@@ -9,11 +9,12 @@ import '../../data/repositories/dispute_repository.dart';
 import '../auth/login_screen.dart';
 import '../auth/protected_session_guard.dart';
 import '../auth/session_expired_dialog.dart';
-import '../my_reports/my_reports_screen.dart';
 import '../shared/ai_quota_banner.dart';
-import '../shared/user_app_bar.dart';
-import '../shared/user_bottom_nav.dart';
-import '../shared/user_sidebar_drawer.dart';
+import '../shared/empty_state_card.dart';
+import '../shared/guest_menu.dart';
+import '../shared/scamshield_header.dart';
+import '../shared/scamshield_navigation.dart';
+import '../shared/scamshield_toast.dart';
 import 'dispute_tracking_viewmodel.dart';
 import 'submit_dispute_screen.dart';
 
@@ -25,20 +26,36 @@ class DisputeTrackingScreen extends StatefulWidget {
 }
 
 class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
-  static const _activeBlue = Color(0xFF2563EB);
-  static const _softBlue = Color(0xFFEFF6FF);
-  static const _skyBadgeBg = Color(0xFFE0F2FE);
-  static const _skyBadgeFg = Color(0xFF0369A1);
-  static const _periwinkleBg = Color(0xFFE8EEFF);
-  static const _tabTrack = Color(0xFFEEF2FA);
-  static const _softRedBg = Color(0xFFFEE2E2);
-  static const _topBarBlue = Color(0xFFBFDBFE);
-  static const _topBarSky = Color(0xFFBAE6FD);
-  static const _topBarRed = Color(0xFFFECACA);
-
   late final DisputeTrackingViewModel _viewModel;
   String? _loadedAccessToken;
   bool _showingSessionExpired = false;
+
+  Color _emerald(bool isDark) =>
+      isDark ? const Color(0xFF34D399) : const Color(0xFF059669);
+  Color _emeraldSoftBg(bool isDark) =>
+      isDark ? const Color(0x2610B981) : const Color(0xFFECFDF5);
+  Color _infoFg(bool isDark) =>
+      isDark ? const Color(0xFF7DD3FC) : const Color(0xFF0369A1);
+  Color _infoBg(bool isDark) =>
+      isDark ? const Color(0x290EA5E9) : const Color(0xFFE0F2FE);
+  Color _reviewFg(bool isDark) =>
+      isDark ? const Color(0xFF93C5FD) : const Color(0xFF2563EB);
+  Color _reviewBg(bool isDark) =>
+      isDark ? const Color(0x293B82F6) : const Color(0xFFE8EEFF);
+  Color _errorFg(bool isDark) =>
+      isDark ? const Color(0xFFFCA5A5) : AppTheme.error;
+  Color _errorBg(bool isDark) =>
+      isDark ? const Color(0x2BF43F5E) : const Color(0xFFFEE2E2);
+  Color _errorBorder(bool isDark) =>
+      isDark ? const Color(0x4DFB7185) : AppTheme.errorBorder;
+  Color _tabTrackBg(bool isDark) =>
+      isDark ? const Color(0xFF121928) : const Color(0xFFEEF2FA);
+  Color _subtleBoxBg(bool isDark) =>
+      isDark ? const Color(0xFF11192A) : AppTheme.page;
+  Color _innerCardBg(bool isDark) =>
+      isDark ? const Color(0xFF1D283E) : Colors.white;
+  Color _ctaBg(bool isDark) => isDark ? const Color(0xFF10B981) : AppTheme.navy;
+  Color _ctaFg(bool isDark) => isDark ? const Color(0xFF020617) : Colors.white;
 
   @override
   void initState() {
@@ -98,10 +115,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
     }
   }
 
-  void _showNotice(String message) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  void _showNotice(
+    String message, {
+    ScamShieldToastTone tone = ScamShieldToastTone.info,
+  }) {
+    ScamShieldToast.show(context, message: message, tone: tone);
   }
 
   Future<void> _openSubmitDispute() async {
@@ -121,66 +139,26 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
     if (!mounted) {
       return;
     }
-    _showNotice('Đã đăng xuất an toàn.');
+    _showNotice('Đã đăng xuất an toàn.', tone: ScamShieldToastTone.success);
     final navigator = Navigator.of(context);
     if (navigator.canPop()) {
       navigator.pop();
     }
   }
 
-  Future<void> _handleSidebarNavigation(
-    UserSidebarDestination destination,
-  ) async {
-    if (destination == UserSidebarDestination.dispute) {
-      return;
-    }
-    if (destination == UserSidebarDestination.myReports) {
-      final token = await verifyProtectedSession(context);
-      if (!mounted || token == null) return;
-      Navigator.of(context).pushReplacement<void, void>(
-        MaterialPageRoute(builder: (_) => const MyReportsScreen()),
-      );
-      return;
-    }
-    if (destination == UserSidebarDestination.scamCheck) {
-      final navigator = Navigator.of(context);
-      if (navigator.canPop()) {
-        navigator.pop();
-      }
-      return;
-    }
-    _showNotice(
-      'Mục "${destination.title}" trên di động đang được phát triển.',
-    );
-  }
-
-  void _handleBottomNavTap(UserBottomNavTab tab) {
-    if (tab == UserBottomNavTab.check) {
-      final navigator = Navigator.of(context);
-      if (navigator.canPop()) {
-        navigator.pop();
-      }
-      return;
-    }
-    final label = switch (tab) {
-      UserBottomNavTab.check => 'Kiểm tra',
-      UserBottomNavTab.history => 'Lịch sử',
-      UserBottomNavTab.report => 'Gửi báo cáo mới',
-      UserBottomNavTab.news => 'Tin tức & Thông báo',
-      UserBottomNavTab.account => 'Tài khoản',
-    };
-    _showNotice('Tính năng "$label" trên di động đang được phát triển.');
-  }
-
   void _openDisputeDetailSheet(DisputeRecord item) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.white,
+      backgroundColor: colors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (sheetContext) {
+        final sheetColors = Theme.of(sheetContext).colorScheme;
         return SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
@@ -193,7 +171,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                     width: 40,
                     height: 4,
                     decoration: BoxDecoration(
-                      color: AppTheme.border,
+                      color: sheetColors.outlineVariant,
                       borderRadius: BorderRadius.circular(99),
                     ),
                   ),
@@ -204,60 +182,64 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                     Expanded(
                       child: Text(
                         'Chi tiết hồ sơ ${item.displayCode}',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: 'sans-serif',
                           fontSize: 17,
                           fontWeight: FontWeight.w800,
-                          color: AppTheme.ink,
+                          color: sheetColors.onSurface,
                         ),
                       ),
                     ),
                     IconButton(
                       onPressed: () => Navigator.of(sheetContext).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 20),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 20,
+                        color: sheetColors.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
-                const Divider(),
+                Divider(color: sheetColors.outlineVariant),
                 const SizedBox(height: 8),
                 if (item.indicator != null) ...[
                   Text(
                     '${item.indicator!.fieldLabel} ${item.indicator!.displayValue}',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 14,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.ink,
+                      color: sheetColors.onSurface,
                     ),
                   ),
                   const SizedBox(height: 8),
                 ],
                 Text(
                   formatDisputeSubmittedAt(item.createdAt),
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontFamily: 'sans-serif',
                     fontSize: 12.5,
-                    color: AppTheme.mutedInk,
+                    color: sheetColors.onSurfaceVariant,
                   ),
                 ),
                 if (item.reason.isNotEmpty) ...[
                   const SizedBox(height: 14),
-                  const Text(
+                  Text(
                     'Nội dung giải trình',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.ink,
+                      color: sheetColors.onSurface,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     item.reason,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13.5,
-                      color: AppTheme.mutedInk,
+                      color: sheetColors.onSurfaceVariant,
                       height: 1.45,
                     ),
                   ),
@@ -265,22 +247,22 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 if (item.progressMessage != null &&
                     item.progressMessage!.isNotEmpty) ...[
                   const SizedBox(height: 14),
-                  const Text(
+                  Text(
                     'Trạng thái xử lý gần nhất',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.ink,
+                      color: sheetColors.onSurface,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     item.progressMessage!,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13.5,
-                      color: AppTheme.ink,
+                      color: sheetColors.onSurface,
                       height: 1.45,
                     ),
                   ),
@@ -288,22 +270,22 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 if (item.resolutionReason != null &&
                     item.resolutionReason!.isNotEmpty) ...[
                   const SizedBox(height: 14),
-                  const Text(
+                  Text(
                     'Kết luận thẩm định',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.ink,
+                      color: sheetColors.onSurface,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
                     item.resolutionReason!,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13.5,
-                      color: AppTheme.ink,
+                      color: sheetColors.onSurface,
                       height: 1.45,
                     ),
                   ),
@@ -312,11 +294,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                   const SizedBox(height: 14),
                   Text(
                     'Tệp minh chứng (${item.attachments.length})',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.ink,
+                      color: sheetColors.onSurface,
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -325,10 +307,10 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                       padding: const EdgeInsets.only(bottom: 6),
                       child: Row(
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.attach_file_rounded,
                             size: 16,
-                            color: AppTheme.mutedInk,
+                            color: sheetColors.onSurfaceVariant,
                           ),
                           const SizedBox(width: 6),
                           Expanded(
@@ -337,10 +319,10 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                                   ? att.fileName!
                                   : 'Tài liệu #${att.id ?? ''}',
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontFamily: 'sans-serif',
                                 fontSize: 13,
-                                color: AppTheme.ink,
+                                color: sheetColors.onSurface,
                               ),
                             ),
                           ),
@@ -359,7 +341,6 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   @override
   Widget build(BuildContext context) {
     final baseTheme = Theme.of(context);
-    final themeMode = context.watch<ValueNotifier<ThemeMode>?>();
     final pageTheme = baseTheme.copyWith(
       textTheme: baseTheme.textTheme.apply(fontFamily: 'sans-serif'),
     );
@@ -385,71 +366,53 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
       child: Theme(
         data: pageTheme,
         child: Scaffold(
+          extendBody: true,
           backgroundColor: pageTheme.scaffoldBackgroundColor,
-          drawer: isRegisteredUser
-              ? UserSidebarDrawer(
-                  activeDestination: UserSidebarDestination.dispute,
-                  unreadNotificationCount: 3,
-                  isLightMode: themeMode != null
-                      ? themeMode.value == ThemeMode.light
-                      : baseTheme.brightness == Brightness.light,
-                  onLightModeChanged: themeMode == null
-                      ? null
-                      : (enabled) => themeMode.value = enabled
-                            ? ThemeMode.light
-                            : ThemeMode.dark,
-                  onSelectDestination: _handleSidebarNavigation,
-                  onSignOut: authState != null
-                      ? () => _handleSignOut(authState)
-                      : null,
-                )
-              : null,
-          appBar: isRegisteredUser
-              ? UserAppBar(
-                  user: user,
-                  unreadNotificationCount: 3,
-                  onNotificationsTap: () => _showNotice(
-                    'Mục "Thông Báo" trên di động đang được phát triển.',
-                  ),
-                )
-              : AppBar(
-                  title: const Text(
-                    'Khiếu Nại & Gỡ Nhãn Sai',
-                    style: TextStyle(
-                      fontFamily: 'sans-serif',
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
+          appBar: const ScamShieldHeader(pageTitle: 'Khiếu Nại & Gỡ Nhãn Sai'),
+          endDrawer: GuestMenu(
+            user: user,
+            isDisputeOpen: true,
+            onLogin: () => Navigator.of(context).push<bool>(
+              MaterialPageRoute(builder: (_) => const LoginScreen()),
+            ),
+            onSignOut: authState != null && user != null
+                ? () => _handleSignOut(authState)
+                : null,
+          ),
           body: SafeArea(
             top: false,
             child: isRegisteredUser
                 ? _buildTrackingBody(accessToken ?? '')
                 : _buildAccessRestrictedBody(user != null),
           ),
-          bottomNavigationBar: isRegisteredUser
-              ? UserBottomNav(
-                  activeTab: null,
-                  hasNewsDot: true,
-                  onSelectTab: _handleBottomNavTap,
-                )
-              : null,
+          bottomNavigationBar: ScamShieldNavigation(
+            selected: ScamShieldTab.menu,
+            onSignOut: authState != null && user != null
+                ? () => _handleSignOut(authState)
+                : null,
+          ),
         ),
       ),
     );
   }
 
   Widget _buildAccessRestrictedBody(bool isSignedInOtherRole) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 100),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 440),
           child: Card(
             margin: EdgeInsets.zero,
+            color: colors.surface,
+            elevation: 0,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20),
-              side: const BorderSide(color: AppTheme.border),
+              side: BorderSide(color: colors.outlineVariant),
             ),
             child: Padding(
               padding: const EdgeInsets.all(24),
@@ -462,25 +425,25 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                       width: 52,
                       height: 52,
                       decoration: BoxDecoration(
-                        color: _softBlue,
+                        color: _emeraldSoftBg(isDark),
                         borderRadius: BorderRadius.circular(14),
                       ),
-                      child: const Icon(
+                      child: Icon(
                         Icons.gavel_outlined,
-                        color: AppTheme.navy,
+                        color: _emerald(isDark),
                         size: 26,
                       ),
                     ),
                   ),
                   const SizedBox(height: 16),
-                  const Text(
+                  Text(
                     'Tính năng dành cho Thành viên',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 18,
                       fontWeight: FontWeight.w800,
-                      color: AppTheme.ink,
+                      color: colors.onSurface,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -489,10 +452,10 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                         ? 'Tài khoản hiện tại không thuộc nhóm Thành viên đã đăng ký (Registered User) nên không thể theo dõi đơn khiếu nại.'
                         : 'Vui lòng đăng nhập bằng tài khoản Thành viên đã đăng ký để theo dõi tiến trình hồ sơ khiếu nại.',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 13.5,
-                      color: AppTheme.mutedInk,
+                      color: colors.onSurfaceVariant,
                       height: 1.5,
                     ),
                   ),
@@ -508,8 +471,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                       },
                       style: FilledButton.styleFrom(
                         minimumSize: const Size.fromHeight(48),
-                        backgroundColor: AppTheme.navy,
-                        foregroundColor: Colors.white,
+                        backgroundColor: _ctaBg(isDark),
+                        foregroundColor: _ctaFg(isDark),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -527,8 +490,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                       onPressed: () => Navigator.of(context).maybePop(),
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size.fromHeight(46),
-                        foregroundColor: AppTheme.ink,
-                        side: const BorderSide(color: AppTheme.border),
+                        foregroundColor: colors.onSurface,
+                        side: BorderSide(color: colors.outlineVariant),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
@@ -551,6 +514,10 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildTrackingBody(String accessToken) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
     return Consumer<DisputeTrackingViewModel>(
       builder: (context, viewModel, _) {
         final summary = viewModel.summary;
@@ -559,7 +526,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
         final resolvedCount = summary?.approved ?? 0;
 
         return RefreshIndicator(
-          color: AppTheme.navy,
+          color: _emerald(isDark),
           onRefresh: () async {
             if (accessToken.isNotEmpty) {
               await Future.wait([
@@ -571,7 +538,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
           },
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 104),
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 520),
@@ -580,7 +547,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                   children: [
                     const AiQuotaBanner(),
                     const SizedBox(height: 18),
-                    const Text(
+                    Text(
                       'Khiếu Nại & Gỡ Nhãn Sai',
                       textAlign: TextAlign.center,
                       style: TextStyle(
@@ -588,7 +555,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                         fontSize: 22,
                         fontWeight: FontWeight.w800,
                         letterSpacing: -0.4,
-                        color: AppTheme.ink,
+                        color: colors.onSurface,
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -637,11 +604,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                     ),
                     const SizedBox(height: 16),
                     if (viewModel.isLoading && viewModel.items.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 48),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 48),
                         child: Center(
                           child: CircularProgressIndicator(
-                            color: AppTheme.navy,
+                            color: _emerald(isDark),
                           ),
                         ),
                       )
@@ -664,19 +631,19 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                                 ),
                           style: OutlinedButton.styleFrom(
                             minimumSize: const Size.fromHeight(44),
-                            foregroundColor: AppTheme.navy,
-                            side: const BorderSide(color: AppTheme.border),
+                            foregroundColor: colors.onSurface,
+                            side: BorderSide(color: colors.outlineVariant),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(12),
                             ),
                           ),
                           child: viewModel.isLoadingMore
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 18,
                                   height: 18,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
-                                    color: AppTheme.navy,
+                                    color: _emerald(isDark),
                                   ),
                                 )
                               : const Text(
@@ -703,10 +670,14 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildSegmentedTabs(int totalCount) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: _tabTrack,
+        color: _tabTrackBg(isDark),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Row(
@@ -724,7 +695,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                   color: Colors.transparent,
                   borderRadius: BorderRadius.circular(11),
                 ),
-                child: const Text(
+                child: Text(
                   'Nộp Đơn Phản Chứng',
                   textAlign: TextAlign.center,
                   maxLines: 1,
@@ -733,7 +704,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                     fontFamily: 'sans-serif',
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
-                    color: AppTheme.mutedInk,
+                    color: colors.onSurfaceVariant,
                   ),
                 ),
               ),
@@ -744,11 +715,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               key: const ValueKey('tracking_tab_progress'),
               padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: colors.surface,
                 borderRadius: BorderRadius.circular(11),
                 boxShadow: [
                   BoxShadow(
-                    color: AppTheme.navy.withValues(alpha: 0.06),
+                    color: Colors.black.withValues(alpha: isDark ? 0.28 : 0.06),
                     blurRadius: 6,
                     offset: const Offset(0, 2),
                   ),
@@ -760,8 +731,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                   Container(
                     width: 7,
                     height: 7,
-                    decoration: const BoxDecoration(
-                      color: AppTheme.blue,
+                    decoration: BoxDecoration(
+                      color: _emerald(isDark),
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -771,11 +742,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                       'Tiến Trình Đơn ($totalCount)',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontFamily: 'sans-serif',
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: AppTheme.ink,
+                        color: colors.onSurface,
                       ),
                     ),
                   ),
@@ -794,8 +765,12 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
     required bool selected,
     required VoidCallback onTap,
   }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
     return Material(
-      color: selected ? AppTheme.navy : Colors.white,
+      color: selected ? _ctaBg(isDark) : colors.surface,
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         key: key,
@@ -805,7 +780,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
-            border: selected ? null : Border.all(color: AppTheme.border),
+            border: selected ? null : Border.all(color: colors.outlineVariant),
           ),
           child: Text(
             label,
@@ -813,7 +788,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               fontFamily: 'sans-serif',
               fontSize: 12.5,
               fontWeight: FontWeight.w700,
-              color: selected ? Colors.white : AppTheme.ink,
+              color: selected ? _ctaFg(isDark) : colors.onSurface,
             ),
           ),
         ),
@@ -822,19 +797,25 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildDisputeCard(DisputeRecord item) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
+
     final topAccentColor = switch (item.status) {
-      DisputeRecordStatus.approved => _topBarSky,
+      DisputeRecordStatus.approved => _emerald(isDark),
       DisputeRecordStatus.needsMoreInfo ||
-      DisputeRecordStatus.rejected => _topBarRed,
-      _ => _topBarBlue,
+      DisputeRecordStatus.rejected => _errorFg(isDark),
+      _ => _reviewFg(isDark),
     };
 
     return Card(
       margin: EdgeInsets.zero,
+      color: colors.surface,
+      elevation: 0,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: AppTheme.border),
+        side: BorderSide(color: colors.outlineVariant),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -856,6 +837,9 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildInProgressCardContent(DisputeRecord item) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final statusLabel = item.status == DisputeRecordStatus.pending
         ? 'Chờ Thẩm Định'
         : 'Đang Xử Lý';
@@ -875,11 +859,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 children: [
                   Text(
                     item.displayCode,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 16,
                       fontWeight: FontWeight.w800,
-                      color: AppTheme.ink,
+                      color: colors.onSurface,
                     ),
                   ),
                   if (item.isHighPriority)
@@ -889,16 +873,16 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                         vertical: 3,
                       ),
                       decoration: BoxDecoration(
-                        color: AppTheme.muted,
+                        color: colors.secondaryContainer,
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: const Text(
+                      child: Text(
                         'Ưu tiên cao',
                         style: TextStyle(
                           fontFamily: 'sans-serif',
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: AppTheme.navy,
+                          color: colors.onSecondaryContainer,
                         ),
                       ),
                     ),
@@ -909,7 +893,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: _periwinkleBg,
+                color: _reviewBg(isDark),
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Row(
@@ -918,19 +902,19 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                   Container(
                     width: 6,
                     height: 6,
-                    decoration: const BoxDecoration(
-                      color: _activeBlue,
+                    decoration: BoxDecoration(
+                      color: _reviewFg(isDark),
                       shape: BoxShape.circle,
                     ),
                   ),
                   const SizedBox(width: 5),
                   Text(
                     statusLabel,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: _activeBlue,
+                      color: _reviewFg(isDark),
                     ),
                   ),
                 ],
@@ -941,19 +925,21 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
         const SizedBox(height: 4),
         Text(
           formatDisputeSubmittedAt(item.createdAt),
-          style: const TextStyle(
+          style: TextStyle(
             fontFamily: 'sans-serif',
             fontSize: 12,
-            color: AppTheme.mutedInk,
+            color: colors.onSurfaceVariant,
           ),
         ),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: AppTheme.page,
+            color: _subtleBoxBg(isDark),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.border.withValues(alpha: 0.7)),
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.7),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -967,12 +953,12 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Hồ sơ đính kèm:',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 12.5,
-                      color: AppTheme.mutedInk,
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -980,10 +966,10 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.attach_file_rounded,
                           size: 14,
-                          color: AppTheme.mutedInk,
+                          color: colors.onSurfaceVariant,
                         ),
                         const SizedBox(width: 3),
                         Flexible(
@@ -992,11 +978,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.end,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontFamily: 'sans-serif',
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
-                              color: AppTheme.ink,
+                              color: colors.onSurface,
                             ),
                           ),
                         ),
@@ -1011,30 +997,30 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: Colors.white,
+                    color: _innerCardBg(isDark),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppTheme.border),
+                    border: Border.all(color: colors.outlineVariant),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Padding(
-                        padding: EdgeInsets.only(top: 1),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
                         child: Icon(
                           Icons.manage_search_rounded,
                           size: 17,
-                          color: AppTheme.blue,
+                          color: _infoFg(isDark),
                         ),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           item.progressMessage!,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontFamily: 'sans-serif',
                             fontSize: 12.5,
                             fontWeight: FontWeight.w600,
-                            color: AppTheme.ink,
+                            color: colors.onSurface,
                             height: 1.4,
                           ),
                         ),
@@ -1047,20 +1033,20 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.schedule_rounded,
                       size: 15,
-                      color: AppTheme.blue,
+                      color: _infoFg(isDark),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
                         estimatedText,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: 'sans-serif',
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: AppTheme.blue,
+                          color: _infoFg(isDark),
                         ),
                       ),
                     ),
@@ -1078,8 +1064,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 onPressed: () => _openDisputeDetailSheet(item),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size.fromHeight(42),
-                  backgroundColor: _tabTrack,
-                  foregroundColor: AppTheme.ink,
+                  backgroundColor: _tabTrackBg(isDark),
+                  foregroundColor: colors.onSurface,
                   elevation: 0,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   shape: RoundedRectangleBorder(
@@ -1107,8 +1093,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 ),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size.fromHeight(42),
-                  backgroundColor: AppTheme.navy,
-                  foregroundColor: Colors.white,
+                  backgroundColor: _ctaBg(isDark),
+                  foregroundColor: _ctaFg(isDark),
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(10),
@@ -1134,6 +1120,9 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildApprovedCardContent(DisputeRecord item) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final summaryNote = item.resolutionReason?.isNotEmpty == true
         ? item.resolutionReason!
         : (item.progressMessage ?? 'Đã hoàn tất thẩm định và giải tỏa nhãn.');
@@ -1148,38 +1137,38 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
           children: [
             Text(
               item.displayCode,
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: 'sans-serif',
                 fontSize: 16,
                 fontWeight: FontWeight.w800,
-                color: AppTheme.ink,
+                color: colors.onSurface,
               ),
             ),
             const SizedBox(width: 6),
-            const Icon(Icons.verified_outlined, size: 18, color: AppTheme.blue),
+            Icon(Icons.verified_outlined, size: 18, color: _emerald(isDark)),
             const Spacer(),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: _skyBadgeBg,
+                color: _emeraldSoftBg(isDark),
                 borderRadius: BorderRadius.circular(999),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
                     Icons.check_circle_outline_rounded,
                     size: 14,
-                    color: _skyBadgeFg,
+                    color: _emerald(isDark),
                   ),
-                  SizedBox(width: 5),
+                  const SizedBox(width: 5),
                   Text(
                     'Đã Gỡ Blacklist',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: _skyBadgeFg,
+                      color: _emerald(isDark),
                     ),
                   ),
                 ],
@@ -1190,19 +1179,21 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
         const SizedBox(height: 4),
         Text(
           'Hoàn tất ngày ${formatDisputeDate(item.resolvedAt ?? item.createdAt)}',
-          style: const TextStyle(
+          style: TextStyle(
             fontFamily: 'sans-serif',
             fontSize: 12,
-            color: AppTheme.mutedInk,
+            color: colors.onSurfaceVariant,
           ),
         ),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: AppTheme.page,
+            color: _subtleBoxBg(isDark),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.border.withValues(alpha: 0.7)),
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.7),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1216,12 +1207,12 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    const Text(
+                    Text(
                       'Biên bản thẩm định:',
                       style: TextStyle(
                         fontFamily: 'sans-serif',
                         fontSize: 12.5,
-                        color: AppTheme.mutedInk,
+                        color: colors.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1229,11 +1220,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                       child: Text(
                         '#QĐ-${item.id}/SCS-A05',
                         textAlign: TextAlign.end,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: 'sans-serif',
                           fontSize: 13,
                           fontWeight: FontWeight.w800,
-                          color: AppTheme.blue,
+                          color: _emerald(isDark),
                         ),
                       ),
                     ),
@@ -1244,17 +1235,17 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: _innerCardBg(isDark),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppTheme.border),
+                  border: Border.all(color: colors.outlineVariant),
                 ),
                 child: Text(
                   summaryNote,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontFamily: 'sans-serif',
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
-                    color: AppTheme.ink,
+                    color: colors.onSurface,
                     height: 1.45,
                   ),
                 ),
@@ -1271,8 +1262,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               : () => _openDisputeDetailSheet(item),
           style: FilledButton.styleFrom(
             minimumSize: const Size.fromHeight(44),
-            backgroundColor: _periwinkleBg,
-            foregroundColor: AppTheme.navy,
+            backgroundColor: _infoBg(isDark),
+            foregroundColor: _infoFg(isDark),
             elevation: 0,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
@@ -1298,6 +1289,9 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildNeedsMoreInfoCardContent(DisputeRecord item) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final remainingText = formatSupplementRemaining(item.supplementDeadline);
     final quote = item.supplementReason?.isNotEmpty == true
         ? item.supplementReason!
@@ -1321,11 +1315,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                     children: [
                       Text(
                         item.displayCode,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontFamily: 'sans-serif',
                           fontSize: 16,
                           fontWeight: FontWeight.w800,
-                          color: AppTheme.ink,
+                          color: colors.onSurface,
                         ),
                       ),
                       Container(
@@ -1334,16 +1328,16 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                           vertical: 3,
                         ),
                         decoration: BoxDecoration(
-                          color: _softRedBg,
+                          color: _errorBg(isDark),
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
                           remainingText,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontFamily: 'sans-serif',
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
-                            color: AppTheme.error,
+                            color: _errorFg(isDark),
                           ),
                         ),
                       ),
@@ -1352,10 +1346,10 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                   const SizedBox(height: 4),
                   Text(
                     formatDisputeSubmittedAt(item.createdAt),
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 12,
-                      color: AppTheme.mutedInk,
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -1365,18 +1359,18 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
-                color: _softRedBg,
+                color: _errorBg(isDark),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
                     Icons.warning_amber_rounded,
                     size: 15,
-                    color: AppTheme.error,
+                    color: _errorFg(isDark),
                   ),
-                  SizedBox(width: 4),
+                  const SizedBox(width: 4),
                   Text(
                     'Cần Bổ Sung\nMinh Chứng',
                     textAlign: TextAlign.center,
@@ -1384,7 +1378,7 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                       fontFamily: 'sans-serif',
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
-                      color: AppTheme.error,
+                      color: _errorFg(isDark),
                       height: 1.2,
                     ),
                   ),
@@ -1397,9 +1391,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: AppTheme.page,
+            color: _subtleBoxBg(isDark),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.border.withValues(alpha: 0.7)),
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.7),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1413,30 +1409,30 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               Container(
                 padding: const EdgeInsets.all(11),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: _innerCardBg(isDark),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppTheme.errorBorder),
+                  border: Border.all(color: _errorBorder(isDark)),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
+                    Text(
                       'Yêu cầu từ kiểm duyệt viên A05:',
                       style: TextStyle(
                         fontFamily: 'sans-serif',
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
-                        color: AppTheme.mutedInk,
+                        color: colors.onSurfaceVariant,
                       ),
                     ),
                     const SizedBox(height: 5),
                     Text(
                       '“$quote”',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontFamily: 'sans-serif',
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
-                        color: AppTheme.error,
+                        color: _errorFg(isDark),
                         height: 1.45,
                       ),
                     ),
@@ -1446,22 +1442,22 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               const SizedBox(height: 10),
               Row(
                 children: [
-                  const Text(
+                  Text(
                     'Thời hạn hoàn thiện:',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 12.5,
-                      color: AppTheme.mutedInk,
+                      color: colors.onSurfaceVariant,
                     ),
                   ),
                   const Spacer(),
                   Text(
                     remainingText,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 12.5,
                       fontWeight: FontWeight.w800,
-                      color: AppTheme.error,
+                      color: _errorFg(isDark),
                     ),
                   ),
                 ],
@@ -1476,8 +1472,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
           ),
           style: FilledButton.styleFrom(
             minimumSize: const Size.fromHeight(44),
-            backgroundColor: AppTheme.navy,
-            foregroundColor: Colors.white,
+            backgroundColor: _ctaBg(isDark),
+            foregroundColor: _ctaFg(isDark),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
             ),
@@ -1497,6 +1493,9 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildRejectedCardContent(DisputeRecord item) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final reason = item.resolutionReason?.isNotEmpty == true
         ? item.resolutionReason!
         : (item.progressMessage ?? 'Hồ sơ khiếu nại chưa được chấp nhận.');
@@ -1508,32 +1507,36 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
           children: [
             Text(
               item.displayCode,
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: 'sans-serif',
                 fontSize: 16,
                 fontWeight: FontWeight.w800,
-                color: AppTheme.ink,
+                color: colors.onSurface,
               ),
             ),
             const Spacer(),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: _softRedBg,
+                color: _errorBg(isDark),
                 borderRadius: BorderRadius.circular(999),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.cancel_outlined, size: 14, color: AppTheme.error),
-                  SizedBox(width: 5),
+                  Icon(
+                    Icons.cancel_outlined,
+                    size: 14,
+                    color: _errorFg(isDark),
+                  ),
+                  const SizedBox(width: 5),
                   Text(
                     'Từ Chối',
                     style: TextStyle(
                       fontFamily: 'sans-serif',
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: AppTheme.error,
+                      color: _errorFg(isDark),
                     ),
                   ),
                 ],
@@ -1544,19 +1547,21 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
         const SizedBox(height: 4),
         Text(
           'Hoàn tất ngày ${formatDisputeDate(item.resolvedAt ?? item.createdAt)}',
-          style: const TextStyle(
+          style: TextStyle(
             fontFamily: 'sans-serif',
             fontSize: 12,
-            color: AppTheme.mutedInk,
+            color: colors.onSurfaceVariant,
           ),
         ),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: AppTheme.page,
+            color: _subtleBoxBg(isDark),
             borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppTheme.border.withValues(alpha: 0.7)),
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.7),
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1570,16 +1575,16 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
               Container(
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: _innerCardBg(isDark),
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppTheme.border),
+                  border: Border.all(color: colors.outlineVariant),
                 ),
                 child: Text(
                   reason,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontFamily: 'sans-serif',
                     fontSize: 12.5,
-                    color: AppTheme.ink,
+                    color: colors.onSurface,
                     height: 1.45,
                   ),
                 ),
@@ -1592,8 +1597,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
           onPressed: () => _openDisputeDetailSheet(item),
           style: FilledButton.styleFrom(
             minimumSize: const Size.fromHeight(42),
-            backgroundColor: _tabTrack,
-            foregroundColor: AppTheme.ink,
+            backgroundColor: _tabTrackBg(isDark),
+            foregroundColor: colors.onSurface,
             elevation: 0,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
@@ -1614,15 +1619,16 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildInfoRow(String label, String value) {
+    final colors = Theme.of(context).colorScheme;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           label,
-          style: const TextStyle(
+          style: TextStyle(
             fontFamily: 'sans-serif',
             fontSize: 12.5,
-            color: AppTheme.mutedInk,
+            color: colors.onSurfaceVariant,
           ),
         ),
         const SizedBox(width: 8),
@@ -1630,11 +1636,11 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
           child: Text(
             value,
             textAlign: TextAlign.end,
-            style: const TextStyle(
+            style: TextStyle(
               fontFamily: 'sans-serif',
               fontSize: 14,
               fontWeight: FontWeight.w800,
-              color: AppTheme.ink,
+              color: colors.onSurface,
             ),
           ),
         ),
@@ -1643,36 +1649,16 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
   }
 
   Widget _buildErrorCard(String message, String accessToken) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 14),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: AppTheme.errorBorder),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            const Icon(Icons.error_outline, color: AppTheme.error, size: 32),
-            const SizedBox(height: 10),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontFamily: 'sans-serif',
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                color: AppTheme.ink,
-              ),
-            ),
-            const SizedBox(height: 14),
-            OutlinedButton.icon(
-              onPressed: () => _viewModel.loadAll(accessToken: accessToken),
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Thử lại'),
-            ),
-          ],
-        ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: EmptyStateCard(
+        icon: Icons.error_outline_rounded,
+        tone: EmptyStateTone.error,
+        title: 'Không thể tải danh sách hồ sơ',
+        description: message,
+        actionLabel: 'Thử lại',
+        actionIcon: Icons.refresh_rounded,
+        onAction: () => _viewModel.loadAll(accessToken: accessToken),
       ),
     );
   }
@@ -1687,54 +1673,25 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
         'Bạn chưa gửi hồ sơ khiếu nại nào. Nếu có chỉ số bị gắn nhãn nhầm, hãy tạo đơn khiếu nại mới.',
     };
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 14),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: AppTheme.border),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(22),
-        child: Column(
-          children: [
-            const Icon(
-              Icons.inbox_outlined,
-              size: 34,
-              color: AppTheme.mutedInk,
-            ),
-            const SizedBox(height: 10),
-            const Text(
-              'Chưa có hồ sơ khiếu nại',
-              style: TextStyle(
-                fontFamily: 'sans-serif',
-                fontSize: 15,
-                fontWeight: FontWeight.w800,
-                color: AppTheme.ink,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              description,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontFamily: 'sans-serif',
-                fontSize: 13,
-                color: AppTheme.mutedInk,
-                height: 1.45,
-              ),
-            ),
-          ],
-        ),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: EmptyStateCard(
+        icon: Icons.inbox_outlined,
+        tone: EmptyStateTone.emerald,
+        title: 'Chưa có hồ sơ khiếu nại',
+        description: description,
       ),
     );
   }
 
   Widget _buildCreateNewCtaCard() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: AppTheme.navy,
+        color: isDark ? const Color(0xFF132238) : AppTheme.navy,
         borderRadius: BorderRadius.circular(20),
+        border: isDark ? Border.all(color: const Color(0x3834D399)) : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1745,12 +1702,12 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.12),
+                  color: const Color(0x2610B981),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: const Icon(
                   Icons.verified_user_outlined,
-                  color: AppTheme.shieldBlue,
+                  color: Color(0xFF34D399),
                   size: 21,
                 ),
               ),
@@ -1774,8 +1731,8 @@ class _DisputeTrackingScreenState extends State<DisputeTrackingScreen> {
             onPressed: _openSubmitDispute,
             style: FilledButton.styleFrom(
               minimumSize: const Size.fromHeight(46),
-              backgroundColor: Colors.white,
-              foregroundColor: AppTheme.ink,
+              backgroundColor: isDark ? const Color(0xFF10B981) : Colors.white,
+              foregroundColor: isDark ? const Color(0xFF020617) : AppTheme.ink,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
               ),
